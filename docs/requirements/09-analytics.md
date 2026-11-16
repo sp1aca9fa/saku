@@ -18,6 +18,7 @@ Benchmark calibrated to about 50; weakest-link aggregation (geometric mean, capp
 - The formula is written in `docs/robustness-score.md` and approved by the owner **before** any validation is run.
 - Known-answer tests: random-entry median ≤ 35; deliberately over-optimized ≤ 40; benchmark 45-55.
 - Predictive check: run **once** on a held-out period not used to design the formula; the result is recorded in `docs/robustness-score.md` whatever it is. Any revision is logged with its reason and validated only on data not used in earlier attempts. Never iterate until it passes.
+- Ongoing monitoring (`docs/ai-maintained.md`, component 2): machine checks on every computation, a monthly Claude review, outcomes analysis once 12 months of forward data exist; revisions only at the yearly target review, old and new versions both kept.
 
 ## Monte Carlo goal projection
 **Block bootstrap of the underlying asset returns** (preserving volatility clustering and autocorrelation), then re-run the strategy on each simulated path. Output: probability of reaching a user goal (e.g. 100,000 to 300,000 in the base currency in 5 years), including contribution plans.
@@ -26,6 +27,11 @@ Benchmark calibrated to about 50; weakest-link aggregation (geometric mean, capp
 - 10-15 strategy families with parameter variants (up to about 100 registered variants), in `library/`, approved by the owner before seeding (B2).
 - Every family cites its research basis in `docs/strategy-library.md`. Candidate references to verify: Faber (2007) tactical asset allocation; Moskowitz, Ooi and Pedersen (2012) time-series momentum; Antonacci (2014) dual momentum; Moreira and Muir (2017) volatility-managed portfolios; Cheng and Madhavan (2009) leveraged ETF dynamics; Gayed and Bilello (2016) leverage with moving-average rules; McLean and Pontiff (2016) post-publication decay; Bailey and López de Prado (deflated Sharpe, backtest overfitting).
 - Parameter ensembles preferred over single parameters. Assume edges decay after publication; judge on post-registration results. Immutable once registered. No curated risk profiles.
+
+## Exploratory library
+- Strategies found by the exploration loop (`docs/ai-maintained.md`, component 1): a weekly server sweep of variations of every registered strategy, and a monthly Claude round that logs ideas with their reason before testing and registers at most 3 per month.
+- Labeled "hypothesis, not evidence" and shown apart from the research library; their own trial count (every variant tested, failed ones too) feeds their deflated Sharpe and robustness score, separate from the research library's.
+- Same finder eligibility as library strategies (registered ≥ 6 months and the rest); never moved into the research library without a cited study. Retired strategies keep their forward records.
 
 ## Finder behavior
 - Always-visible panel comparing library strategies (and optionally the user's other strategies) against a chosen user strategy. Top 10 candidates (tentative).

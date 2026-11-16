@@ -15,5 +15,8 @@ Read for this stage: 05-strategy-model.md, 06-indicators.md, 09-analytics.md, 13
 ## B3. Robustness lab and statistics
 - Parameter sweeps, walk-forward, block bootstrap, crisis replays; robustness score (formula approved first, pre-registered validation); deflated Sharpe and probability of backtest overfitting; Monte Carlo goal projection; regime history for the context pack.
 
+## B4. Exploratory library
+- Weekly variation sweep job, idea and trial log, exploratory registration and labels, round summaries (`docs/ai-maintained.md`, component 1). Registration of exploratory strategies starts after stage A's gate, like any forward record.
+
 > **Completion check:** when Stage B is believed done, read the full `REQUIREMENTS.md`, confirm every Stage B item and relevant requirement, list gaps, then run the stage review.
 

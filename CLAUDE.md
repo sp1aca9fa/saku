@@ -58,7 +58,7 @@ Every user-facing string goes through `packages/content` (next-intl); `en.json` 
 - The finder uses only post-registration forward data as its sanity check; no look-ahead.
 - The robustness formula is approved before validation; validation is run once on held-out data and recorded whatever the result. Never iterate until it passes.
 - Never tune defaults, weights, tolerances or strategies to hit targets or make results look better. Report honestly; targets change only at target reviews.
-- Every library strategy cites its research basis.
+- Every research-library strategy cites its research basis; exploratory strategies log their reason before any test (`docs/ai-maintained.md`).
 
 ## UX rules
 - A UI feature is done only when tooltips, help text, glossary entries and decision-card text exist in `en.json` and in the owner's install languages (EN, JA).

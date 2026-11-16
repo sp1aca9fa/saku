@@ -14,6 +14,9 @@ New ideas during a stage go to `docs/backlog.md`, evaluated at the next stage re
 ## Decision log
 Every change of direction is recorded in `14-decisions-log.md`.
 
+## AI-maintained components
+Components the owner names are reviewed, and some improved or extended, by Claude on a schedule or on command, each under a contract in `docs/ai-maintained.md` (mode, cadence, machine checks, what Claude may do alone, what needs the owner, what never changes, log, output, reviewer). Ideas are logged before they are tested; every test counts as a trial; rule and formula changes apply only at the yearly target review, except bug fixes. The app itself makes no AI calls.
+
 ## External reviews
 Before development and at major stage reviews, the owner runs fresh review sessions with only the documents (no memory, no prior chat), one lens each: pre-mortem, red team, data pipeline, statistics, beginner UX, feasibility for one beginner developer. A human developer review is welcome.
 

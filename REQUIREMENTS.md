@@ -63,7 +63,7 @@ Longer term: make evidence-backed, professional-grade strategies usable by anyon
 
 ## Pillars (priority order)
 1. **Reliability.** We never act on wrong data or wrong calculations. Data and math are checked redundantly and independently. When data is in doubt, the tool never presents a normal signal: yellow status computes with a visible warning; red status switches to the strategy's declared safe state and tells the user exactly what to do.
-2. **Evidence.** Strategies are grounded in published research, verified with robustness and overfitting statistics, and judged on forward (post-registration) results, which are tamper-evident.
+2. **Evidence.** Strategies are grounded in published research (the research library) or in a reason written before any test (exploratory strategies, labeled as hypotheses), verified with robustness and overfitting statistics, and judged on forward (post-registration) results, which are tamper-evident.
 3. **Decision clarity.** Every choice is shown as trade-offs in the base currency and in ranges (return, bad-case loss, recovery time, costs, tax), so the user decides knowingly. The tool educates on decisions, not finance theory.
 4. **Accessibility.** Professional methods usable without understanding the math, executable at a real broker with real costs, real execution timing and real tax.
 5. **Honesty and protection** (cross-cutting). Show uncertainty and luck, never oversell, make risks impossible to miss.
@@ -142,6 +142,9 @@ New ideas during a stage go to `docs/backlog.md`, evaluated at the next stage re
 
 ## Decision log
 Every change of direction is recorded in `14-decisions-log.md`.
+
+## AI-maintained components
+Components the owner names are reviewed, and some improved or extended, by Claude on a schedule or on command, each under a contract in `docs/ai-maintained.md` (mode, cadence, machine checks, what Claude may do alone, what needs the owner, what never changes, log, output, reviewer). Ideas are logged before they are tested; every test counts as a trial; rule and formula changes apply only at the yearly target review, except bug fixes. The app itself makes no AI calls.
 
 ## External reviews
 Before development and at major stage reviews, the owner runs fresh review sessions with only the documents (no memory, no prior chat), one lens each: pre-mortem, red team, data pipeline, statistics, beginner UX, feasibility for one beginner developer. A human developer review is welcome.
@@ -471,6 +474,7 @@ Benchmark calibrated to about 50; weakest-link aggregation (geometric mean, capp
 - The formula is written in `docs/robustness-score.md` and approved by the owner **before** any validation is run.
 - Known-answer tests: random-entry median ≤ 35; deliberately over-optimized ≤ 40; benchmark 45-55.
 - Predictive check: run **once** on a held-out period not used to design the formula; the result is recorded in `docs/robustness-score.md` whatever it is. Any revision is logged with its reason and validated only on data not used in earlier attempts. Never iterate until it passes.
+- Ongoing monitoring (`docs/ai-maintained.md`, component 2): machine checks on every computation, a monthly Claude review, outcomes analysis once 12 months of forward data exist; revisions only at the yearly target review, old and new versions both kept.
 
 ## Monte Carlo goal projection
 **Block bootstrap of the underlying asset returns** (preserving volatility clustering and autocorrelation), then re-run the strategy on each simulated path. Output: probability of reaching a user goal (e.g. 100,000 to 300,000 in the base currency in 5 years), including contribution plans.
@@ -479,6 +483,11 @@ Benchmark calibrated to about 50; weakest-link aggregation (geometric mean, capp
 - 10-15 strategy families with parameter variants (up to about 100 registered variants), in `library/`, approved by the owner before seeding (B2).
 - Every family cites its research basis in `docs/strategy-library.md`. Candidate references to verify: Faber (2007) tactical asset allocation; Moskowitz, Ooi and Pedersen (2012) time-series momentum; Antonacci (2014) dual momentum; Moreira and Muir (2017) volatility-managed portfolios; Cheng and Madhavan (2009) leveraged ETF dynamics; Gayed and Bilello (2016) leverage with moving-average rules; McLean and Pontiff (2016) post-publication decay; Bailey and López de Prado (deflated Sharpe, backtest overfitting).
 - Parameter ensembles preferred over single parameters. Assume edges decay after publication; judge on post-registration results. Immutable once registered. No curated risk profiles.
+
+## Exploratory library
+- Strategies found by the exploration loop (`docs/ai-maintained.md`, component 1): a weekly server sweep of variations of every registered strategy, and a monthly Claude round that logs ideas with their reason before testing and registers at most 3 per month.
+- Labeled "hypothesis, not evidence" and shown apart from the research library; their own trial count (every variant tested, failed ones too) feeds their deflated Sharpe and robustness score, separate from the research library's.
+- Same finder eligibility as library strategies (registered ≥ 6 months and the rest); never moved into the research library without a cited study. Retired strategies keep their forward records.
 
 ## Finder behavior
 - Always-visible panel comparing library strategies (and optionally the user's other strategies) against a chosen user strategy. Top 10 candidates (tentative).
@@ -695,6 +704,7 @@ Market data and testfol daily equity curves are never committed to the public re
 - 2026-11-04 (owner): The private submodule's folder is `private/` (was `plugins/`): it holds the admin's whole private operation (own plug-ins, ops, notes, real recorded responses), not only plug-ins. Its git name stays `plugins`, so an existing checkout keeps its submodule url (the server's read-only deploy key) and its module folder; the self-update moves the folder, and the old `plugins/` folder is left for the admin to move away (docs/setup.md). Earlier entries keep the old path.
 - 2026-11-09 (owner): Heartbeat keep-alive. The daily heartbeat follows a full daily run, which exists only on trading sessions, so a check with period 1 day reported the server down every weekend and holiday. The hourly check now also pings once per New York calendar date with no session ping due (a date with no session, or the first session after such dates) while the latest final session is stamped and pinged, the latest daily run (re-check and forced runs included) succeeded and no red re-check is stuck. A day not done, a failed or unfinished latest daily run, a stuck re-check or a target more than 7 calendar days old stops every keep-alive (a failed or unfinished latest daily run also stops the retry of a failed session ping), so an outage still alerts within about 30 hours (about 6 hours after a missed weekday run, as before). A cron-schedule check on healthchecks.io was rejected: it would still alert on every US holiday.
 - 2026-11-17 (owner): Strategy library families approved (`docs/strategy-library.md`). Synthetic leverage before a fund's start: a strategy holding a real leveraged fund is backtested on its synthetic twin (underlying, the fund's leverage and expense ratio, as in 05) before the fund's first trading day and on the real fund from then on, the switch labeled in every result.
+- 2026-11-17 (owner): Exploratory library beside the research library: strategies found by a weekly server sweep of variations and a monthly Claude round, each idea logged with its reason before testing, every test a trial in a separate count, at most 3 registered per month, labeled as hypotheses, same finder eligibility (stage B4). Pillar 2 amended to match. New process: AI-maintained components under a contract each (`docs/ai-maintained.md`); the robustness score is the second, with ongoing monitoring and revisions only at the yearly target review. The app still makes no AI calls.
 <!-- split: docs/requirements/15-plugins.md -->
 # 15. Plug-ins
 
@@ -787,6 +797,9 @@ Read for this stage: 05-strategy-model.md, 06-indicators.md, 09-analytics.md, 13
 
 ## B3. Robustness lab and statistics
 - Parameter sweeps, walk-forward, block bootstrap, crisis replays; robustness score (formula approved first, pre-registered validation); deflated Sharpe and probability of backtest overfitting; Monte Carlo goal projection; regime history for the context pack.
+
+## B4. Exploratory library
+- Weekly variation sweep job, idea and trial log, exploratory registration and labels, round summaries (`docs/ai-maintained.md`, component 1). Registration of exploratory strategies starts after stage A's gate, like any forward record.
 
 > **Completion check:** when Stage B is believed done, read the full `REQUIREMENTS.md`, confirm every Stage B item and relevant requirement, list gaps, then run the stage review.
 

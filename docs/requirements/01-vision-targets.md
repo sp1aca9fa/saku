@@ -7,7 +7,7 @@ Longer term: make evidence-backed, professional-grade strategies usable by anyon
 
 ## Pillars (priority order)
 1. **Reliability.** We never act on wrong data or wrong calculations. Data and math are checked redundantly and independently. When data is in doubt, the tool never presents a normal signal: yellow status computes with a visible warning; red status switches to the strategy's declared safe state and tells the user exactly what to do.
-2. **Evidence.** Strategies are grounded in published research, verified with robustness and overfitting statistics, and judged on forward (post-registration) results, which are tamper-evident.
+2. **Evidence.** Strategies are grounded in published research (the research library) or in a reason written before any test (exploratory strategies, labeled as hypotheses), verified with robustness and overfitting statistics, and judged on forward (post-registration) results, which are tamper-evident.
 3. **Decision clarity.** Every choice is shown as trade-offs in the base currency and in ranges (return, bad-case loss, recovery time, costs, tax), so the user decides knowingly. The tool educates on decisions, not finance theory.
 4. **Accessibility.** Professional methods usable without understanding the math, executable at a real broker with real costs, real execution timing and real tax.
 5. **Honesty and protection** (cross-cutting). Show uncertainty and luck, never oversell, make risks impossible to miss.
