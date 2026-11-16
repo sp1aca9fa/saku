@@ -1,4 +1,4 @@
-**Status: Proposal, not approved.** Written 2026-11-01 for the owner's approval before the library is seeded (stage B2, requirements 09 "Strategy library"). Nothing here is registered. No backtest was run to write it and it contains no performance numbers.
+**Status: Families approved 2026-11-17; open questions below.** Written 2026-11-01 for the owner's approval before the library is seeded (stage B2, requirements 09 "Strategy library"). Nothing here is registered. No backtest was run to write it and it contains no performance numbers.
 
 # Strategy library (proposal)
 
@@ -639,15 +639,11 @@ allocations:
 | `delayDays` (C30), N-day breakouts (C33), range volatilities (C32) | Pending | None proposed |
 | Return above cash (no operand for the cash rate) | Not in requirements (Q5) | 6, 7 use "above 0" |
 
-## Open questions for the owner
+## Owner decisions
 
-- **Q1. History before a leveraged fund existed.** Requirements 03 say earlier periods use synthetic leverage, but not how. Proposal: library strategies hold the real fund; their backtests use the synthetic twin (`SPY?L=3&E=0.9`, E = the fund's expense ratio) before the fund's first day and the real fund after, labeled in every result. Without it, a UPRO strategy's history starts in 2009 and misses the 2000-02 and 2008 crises. Recommendation: yes.
-- **Q2. Safe state of 1x strategies.** 04 fixes 1x of the underlying for leveraged strategies. For a 1x strategy that is in cash, that means buying SPY on a red-data day. Proposal: the same 1x rule for all (one rule; never more risk than the benchmark). The alternative, cash, never adds risk but sells at a gain on a red day (tax in a taxable account). Recommendation: 1x for all.
-- **Q3. Rebalancing within an allocation.** Family 9's thirds drift for as long as the allocation holds. Recommendation: settle it with C31 (1) (rebalance at each weekly or monthly evaluation), and register family 9 only after that.
-- **Q4. Tolerance with a negative or zero reference value (found while writing this).** The tolerance band is ref x (1 + t/100) and ref x (1 - t/100). When ref is negative (a drawdown level of -10, or another fund's return that is below 0) the two bounds swap: the engine then compares with ref x (1 + t/100) alone, so the threshold moves and there is no band. When ref is 0 the band has no width. The sketches avoid tolerance there. Recommendation: refuse a tolerance on a comparison whose reference can be 0 or negative (fixed levels <= 0, and `return` or `drawdown` operands), or define the band in percentage points for percent indicators; to decide with testfol parity.
-- **Q5. "Above cash".** Absolute momentum is defined against T-bills. There is no operand for the cash rate's return. Recommendation: keep "above 0" for now, labeled; a cash-return operand is a backlog idea.
-- **Q6. Family 7 (adapted dual momentum) and family 8 (Nasdaq-100).** Both are weaker on evidence than the rest (7 is a loose adaptation, 8 is mostly hindsight). Recommendation: keep both, labeled as such, since the finder and forward records will judge them; drop 8 if you prefer the library to hold only what a paper tested.
-- **Q7. Variant count.** 59 now (63 with family 12). Each variant is a trial that lowers every variant's statistical confidence. Recommendation: keep this size; do not add variants without removing others.
+- **Families:** approved by the owner on 2026-11-17. Citations are still verified before seeding (see "How to read the citations").
+- **Q1. History before a leveraged fund existed (settled 2026-11-17, decisions log).** Library strategies hold the real fund; their backtests use the synthetic twin (`SPY?L=3&E=0.9`, E = the fund's expense ratio) before the fund's first day and the real fund after, labeled in every result. Without it, a UPRO strategy's history starts in 2009 and misses the 2000-02 and 2008 crises.
+- **Open (in the owner's decision list):** Q2 safe state of 1x strategies; Q3 rebalancing within family 9's allocation (tied to C31 (1)); Q4 tolerance when the reference is 0 or near 0 (the negative case is settled by the 2026-11-01 decisions-log entry); Q5 "above cash" against "above 0"; Q6 keeping families 7 and 8; Q7 the variant count; and whether to add families based on other indicators (a breakout family after C33; v1.1 indicators only where a paper supports them). Until they are answered, the proposals above stand as written.
 
 ## References (all to verify)
 
