@@ -1,4 +1,4 @@
-**Status: Proposal, not approved.** Written 2026-11-01 for the owner's approval (requirements 09 "Robustness score components" and "Score validation"; stage B3). No data was used to write it: every number below is a choice made in advance, marked as such with its reason, and none was tuned. Once approved, the formula is frozen as version 1; any change is a new version logged in this file with its reason.
+**Status: Version 1, approved by the owner on 2026-11-17 (R1-R8 as recommended); validation not yet run. Monitored as an AI-maintained component (`docs/ai-maintained.md`).** Written 2026-11-01 for the owner's approval (requirements 09 "Robustness score components" and "Score validation"; stage B3). No data was used to write it: every number below is a choice made in advance, marked as such with its reason, and none was tuned. Once approved, the formula is frozen as version 1; any change is a new version logged in this file with its reason.
 
 # Robustness score (proposal)
 
@@ -150,7 +150,7 @@ Run on the design period only (from the first stored date through 2016-12-31; se
 | Held-out 2017-01-03 to 2026-10-30 | Validation | About 10 years, includes 2018, 2020 and 2022 stress |
 | [0.5, 2], 30 per family | Validation | A wide population around each family |
 
-## Open questions for the owner
+## Owner decisions (settled 2026-11-17, each as recommended)
 
 - **R1.** Score in USD before tax (D2). Alternative: in the base currency after tax, which differs per install and per account. Recommendation: before tax; after-tax shown beside it.
 - **R2.** Reading "geometric mean, capped by the weakest component" as min(G, weakest + 15), with live decay only in the cap. Recommendation: yes.
