@@ -63,21 +63,33 @@ raises a level.
   whole (glossary, help, tooltips, decision-card and alert texts; a text stating a formula or value,
   such as the "square root of 252" tooltips, is level 3 by content) and
   `packages/content/messages/ja.json` the same way, every plug-in's `messages/` files (public and
-  private) the same way, and `.env.example`. In `en.json` and `ja.json` a section is a top-level
-  key (slug: the key); a hunk in either brings the same keys of the other into scope. `private/`
-  docs are diffed in the submodule (`git -C private diff`). Excluded: `REQUIREMENTS.md`
+  private) the same way, and `.env.example`. A messages file (`en.json`, `ja.json`, any plug-in's
+  `messages/*.json`) has no headings, so a change brings it whole into scope (`/ship` section 9),
+  with the same keys in the other language files; for the 4,000-word split its parts are top-level
+  keys (slug: the key), a key with its translations being one part, counted as its `en.json` words
+  times the language files in scope. `private/` docs are
+  diffed in the submodule (`git -C private diff <old>..<new>`, the ids from the Subproject commit
+  lines of `git diff <range> -- private`, then `git -C private diff <recorded pointer>..HEAD` for commits not yet under a pointer update,
+  `git -C private diff HEAD` for staged and unstaged changes, and untracked doc files whole); private
+  commits not yet under a pointer update are reviewed before the owner pushes `private/`. Excluded: `REQUIREMENTS.md`
   (generated, reviewed through `docs/requirements/`), `LICENSE.md`.
 - Floor: 1 for every hunk on the doc paths, wording-only hunks included. Only the level 0 kinds
   stay 0: the actions, done and notes files (the notes' Decisions section is a decisions log:
   level 2), `docs/backlog.md`, ledgers and run folders.
 - Paths that raise: `docs/requirements/` at least 2 (wording-only hunks included); `templates/` 3.
 - Reference tools, run only by the owner (a value from a run is an owner check, `/ship` section 9
-  item 5): testfol (testfol.io backtester and tactical allocation) for strategy and backtest
-  values; TradingView for indicator values (requirements 13). A definition quoted from a testfol
-  help page (https://testfol.io/help) is a source (`read:`), not an owner check. Values already
-  recorded from an owner's run (`docs/parity.md`, `private/test/testfol/`) count as that tool's,
-  within `docs/parity.md`'s tolerances. Tax: the owner's hand-computed cases and the template
-  regime's own cases (requirements 13, 07) are golden values; a tax rule they do not settle stays on "Owner decides".
+  item 5): testfol (testfol.io backtester and tactical allocation) for strategies and backtest
+  values; TradingView for indicator values (requirements 13). A definition, default or value stated on a testfol help page
+  (https://testfol.io/help), quoted with `read:`, is a source, not an owner check; a page that only
+  names a feature does not settle how it behaves. Values recorded from an owner's run
+  (`docs/parity.md` Results, `private/test/testfol/`) count as that tool's only for stats with a
+  requirements 13 tolerance (13:24), on a case that computes that metric or reads that rule (basis
+  `reference tool: docs/parity.md <case>`); other recorded values
+  (such as the SPYSIM runs in `docs/evidence/backtests.md`, which parity refuses) are leads, not
+  golden values. Tax: the owner's hand-computed cases are golden values for the regimes they
+  cover; the template regime's own cases settle only the template regime's rules (requirements 13,
+  07). A tax rule of a real regime, or of the core tax engine, that the owner's cases do not settle
+  stays on "Owner decides".
 
 ## Doc review focus
 
@@ -85,13 +97,26 @@ raises a level.
 - No look-ahead: every rule that reads data says which day's value it reads and that the value was known by then
   (rates, FX and index values only through `asOf`).
 - Formulas and statistics: units, day counts, sample or population and annualization stated;
-  each method follows its cited source, and a strategy-model feature testfol has follows testfol
-  (standing rule 2026-11-17). A metric that differs from testfol is settled by parity cases
-  through the decisions log (`docs/analytics.md`).
+  a strategy-model feature testfol has follows testfol (standing rule 2026-11-17). Indicators and
+  metrics keep their documented, cited readings (assumed, `source:`; a read testfol help page is a
+  source), tracked where a testfol or TradingView check is open. A testfol value settles a
+  metric's reading only through a parity case that computes that metric or reads that indicator,
+  judged only on stats with a requirements 13 tolerance (13:24: CAGR, maximum drawdown, switches),
+  when exactly one reading is within every tolerance; the change goes through the decisions log and
+  never alters what a registered version, a library strategy or the approved robustness score
+  computes (it becomes a new version; changing an approved one is the owner's, `/ship` section 9
+  item 3). With no case, no tolerance, or no reading or several within, the reading stays, tracked
+  (item 5). Parity cases today compare the backtest summary, not the shown metrics (code task), so
+  none settles a shown metric yet. A difference left that changes a risk number users see at the
+  precision shown, or a signal or step it decides, is the owner's (item 4), stated as its effect.
 - Missing, unknown, yellow or red inputs: what the rule does (never 0 or a guess; yellow computes
   with a visible warning; red applies the safe state).
-- Saku-only: a strategy feature testfol lacks, or a deviation forced by `CLAUDE.md`'s data and
-  execution rules, is labeled Saku-only.
+- Saku-only: a strategy-model feature testfol lacks carries the words "Saku-only" in its
+  requirements paragraph (as the drawdown circuit breaker in 05) and its decisions-log entry, and
+  the app labels it wherever shown (requirements 05). A deviation forced by `CLAUDE.md`'s "Data
+  rules" or "Execution and numerics" (the `next_open` default, negative delays refused, near-ties)
+  is stated once in requirements 05 with a decisions-log entry naming testfol's behavior and the
+  rule; it gets no per-display label.
 - Tax rules name the law they rest on (article, effective date); money names its currency and
   where and how it is rounded (rounding mode).
 - Integrity: forward records, the hash chain and immutability are never weakened.
@@ -105,13 +130,18 @@ Confirmed by the owner 2026-11-04; later entries carry the date of the owner's a
   `docs/backlog.md`.
 - 2026-11-01: admin-only operational alerts (about the server and the runs, never data or
   signals) may go out before the A1 gate.
-- 2026-11-17 (C31, decisions log): a strategy-model feature testfol has (requirements 05; shown by
-  a read testfol help page or an owner run, else tracked and built as Saku-only) is built as
-  testfol does, except where `CLAUDE.md`'s data and execution rules forbid it (`next_open`
-  default, raw data only, `asOf`), which becomes a labeled Saku-only deviation with a
+- 2026-11-17 (C31, decisions log): a strategy-model feature testfol has (requirements 05) is built
+  as testfol does. That testfol has it, and how it behaves, is shown by a read
+  testfol help page that describes the behavior (not only names it), a dated owner answer
+  (decisions log, as C30 and C31) or an owner's testfol run. A detail none of these settles (such
+  as ranked-block ties) is not built until an owner's testfol run settles it (requirements 05;
+  strategy-model details only; built indicators and metrics keep their documented readings,
+  assumed and tracked); it is never built as Saku-only for lack of a read page. Where `CLAUDE.md`'s "Data rules" or
+  "Execution and numerics" forbid testfol's behavior (for example the `next_open` default, raw
+  data only, `asOf`, the near-tie rule), Saku deviates, stated once in requirements 05 as Saku-only with a
   decisions-log entry (as testfol's negative delays are refused, C30). A strategy feature testfol
-  lacks is built as a labeled Saku-only feature, testfol-style where possible, checked by the
-  reference implementation.
+  lacks is built as a labeled Saku-only feature, testfol-style where possible, checked by the reference
+  implementation.
 
 ## Texts and time
 
@@ -147,7 +177,7 @@ The orchestrator passes these values as `model` and `effort` when it starts each
 
 ## Reviews used
 
-- Tier 0: none. Tier 1: code-reviewer-light (+ ux-reviewer if UI, from D1). Tier 2:
+- Tier 0: none (except doc review and the actions-file review, below). Tier 1: code-reviewer-light (+ ux-reviewer if UI, from D1). Tier 2:
   code-reviewer (+ ux-reviewer and trust-reviewer if UI, from D1). Tier 3: code-reviewer on the
   plan, then code-reviewer normal and adversarial, triage (+ ux-reviewer and trust-reviewer if
   UI, from D1).
@@ -165,9 +195,13 @@ The orchestrator passes these values as `model` and `effort` when it starts each
 - Run logs: `.agent-runs/<date>-<slug>/` (git-ignored).
 - Ledgers: `private/ops/agent-ledger.csv` (per reviewer run), `private/ops/run-ledger.csv` (per
   task, from 2026-11-03); reviewed docs in `private/ops/doc-reviews.csv` (from 2026-11-18).
-- Owner's copies of sources: `private/sources/<slug>.<ext>`, added by the owner for tracked items
-  (slug: author-year, or site and page; `/ship` section 9, item 5); the main session runs section
-  9's quote check on the copy and records it in `log.md`.
+- Owner's copies of sources: `private/sources/<slug>.<ext>` (slug: author-year, or site and page; a
+  second with the same slug adds a letter, `smith-2020b`), added by the owner for tracked items
+  (`/ship` section 9, item 5). The main session passes the copy's path to `doc-reviewer-source`,
+  which cites it as `read: private/sources/<file> "<quote>"`; the main session runs section 9's
+  quote check on the copy and records it in `log.md`; a new `doc-reviews.csv` row for the scope
+  closes the tracked item. A copy that disagrees with the doc: the doc is fixed, and code built
+  from it becomes a code task with `escape_of`.
 - Owner's actions: `private/ops/actions.md` (done items and the work log in `actions-done.md`).
 
 ## Setup changes
@@ -178,4 +212,4 @@ The orchestrator passes these values as `model` and `effort` when it starts each
 - 2026-11-07: `/ship` gains class B only rules (a recoverable route for one-offs, two triage rules). This project is class A: its Tier 3 and triage are unchanged.
 - 2026-11-07: by the owner, review measures run only when the setup changes, not per setup review: a reviewer's text, model or effort, or a new model version, which `setup-view.mjs` now reports. No review step changed.
 - 2026-11-11: by the owner, edits to the shared setup are checked by what they change: any edit to `/ship` or a shared agent is Tier 3; review measures rerun only for what code reviewers get; a loop edit that could let more through gets a back-check on past tasks. Shared-setup items for the owner now live in the blueprint's `private/global-actions.md`. This project's own reviews are unchanged.
-- 2026-11-18: by the owner (G3), doc review adopted (`/ship` section 9, blueprint 6d358e0): doc levels, review focus and the six doc reviewers' rows (class A defaults). Adoption is the commit adding this entry; doc text from before it is reviewed by catch-up tasks (`doc-catchup-`).
+- 2026-11-18: by the owner (G3), doc review adopted (`/ship` section 9, blueprint 6d358e0): doc levels, review focus and the six doc reviewers' rows (class A defaults). Adoption is the commit adding this entry; doc text from before it is reviewed by catch-up tasks (`doc-catchup-`). For docs in `private/`, adoption is the submodule commit the adoption commit's pointer records; text from earlier submodule commits is reviewed by catch-up.

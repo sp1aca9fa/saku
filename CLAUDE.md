@@ -92,9 +92,9 @@ few lines, docs, a comment). Subagents cannot spawn subagents.
 
 | Tier | When | Review |
 |---|---|---|
-| 0 | Docs, comments, config with no behavior change, test-only changes, a renaming refactor with unchanged tests | None; CHECKS only (a doc hunk at doc level 1-3 still gets its doc review, `/ship` section 9) |
+| 0 | Docs, comments, config with no behavior change, test-only changes, a renaming refactor with unchanged tests | None; CHECKS only (exceptions: a doc hunk at doc level 1-3 gets its doc review, `/ship` section 9; actions-file items with commands get `Mode: actions`, section 6) |
 | 1 | Product code outside trust territory (CLI wording and glue, tooling, ops scripts with no data effect; UI without numbers or signals) | `code-reviewer-light`; `ux-reviewer` if UI |
-| 2 | A file on the trust-territory paths (`docs/agents.md`); any new page | `code-reviewer`; `ux-reviewer` and `trust-reviewer` if UI |
+| 2 | A file on the trust-territory paths (listed in `docs/agents.md`); any new page | `code-reviewer`; `ux-reviewer` and `trust-reviewer` if UI |
 | 3 | Tier 2 the normal loop cannot verify (`/ship` section 1 triggers) | plan review, then normal and adversarial review, `triage` |
 
 UI reviews (`ux-reviewer`, `trust-reviewer`, the page crawler) start at D1.
