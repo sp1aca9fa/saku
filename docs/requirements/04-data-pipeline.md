@@ -52,7 +52,7 @@ No indicators, signals or derived series are imported.
 - Assumption: daily cash accrual and synthetic leverage cost use the last published `DTB3` (one-day lag).
 
 ## What is calculated
-Adjusted series: a **forward-accumulated total-return index** from raw close, dividends and splits (1.0 on the first date; a new dividend never changes past values, so incremental and full recomputation match exactly and signals on total-return series are unaffected, since they compare values of the same series); daily returns; daily cash returns (USD and base currency); synthetic leverage; base-currency series; indicators (06); signals; allocations; equity curves; tax (07); metrics; statistics (09).
+Adjusted series: a **forward-accumulated total-return index** from raw close, dividends and splits (1.0 on the first date (decided, C26, not built yet: the series will end at today's price instead, `docs/indicators.md` "Series"); a new dividend never changes past values, so incremental and full recomputation match exactly and signals on total-return series are unaffected, since they compare values of the same series); daily returns; daily cash returns (USD and base currency); synthetic leverage; base-currency series; indicators (06); signals; allocations; equity curves; tax (07); metrics; statistics (09).
 
 ## Verification layers
 | Layer | Check | Default tolerance | Frequency |
@@ -92,7 +92,7 @@ Checks, tolerances and rationale are documented in `docs/data-pipeline.md`.
 4. When the primary's value for D arrives, layer B compares it with the stand-in. A mismatch above tolerance goes to the revision log, annotates the forward record (never edits it) and alerts: "D's signal used a secondary price that was off by X; with the corrected price it would have been Y."
 
 5. A stand-in the primary never replaces (a lasting hole in the primary's history) is closed only by an admin command with a written reason ("primary will not deliver"); it is recorded, the record keeps the stand-in price, and nothing waits on it any more. Never closed automatically.
-6. Unresolved stand-ins inside a signal's lookback (not only on their own day) are moved by the decision-margin test together with the day's own stand-ins. The lookback is the whole history an indicator reads, however old: `ema` and the all-time drawdown read every value since the series' first one, so an unresolved stand-in anywhere in that history counts (owner, C28).
+6. Unresolved stand-ins inside a signal's lookback (not only on their own day) are moved by the decision-margin test together with the day's own stand-ins. The lookback is the whole history an indicator reads, however old: `ema` and the all-time drawdown read every value since the series' first one, so an unresolved stand-in anywhere in that history counts (owner, C28). A tolerance band's state comes from history too. An older unresolved stand-in counts for a comparison while that comparison has kept the same state from the last day whose value read it (or the evaluated day before) through D. For a total-return operand, a stand-in bar with a distribution counts at any age (`docs/indicators.md` "History dependence").
 
 Stand-in bars are stored as raw data from their source; the canonical bar records which source it came from.
 

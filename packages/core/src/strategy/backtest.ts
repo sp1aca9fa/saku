@@ -818,7 +818,7 @@ export function backtest(input: BacktestInput): BacktestResult {
     return growth;
   };
   // One covered day of a holding (requirements 05: synthetic leverage is daily): L x the base's
-  // return that day, minus (L - 1) x that day's cash rate / 252 and E / 100 / 252.
+  // return that day, minus (L - 1) x that day's cash rate / 100 / 252 and E / 100 / 252.
   const dayReturn = (
     ticker: string,
     t: ReturnType<typeof parseTicker>,

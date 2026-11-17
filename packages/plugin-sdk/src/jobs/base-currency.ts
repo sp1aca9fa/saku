@@ -14,7 +14,8 @@
 // Two readings (CLAUDE.md: rates are read only through asOf, no look-ahead):
 // - `pointInTime` (the forward record and its integrity checks): each date's deposit rate as known
 //   at that date's read time (`knownBy` = `cashReadAt(date)`), so a later correction or backfill
-//   never changes what an earlier day computed. Drafts may read the latest corrected value.
+//   never changes what an earlier day computed. Backtests, drafts included, read the rate in force
+//   on each date with its latest correction; the forward record reads by knownBy.
 // - `guard` (the forward record and registration): each session's FX is graded at its read
 //   time (`fxProblem`):
 //   - refused (red; the value is not used, so a point that needs it has no equity, with the

@@ -18,6 +18,7 @@
 - Signals are computed from a close once the day's data is final (the next morning in Japan); the earliest realistic trade is the next US session.
 - `execution: next_open | next_close | same_close`. **Default: next_open** (with slippage) for backtests, forward tracking and alerts.
 - `same_close` exists only for testfol parity tests and is labeled "not achievable: it trades at a close that is not yet known" wherever shown.
+- Deviation from testfol, taken to be forced (tracked until a testfol run): a date after warm-up on which a ticker the signals read has no bar gives no decision that day and the safe state. This is forced by the data rules (never act on wrong data; red applies the safe state). testfol's help states an error for missing period data (read: https://testfol.io/help "Missing required period data after warm-up produces a signal/date error instead of silently removing observations."); its periods are the observation frequency (read: https://testfol.io/help "SMA, EMA and RSI support Daily, Weekly or Monthly observations."); its handling of one missing daily bar is not stated. A held ticker without a bar on a session fails the run (`docs/indicators.md` "Days without a decision").
 - Small amounts: optional whole-share modeling in backtests; the rebalance calculator always rounds to whole shares and shows residual cash.
 
 ## Versions and registration

@@ -109,8 +109,9 @@ const plainLevel = (o: Operand) =>
  * (a 2:1 split halves the price and the comparison flips with nothing having happened). Refused.
  * A fund compared with its own average is scale-free; return, volatility and drawdown are
  * percentages, so they may be compared with a level. A total-return series against a level is
- * not rescaled by a split but depends on where the stored history starts (open decision C26), so
- * the message does not suggest it.
+ * not rescaled by a split but depends on where the stored history starts, so the message does not
+ * suggest it. C26 decided (adjusted everywhere, not built); until built these stay refused, and
+ * docs/indicators.md "Series" lists the refusals still to add.
  */
 export function plainPriceAgainstLevel(c: { left: Operand; right: Operand }): boolean {
   const level = (o: Operand) => 'threshold' in o;

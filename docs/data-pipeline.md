@@ -42,7 +42,7 @@ A source that refuses (403, 429, a challenge page) or would pass 80% of a declar
 
 ## Our adjusted series
 
-A forward-accumulated total-return index, 1.0 on the first date:
+A forward-accumulated total-return index, 1.0 on the first date (decided, C26, not built yet: the series will end at today's price instead, `docs/indicators.md` "Series"):
 
     r(t) = (close(t) + dividend(t)) * split(t) / close(t-1) - 1,   index(t) = index(t-1) * (1 + r(t))
 

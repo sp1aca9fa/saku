@@ -34,7 +34,7 @@ export function volatility(values: number[], length: number): (number | undefine
 
 /**
  * Exponential moving average (docs/indicators.md, B1): alpha = 2 / (N + 1); the first value, at
- * bar N - 1, is the mean of the first N values (the seed; TradingView's convention, assumed until
+ * bar N - 1, is the mean of the first N values (the seed; StockCharts' convention, assumed until
  * golden values settle it); then EMA_t = alpha x v_t + (1 - alpha) x EMA_t-1. Warm-up N - 1
  * bars. Depends on every value since the series' first one: incremental and full recomputation
  * agree on the same stored history (the same operations in the same order), but a history that

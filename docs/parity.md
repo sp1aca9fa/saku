@@ -82,8 +82,7 @@ Unverified until the first real case: these steps and where testfol shows each n
   decision's close (`same_close`), starting at 1.
 - CAGR over calendar time (365.25-day years) from the first to the last day of the curve; max
   drawdown on daily closes; a switch is any change of the holdings list after the first entry (a
-  ticker, a weight, or their order: two allocations listing the same holdings in another order
-  count as a switch even though nothing is traded).
+  ticker or a weight; a reorder of the same holdings is no trade and no switch).
   Synthetic leverage uses today's
   built formula (no SW or SP; requirements 05's testfol formula is not built yet) (daily return = L * r - (L - 1) * cash rate / 100 / 252 - E / 100 / 252, with E 0 unless set and no -100% floor, the
   cash rate as known before each session).
@@ -124,3 +123,4 @@ Saku bug (fixed). Still to check on the first real case: which rate testfol fina
 | Breakouts | testfol has "% Below High" / "% Above Low" (today included, lookback at least 2); Saku has N-day `high`/`low` (lookback at least 1) and writes a breakout as price > N-day high, delay 1 | Different indicators (C33); read: https://testfol.io/help "High and low are the highest and lowest closing values in the trailing lookback, including the current close." | Recorded, not followed until C63 | 2026-11-18 |
 | Average drawdown | testfol averages the drawdown over every day below the all-time high; Saku averages the episodes' deepest points (`docs/analytics.md`) | Definition (C36); read: https://testfol.io/help "Avg Drawdown is the average drawdown depth across all days when the portfolio is below an all time high." | Recorded, not followed until C63 | 2026-11-18 |
 | Drawdown sign | testfol's Drawdown indicator is a positive magnitude (10% down = 10); Saku's `drawdown` is negative (-10) | Convention (C63); read: https://testfol.io/help "The Drawdown indicator is the magnitude of the percent drawdown of the specified ticker." | Recorded, not followed until C63 | 2026-11-18 |
+| Synthetic leverage with `next_open` (not built yet) | A night move that takes the open value to 0 or below makes the holding worthless from that open, even when the day's close-to-close return stays above -100%; testfol's daily floor applies to the close-to-close return | Saku splits each session at the open (`next_open`); testfol floors the daily return | Recorded (`docs/indicators.md` "Synthetic leverage") | 2026-11-18 |

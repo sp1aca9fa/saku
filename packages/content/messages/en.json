@@ -221,7 +221,7 @@
     },
     "sma": {
       "name": "Simple moving average (SMA)",
-      "tooltip": "The plain average of the last N closing values. It needs N days of data before it has a value (warm-up).",
+      "tooltip": "The plain average of the last N closing values. Its first value comes on the Nth day of data.",
       "why": "It smooths out daily noise, so a rule reacts to the trend rather than to one day.",
       "example": "SMA 200 = the average of the last 200 closes."
     },
@@ -230,7 +230,7 @@
       "tooltip": "An average of past closing values that gives recent days more weight. It starts as the plain average of the first N days, then each day moves 2 / (N + 1) of the way toward the new value.",
       "why": "It reacts to a turn sooner than a plain average of the same length, at the cost of more false alarms.",
       "example": "EMA 20: today's close counts about 10%, yesterday's EMA the other 90%.",
-      "history": "It depends on every value since the first stored day, so a longer stored history can change it slightly."
+      "history": "It depends on every value since the first stored day, so a longer stored history changes it; the difference shrinks by 2 / (N + 1) of itself each day."
     },
     "return": {
       "name": "Return over N days",
@@ -248,19 +248,19 @@
       "name": "Close-to-close volatility",
       "tooltip": "The spread (sample standard deviation) of the last N daily returns from close to close, per year, in percent. The default method.",
       "why": "The simplest and most widely used measure; it needs only closing prices.",
-      "example": "Daily moves of about 1% give roughly 16% a year."
+      "example": "Daily returns that spread about 1% around their average (a standard deviation of 1%) give roughly 16% a year; a steady +1% every day gives 0."
     },
     "volatilityParkinson": {
       "name": "Parkinson volatility",
-      "tooltip": "Volatility from each day's high and low instead of the closes, per year, in percent. It needs every day's high and low; a day without them gives no value.",
+      "tooltip": "Volatility from each day's high and low instead of the closes, per year, in percent. It needs every day's open, high and low; a day without them gives no value.",
       "why": "The day's range holds more information than one close, so it settles faster with fewer days. It does not see overnight gaps.",
-      "example": "A day trading between 99 and 101 adds about a 2% range."
+      "example": "A fund trading between 99 and 101 every day gives about 19% a year."
     },
     "volatilityGarmanKlass": {
       "name": "Garman-Klass volatility",
       "tooltip": "Volatility from each day's open, high, low and close, per year, in percent. It needs all four prices every day; a day without them gives no value.",
       "why": "It uses more of each day's prices than the close or the range alone, so it is steadier. It does not see overnight gaps.",
-      "example": "Used like close-to-close volatility, for example below 25% as a calm signal."
+      "example": "Usually lower than close-to-close volatility on the same fund (it misses overnight gaps), so a level set for one does not carry over to the other."
     },
     "volatilityYangZhang": {
       "name": "Yang-Zhang volatility",
@@ -273,7 +273,7 @@
       "tooltip": "How far today's value is below its highest value, in percent (0% at a new high). The high is over the last N days, or since the first stored day when no length is set (all-time high).",
       "why": "It shows how deep the current fall is; many rules step aside after a deep fall or wait for a recovery.",
       "example": "Drawdown -10%: the fund is 10% below its high.",
-      "history": "Without a length it depends on every value since the first stored day."
+      "history": "Without a length it depends on every value since the first stored day: a longer history with a higher earlier peak can change it by any amount."
     },
     "high": {
       "name": "N-day high",
@@ -295,7 +295,7 @@
     }
   },
   "glossary": {
-    "warmUp": "Warm-up: the days an indicator needs before it has its first value. A 200-day average has none until 200 days of data exist; no signal is given before then.",
+    "warmUp": "Warm-up: the first days of data on which an indicator has no value yet. A 200-day average needs 200 days of data, so its first 199 days have none; no signal is given before then.",
     "totalReturn": "Total return: the value of the fund with its dividends reinvested on the ex-dividend date (the first day the price no longer includes them), not only the price.",
     "annualized": "Per year (annualized): daily volatility scaled to a year with the square root of 252 trading days, so periods of any length compare.",
     "intradayPrices": "Open, high and low: the day's first trade, highest and lowest price. Some volatility methods need them; a day without them gives no value, never an estimate.",
