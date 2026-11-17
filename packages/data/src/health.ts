@@ -32,8 +32,9 @@ export function seriesHealth(
  * 09:30 New York, requirements 04 "Point-in-time series"). `date`'s own observation cannot exist
  * before its day has run, so the lag is counted in business days of the series' calendar
  * strictly between `lastObservation` and `date`: the previous business day's value not yet
- * published is the normal publication lag (green, 04: `DTB3` is published the next business day,
- * one-day lag); more is a gap (yellow); more than MAX_STALE_DAYS is red; no value at all is red.
+ * published is the normal publication lag (green; 04: D-1's value is posted on D after the open,
+ * so at D's open the last value is usually D-2's); more is a gap (yellow); more than
+ * MAX_STALE_DAYS is red; no value at all is red.
  * Unknown (never green) when the lag cannot be counted on this calendar; `outside` names the
  * input out of its valid range: the read `date`, or `lastObservation` (before `validFrom`, or
  * after `date`). The date is checked first: a date outside the calendar is not graded red either.

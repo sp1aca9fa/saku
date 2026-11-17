@@ -197,7 +197,11 @@ export async function recheckMinutes(db: Db): Promise<{ minutes: number } | { in
   return n === null ? { invalid: text } : { minutes: n };
 }
 
-/** The widest NAV tolerance the setting accepts (20%): wider would not catch a decimal error. */
+/**
+ * The widest NAV tolerance the setting accepts (20%): a wider value is more likely a slip such as
+ * 0.5 meant as 0.5%; a NAV off by a factor of 10, a premium of 9 or -0.9, stays far beyond 2x any
+ * allowed value.
+ */
 export const MAX_NAV_TOLERANCE = 0.2;
 
 /** The `issuer_nav_tolerance` map, or null when the text is not a valid one. */

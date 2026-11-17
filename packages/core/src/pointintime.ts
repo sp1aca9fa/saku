@@ -1,5 +1,6 @@
 // Point-in-time reads (requirements 04): the value of a series or FX rate for trading date D is
-// the last value published as of a moment. One function serves the live pipeline and the
+// the last value published as of a moment; the caller gives the read time: 09:30 on D for
+// calculations, the run's time for checks. One function serves the live pipeline and the
 // backtester, so a backtest never uses a value the live run could not have had.
 import type { TradingDate } from './domain';
 

@@ -1,4 +1,4 @@
-// The heartbeat keep-alive (requirements 04 "Failure handling" row H; 12 "Outside watch"; decisions
+// The heartbeat keep-alive (requirements 04 "Verification layers" row H; 12 "Outside watch"; decisions
 // log 2026-11-09). The session ping follows a complete daily run, which exists only on trading
 // sessions, so a healthchecks.io check with period 1 day read every weekend and holiday as an
 // outage. The hourly check also pings once per New York calendar date with no session ping due (a

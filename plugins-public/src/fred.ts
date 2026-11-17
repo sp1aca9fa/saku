@@ -25,8 +25,10 @@ const REALTIME_LAST = '9999-12-31';
  * Vintage dates per observations request. FRED answers 400 when a request's real-time period
  * holds too many vintage dates (2000 for JSON per the docs, fewer for some output types):
  * https://fred.stlouisfed.org/docs/api/fred/series_observations.html. Daily series with a
- * vintage every business day (DTB3, SP500) pass that over their full history, so the real-time
- * axis is split into windows of at most this many vintages, well under the cap.
+ * vintage every business day (DTB3) pass that over their full history, so the real-time axis is
+ * split into windows of at most this many vintages, well under the cap. SP500's refusal had another
+ * cause: FRED keeps no vintages for it (see NOT_IN_ALFRED; `docs/data-spike.md`, "FRED `SP500` has
+ * no vintages").
  */
 export const FRED_VINTAGES_PER_WINDOW = 1000;
 

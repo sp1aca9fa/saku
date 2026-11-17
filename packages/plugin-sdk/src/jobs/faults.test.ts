@@ -627,6 +627,14 @@ describe('fault injection (layer F)', () => {
     expect(alert).toMatch(/^Trend 2x: new allocation/);
   });
 
+  // docs/data-pipeline.md fault table: the shifted days before the target are red on their own
+  // dates, so the strategy is also red in the lookback through SPY.
+  it('timezone shift (each bar a session early): SPY is also red in the lookback', async () => {
+    const early = FAULTS.find((c) => c.name === 'timezone shift (each bar a session early)')!;
+    const { reasons } = await run(sources(early.fault, early.on));
+    expect(reasons.some((r) => r.startsWith('SPY:lookback_red@'))).toBe(true);
+  });
+
   for (const c of FAULTS) {
     it(`${c.name} (${c.on ?? 'p'}): red, safe state`, async () => {
       const { today, reasons, alert, provisional, recheck } = await run(sources(c.fault, c.on));

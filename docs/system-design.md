@@ -244,10 +244,10 @@ No sign-up; password + TOTP + backup codes; 2 devices per account; lockout; auth
 New ADRs go to `docs/adr/`.
 
 ## 15. Open items for Stage A
-- Data finalization times per bar source; secondary availability over 20 trading days.
-- Alpaca: free consolidated daily bars since 2016, 200 calls/min; corporate actions coverage; whether a paper-only account is open to residents of Japan.
-- Massive (formerly Polygon): free end-of-day, 2 years, 5 calls/min, individual use; whether the grouped daily endpoint is on the free plan.
+- Data finalization times per bar source; secondary availability over the 20-session run.
+- Alpaca: corporate actions coverage back to 2016 (SIP daily bars on the free plan and the sign-up from Japan are confirmed, `docs/data-spike.md`).
+- Massive (formerly Polygon): free end-of-day, 2 years, 5 calls/min, individual use; from what date its 2-year limit counts.
 - Each provider's terms on giving data to AI models (`noAi`); Tiingo runs its own MCP server for AI agents, but its terms decide.
 - ECB rate timing and USD/JPY cross derivation details.
 - Issuer data availability per Tier 0 ETF.
-- Which RFC 3161 authorities (terms, availability).
+- RFC 3161 authorities: chosen 2026-10-31 (FreeTSA first, DigiCert as fallback); both roots must be in the one file `SAKU_TSA_CAFILE` names (the system bundle plus FreeTSA's CA); DigiCert's root to confirm in it (`docs/data-spike.md`).
