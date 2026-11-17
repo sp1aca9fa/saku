@@ -88,8 +88,8 @@ Unverified until the first real case: these steps and where testfol shows each n
   built formula (no SW or SP; requirements 05's testfol formula is not built yet) (daily return = L * r - (L - 1) * cash rate / 100 / 252 - E / 100 / 252, with E 0 unless set and no -100% floor, the
   cash rate as known before each session).
 - Data health from each ticker's first stored bar through `to`, by each stored bar's latest
-  grade. Warm-up days count: they feed the indicators, and band state carries from the first
-  decision, so a bad day before `from` can change the curve. A red or ungraded day, or a session
+  grade. Warm-up days count: they feed the indicators, and band state starts at each
+  comparison's first valid value (among the dates every signal ticker has a bar) and carries into the first decision, so a bad day before `from` can change the curve. A red or ungraded day, or a session
   without a stored bar, for any ticker the case reads refuses the case (the message names the
   ticker, the count and the first date). Yellow days are computed and counted in the message; the
   status still follows the tolerances. The cash rate's own health is not checked here.
