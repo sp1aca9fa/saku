@@ -79,16 +79,20 @@ Every user-facing string goes through `packages/content` (next-intl); `en.json` 
 ## Agents (the main session orchestrates)
 The loop is the shared `/ship` (`~/.claude/commands/ship.md`, from the `selfhost-blueprint` repo
 linked into `~/.claude`): tiers 0-3 decided by the changed files, Tier 3 handling, which questions
-may stop the work, how to write for the owner, the setup review. Read it before any Tier 1-3 work,
-with or without `/ship`. This project's profile is `docs/agents.md`: risk class, trust-territory
-paths, domain checklist, the model and effort per role (pass them as `model` and `effort` every
-time an agent is started), the owner's list, standing rules. The main session plans, writes the
+may stop the work, how to write for the owner, the setup review, doc review. Read it before any
+Tier 1-3 work, with or without `/ship`. Any doc edit, Tier 0 work included, follows its section 9
+(doc review): each changed hunk gets a doc level 0-3 by its content, and a hunk at level 1-3 is
+reviewed before anything is built from it or it is pushed; a level 3 section a spec computes
+from is reviewed before building even when older (its catch-up task goes first). This project's profile is
+`docs/agents.md`: risk class, trust-territory paths, domain checklist, the model and effort per
+role (pass them as `model` and `effort` every time an agent is started), the owner's list,
+standing rules, doc paths, levels and review focus. The main session plans, writes the
 spec, routes, triages and commits; it implements only trivial changes itself (a review fix of a
 few lines, docs, a comment). Subagents cannot spawn subagents.
 
 | Tier | When | Review |
 |---|---|---|
-| 0 | Docs, comments, config with no behavior change, test-only changes, a renaming refactor with unchanged tests | None; CHECKS only |
+| 0 | Docs, comments, config with no behavior change, test-only changes, a renaming refactor with unchanged tests | None; CHECKS only (a doc hunk at doc level 1-3 still gets its doc review, `/ship` section 9) |
 | 1 | Product code outside trust territory (CLI wording and glue, tooling, ops scripts with no data effect; UI without numbers or signals) | `code-reviewer-light`; `ux-reviewer` if UI |
 | 2 | A file on the trust-territory paths (`docs/agents.md`); any new page | `code-reviewer`; `ux-reviewer` and `trust-reviewer` if UI |
 | 3 | Tier 2 the normal loop cannot verify (`/ship` section 1 triggers) | plan review, then normal and adversarial review, `triage` |

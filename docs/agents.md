@@ -51,17 +51,67 @@ Paths (a changed file here makes the change Tier 2):
 
 A closed list; anything else the orchestrator decides and reports. What a signal means, how money
 or risk is shown, which data is trusted (when the requirements do not decide), requirement
-changes, tax rules the owner's cases do not settle.
+changes, tax rules the owner's cases do not settle. Where testfol has the strategy-model feature
+(requirements 05), the standing rule of 2026-11-17 settles how it works.
+
+## Doc levels
+
+Doc review (`/ship` section 9) levels each changed doc hunk by its content; this section only
+raises a level.
+- Docs: `CLAUDE.md`, `README.md`, `docs/`, `templates/`, `plugins-public/template/README.md`,
+  `private/README.md`, `private/ops/*.md` (top level only), `packages/content/messages/en.json`
+  whole (glossary, help, tooltips, decision-card and alert texts; a text stating a formula or value,
+  such as the "square root of 252" tooltips, is level 3 by content) and
+  `packages/content/messages/ja.json` the same way, every plug-in's `messages/` files (public and
+  private) the same way, and `.env.example`. In `en.json` and `ja.json` a section is a top-level
+  key (slug: the key); a hunk in either brings the same keys of the other into scope. `private/`
+  docs are diffed in the submodule (`git -C private diff`). Excluded: `REQUIREMENTS.md`
+  (generated, reviewed through `docs/requirements/`), `LICENSE.md`.
+- Floor: 1 for every hunk on the doc paths, wording-only hunks included. Only the level 0 kinds
+  stay 0: the actions, done and notes files (the notes' Decisions section is a decisions log:
+  level 2), `docs/backlog.md`, ledgers and run folders.
+- Paths that raise: `docs/requirements/` at least 2 (wording-only hunks included); `templates/` 3.
+- Reference tools, run only by the owner (a value from a run is an owner check, `/ship` section 9
+  item 5): testfol (testfol.io backtester and tactical allocation) for strategy and backtest
+  values; TradingView for indicator values (requirements 13). A definition quoted from a testfol
+  help page (https://testfol.io/help) is a source (`read:`), not an owner check. Values already
+  recorded from an owner's run (`docs/parity.md`, `private/test/testfol/`) count as that tool's,
+  within `docs/parity.md`'s tolerances. Tax: the owner's hand-computed cases and the template
+  regime's own cases (requirements 13, 07) are golden values; a tax rule they do not settle stays on "Owner decides".
+
+## Doc review focus
+
+- Also the Domain checklist above and `CLAUDE.md`'s data, numerics and integrity rules.
+- No look-ahead: every rule that reads data says which day's value it reads and that the value was known by then
+  (rates, FX and index values only through `asOf`).
+- Formulas and statistics: units, day counts, sample or population and annualization stated;
+  each method follows its cited source, and a strategy-model feature testfol has follows testfol
+  (standing rule 2026-11-17). A metric that differs from testfol is settled by parity cases
+  through the decisions log (`docs/analytics.md`).
+- Missing, unknown, yellow or red inputs: what the rule does (never 0 or a guess; yellow computes
+  with a visible warning; red applies the safe state).
+- Saku-only: a strategy feature testfol lacks, or a deviation forced by `CLAUDE.md`'s data and
+  execution rules, is labeled Saku-only.
+- Tax rules name the law they rest on (article, effective date); money names its currency and
+  where and how it is rounded (rounding mode).
+- Integrity: forward records, the hash chain and immutability are never weakened.
 
 ## Standing rules
 
-Confirmed by the owner 2026-11-04.
+Confirmed by the owner 2026-11-04; later entries carry the date of the owner's answer.
 
 - 2026-10-29: reviewer findings: fix what is right, take the recommended option on cosmetic
   asks, skip what is wrong; ideas that fit the current stage are built, others go to
   `docs/backlog.md`.
 - 2026-11-01: admin-only operational alerts (about the server and the runs, never data or
   signals) may go out before the A1 gate.
+- 2026-11-17 (C31, decisions log): a strategy-model feature testfol has (requirements 05; shown by
+  a read testfol help page or an owner run, else tracked and built as Saku-only) is built as
+  testfol does, except where `CLAUDE.md`'s data and execution rules forbid it (`next_open`
+  default, raw data only, `asOf`), which becomes a labeled Saku-only deviation with a
+  decisions-log entry (as testfol's negative delays are refused, C30). A strategy feature testfol
+  lacks is built as a labeled Saku-only feature, testfol-style where possible, checked by the
+  reference implementation.
 
 ## Texts and time
 
@@ -88,20 +138,36 @@ The orchestrator passes these values as `model` and `effort` when it starts each
 | triage | opus | medium | when two or more reviewers ran |
 | challenger | opus | high | direction only, on request or at a stage's start |
 | summarizer | haiku | low | |
+| doc-reviewer-consistency | opus | high | doc level 1-3 |
+| doc-reviewer-clarity | sonnet | high | doc level 2; a different model on purpose |
+| doc-reviewer-source | opus | high | doc level 3; web tools |
+| doc-reviewer-examples | opus | xhigh | doc level 3 |
+| doc-reviewer-adversarial | opus | xhigh | doc level 3 |
+| doc-reviewer-derive | sonnet | high | on trial, doc drills only |
 
 ## Reviews used
 
 - Tier 0: none. Tier 1: code-reviewer-light (+ ux-reviewer if UI, from D1). Tier 2:
   code-reviewer (+ ux-reviewer and trust-reviewer if UI, from D1). Tier 3: code-reviewer on the
-  plan, then code-reviewer normal and adversarial, triage.
-- Page crawler for screenshots: from D1 (phone, wide, dark; Japanese too when translated).
+  plan, then code-reviewer normal and adversarial, triage (+ ux-reviewer and trust-reviewer if
+  UI, from D1).
+- Doc review (`/ship` section 9), in any tier, Tier 0 included: doc level 1 consistency; level 2
+  consistency and clarity; level 3 consistency, source, examples and adversarial; triage
+  (`Mode: docs`) when two or more ran.
+- Owner's actions file: when items with commands were added or changed, code-reviewer-light with
+  `Mode: actions`, once per task, any tier (`/ship` section 6).
+- Page crawler for screenshots: from D1 (phone, wide, half-widescreen 1920 px, full widescreen
+  3840 px, dark; Japanese too when translated).
 
 ## Paths
 
 - Spec template: `docs/spec-template.md`.
 - Run logs: `.agent-runs/<date>-<slug>/` (git-ignored).
 - Ledgers: `private/ops/agent-ledger.csv` (per reviewer run), `private/ops/run-ledger.csv` (per
-  task, from 2026-11-03).
+  task, from 2026-11-03); reviewed docs in `private/ops/doc-reviews.csv` (from 2026-11-18).
+- Owner's copies of sources: `private/sources/<slug>.<ext>`, added by the owner for tracked items
+  (slug: author-year, or site and page; `/ship` section 9, item 5); the main session runs section
+  9's quote check on the copy and records it in `log.md`.
 - Owner's actions: `private/ops/actions.md` (done items and the work log in `actions-done.md`).
 
 ## Setup changes
@@ -112,3 +178,4 @@ The orchestrator passes these values as `model` and `effort` when it starts each
 - 2026-11-07: `/ship` gains class B only rules (a recoverable route for one-offs, two triage rules). This project is class A: its Tier 3 and triage are unchanged.
 - 2026-11-07: by the owner, review measures run only when the setup changes, not per setup review: a reviewer's text, model or effort, or a new model version, which `setup-view.mjs` now reports. No review step changed.
 - 2026-11-11: by the owner, edits to the shared setup are checked by what they change: any edit to `/ship` or a shared agent is Tier 3; review measures rerun only for what code reviewers get; a loop edit that could let more through gets a back-check on past tasks. Shared-setup items for the owner now live in the blueprint's `private/global-actions.md`. This project's own reviews are unchanged.
+- 2026-11-18: by the owner (G3), doc review adopted (`/ship` section 9, blueprint 6d358e0): doc levels, review focus and the six doc reviewers' rows (class A defaults). Adoption is the commit adding this entry; doc text from before it is reviewed by catch-up tasks (`doc-catchup-`).
