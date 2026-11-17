@@ -395,19 +395,19 @@
     },
     "bestYear": {
       "name": "Best year",
-      "tooltip": "The highest return of a complete calendar year (a partial first or last year is not counted).",
+      "tooltip": "The highest return of a complete calendar year (only years with a close before and after them: the first year, and the latest until the next year's first session, are not counted).",
       "why": "Together with the worst year it shows the range of yearly results you might live through.",
       "example": "Best year 2013: +45%."
     },
     "worstYear": {
       "name": "Worst year",
-      "tooltip": "The lowest return of a complete calendar year (a partial first or last year is not counted).",
+      "tooltip": "The lowest return of a complete calendar year (only years with a close before and after them: the first year, and the latest until the next year's first session, are not counted).",
       "why": "A year like this will come again; check whether you could live with it.",
       "example": "Worst year 2008: -38%."
     },
     "positiveMonths": {
       "name": "Positive months",
-      "tooltip": "The share of complete calendar months that ended higher than the month before (a flat month is not positive).",
+      "tooltip": "The share of complete calendar months that ended higher than the month before (a flat month is not positive; the first month, and the latest until the next month's first session, are not counted).",
       "why": "It shows how often the strategy rewards patience month to month.",
       "example": "60% positive months: 3 months in 5 were gains."
     },
@@ -456,22 +456,22 @@
       "name": "Probability of backtest overfitting",
       "tooltip": "Over many ways of splitting the history in two halves, how often the variant that looked best in one half did no better than the middle of the pack in the other half (combinatorially symmetric cross-validation).",
       "why": "A high value means picking the best backtest mostly picks luck: what looked best tends not to stay best.",
-      "example": "0.1: the best-looking variant stayed above the middle in 9 of 10 splits. 0.5: picking the best was no better than picking at random."
+      "example": "0.1: the best-looking variant stayed above the middle in 9 of 10 splits. About 0.5 (0.67 with 3 variants, 0.56 with 9): picking the best was no better than picking at random."
     },
     "effectiveTrials": {
       "name": "Effective number of trials",
-      "tooltip": "How many truly different variants were tried: variants that move together count as fewer. Computed from the average correlation of their daily returns.",
+      "tooltip": "How many truly different variants were tried: variants that move together count as fewer. Computed from the average correlation of their daily returns above cash; with too little history, every variant counts as independent.",
       "why": "The more independent tries, the better the best one looks by luck alone; the luck checks use this number, not the raw count.",
       "example": "50 variants with an average correlation of 0.9 count as about 5.9 independent trials."
     },
     "walkForward": {
-      "name": "Time stability",
+      "name": "Periods won",
       "tooltip": "The history is cut into up to 10 equal calendar periods of at least a year each; in each, the strategy's Sharpe ratio is compared with the benchmark's. The strategy's settings stay the same in every period, but they were chosen on this same history, so this is not an out-of-sample test.",
       "why": "A strategy that won only in one lucky stretch is fragile; winning in most periods is more convincing.",
       "example": "Won in 7 of 10 periods: the strategy had the higher Sharpe ratio in 7 periods."
     },
     "crisisSurvival": {
-      "name": "Crisis survival",
+      "name": "Crisis drawdowns",
       "tooltip": "The deepest fall of the strategy and of the benchmark inside each major market crisis the data covers, from the crisis's peak to its trough (the source of each crisis's dates is shown with it). Crises before the data starts are shown as not covered, never as passed.",
       "why": "Protection matters most when markets crash; this shows whether the strategy fell less than the benchmark when it counted.",
       "example": "2007-2009: strategy -18%, benchmark -55%, so it fell less deep.",
@@ -484,9 +484,9 @@
     },
     "goalProbability": {
       "name": "Chance of reaching the goal",
-      "tooltip": "The share of simulated futures (10,000 by default) in which the strategy reaches the goal amount by the goal date, contributions included. Futures are built from past daily market moves, resampled in blocks of about a month. The range shows simulation noise only.",
+      "tooltip": "The share of simulated futures (10,000 by default) in which the value, contributions included, is at or above the goal amount on the goal date. Futures are built from past daily market moves, resampled in blocks of about a month. The range shows simulation noise only.",
       "why": "It turns a goal into a chance with a range instead of one projected number. It assumes the future resembles the sampled past; a past without a crisis says nothing about one.",
-      "example": "62% (61% to 63%): in about 62 of 100 simulated futures, 1,000,000 plus 30,000 a month grew to at least 3,000,000 in 5 years."
+      "example": "62% (61% to 63%): in about 62 of 100 simulated futures, 1,000,000 plus 30,000 a month (in your base currency) was at least 3,000,000 after 5 years."
     },
     "noValue": {
       "tooShort": "No value: the history is too short for this check.",

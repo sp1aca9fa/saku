@@ -105,9 +105,9 @@ export interface EffectiveTrials {
 /**
  * Effective number of independent trials, N = rho + (1 - rho) M, rho the average pairwise
  * Pearson correlation of the trials' returns, clamped to [0, 1]. A common approximation under a
- * constant average correlation; its source is unconfirmed (owner check C42), as the contract says
- * (docs/analytics.md "Effective number of independent trials"). No trial: `tooFewTrials`; a trial
- * without swings (its correlation undefined): `noDispersion`.
+ * constant average correlation (Bailey and López de Prado 2014, "The Deflated Sharpe Ratio",
+ * Appendix A.3, Eq. (9); C42; docs/analytics.md "Effective number of independent trials"). No
+ * trial: `tooFewTrials`; a trial without swings (its correlation undefined): `noDispersion`.
  */
 export function effectiveTrials(
   excess: readonly (readonly number[])[],

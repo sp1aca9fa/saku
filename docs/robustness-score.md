@@ -1,6 +1,6 @@
 **Status: Version 1, approved by the owner on 2026-11-17 (R1-R8 as recommended); validation not yet run. Monitored as an AI-maintained component (`docs/ai-maintained.md`).** Written 2026-11-01 for the owner's approval (requirements 09 "Robustness score components" and "Score validation"; stage B3). No data was used to write it: every number below is a choice made in advance, marked as such with its reason, and none was tuned. Once approved, the formula is frozen as version 1; any change is a new version logged in this file with its reason.
 
-# Robustness score (proposal)
+# Robustness score
 
 ## What it is
 
@@ -69,9 +69,9 @@ Each maps to 0-100. P, T, C and S compare the strategy with the benchmark, so th
 
 ### Effective number of independent trials (N_eff)
 
-- **Trial set.** A library variant: every registered library variant, plus the owner's documented earlier trials (`docs/evidence/backtests.md`: 5 configurations, a lower bound, since unrecorded tries are unknown). A user's strategy: the library set plus the user's registered versions (drafts are not recorded, so it is a lower bound, labeled). The set and its size are stored with each score.
+- **Trial set.** A library variant: every registered library variant, plus the owner's documented earlier trials (`docs/evidence/backtests.md`: 5 configurations, a lower bound, since unrecorded tries are unknown). A user's strategy: the library set plus the user's registered versions (drafts are not recorded, so it is a lower bound, labeled). An exploratory strategy: its own trial set, every variant the exploration loop tested, failed ones too (requirements 09 "Exploratory library"), separate from the research library's; a lower bound, labeled. The set and its size are stored with each score.
 - **Estimate.** Over the dates all trials share, the mean pairwise correlation r of their daily excess returns (negative r counted as 0): **N_eff = r + (1 - r) x n**, from 1 (identical) to n (uncorrelated). With fewer than 1,260 shared dates, N_eff = n.
-- **Choice and reason (R4):** simple and conservative: for highly correlated trials it overstates the selection effect rather than understating it (an eigenvalue-based count would give a smaller number). Clustering (Bailey and López de Prado 2014) is the refined alternative.
+- **Choice and reason (R4):** simple and conservative: for highly correlated trials it overstates the selection effect rather than understating it (an eigenvalue-based count would give a smaller number). Clustering (López de Prado and Lewis 2019, Quantitative Finance 19(9)) is the refined alternative.
 - Adding variants raises N_eff, so stored scores are recomputed as annotations with the date and set used; earlier values are kept.
 
 ### L. Live decay: does it still work after registration?
@@ -163,7 +163,7 @@ Run on the design period only (from the first stored date through 2016-12-31; se
 
 ## References (all to verify)
 
-- Bailey, David H., and Marcos López de Prado (2014). "The Deflated Sharpe Ratio: Correcting for Selection Bias, Backtest Overfitting, and Non-Normality." _The Journal of Portfolio Management_ 40(5). Claim: the best Sharpe ratio among many trials must be deflated for the number of trials, and the number of independent trials can be estimated by clustering.
+- Bailey, David H., and Marcos López de Prado (2014). "The Deflated Sharpe Ratio: Correcting for Selection Bias, Backtest Overfitting, and Non-Normality." _The Journal of Portfolio Management_ 40(5). Claim: the best Sharpe ratio among many trials must be deflated for the number of trials (estimating the number of independent trials by clustering is López de Prado and Lewis 2019; the 2014 paper does not discuss clustering).
 - Bailey, David H., Jonathan M. Borwein, Marcos López de Prado, and Qiji Jim Zhu (2017). "The Probability of Backtest Overfitting." _Journal of Computational Finance_ 20(4). Claim: combinatorially symmetric cross-validation estimates how often the in-sample best is below median out of sample (shown beside the score, 09).
 - Israelsen, Craig L. (2005). "A Refinement to the Sharpe Ratio and Information Ratio." _Journal of Asset Management_ 5(6). Claim: as in D5.
 - Ledoit, Oliver, and Michael Wolf (2008). "Robust Performance Hypothesis Testing with the Sharpe Ratio." _Journal of Empirical Finance_ 15(5). Claim: as in S.
