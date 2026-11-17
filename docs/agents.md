@@ -44,7 +44,7 @@ Paths (a changed file here makes the change Tier 2):
 - Stored data never overwritten without the revision log; forward records append-only and
   hash-chained; checks never loosened, tolerances never tuned.
 - float64 for analytics, decimal.js for money, tax and quotas; money carries its currency.
-- Near-ties (within 1e-9 relative) keep the previous state.
+- Near-ties (within 1e-9 relative; within 1e-9 absolute against a bound of 0, requirements 06) keep the previous state.
 - Fault cases for every new data path.
 
 ## Owner decides

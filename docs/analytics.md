@@ -105,22 +105,24 @@ Notes:
 - **Not in this section yet:** tax drag (stage C, after-tax results). The deflated Sharpe ratio and the probability of backtest overfitting are in "Statistics".
 - **Golden values:** testfol's Sharpe, volatility and longest drawdown (`docs/evidence/backtests.md`) may use other definitions (population spread, a cash rate over the whole period, calendar-day vs session durations); parity cases settle it, and a difference changes this contract only through the decisions log.
 
-### Assumed (definitions that vary between sources; the owner decides)
+### Definitions that vary between sources (cited sources)
 
-1. CAGR, Calmar, switches per year and cost drag have no value under one year (`MIN_SPAN_DAYS`), following the GIPS rule against annualizing shorter periods. Today's backtest summary annualizes any span.
-2. Statistics of daily returns need `MIN_RETURNS = 20`.
-3. Volatility and Sharpe use the sample spread (n - 1), downside deviation and Sortino divide by all `m` returns (Sortino and Price); others use n - 1 or count only the days below target.
-4. Downside deviation's default target is the cash return (so it is Sortino's denominator); 0 is the option.
-5. Sharpe and Sortino use the arithmetic yearly mean of daily excess returns over the daily cash return, not CAGR minus a yearly rate.
-6. Beta and correlation use raw returns (no cash rate needed), not excess returns.
-7. VaR and CVaR are daily returns (negative for a loss), from the `ceil(m / 20)`-th worst day without interpolation.
-8. Average drawdown is the mean of the episodes' deepest points; longest drawdown and recovery time are in calendar days.
-9. Drawdown episodes use the near-tie rule (within 1e-9 of the peak is at the peak); maximum drawdown and the Ulcer index use the exact drawdown.
-10. Best and worst year and positive months count complete calendar periods only.
-11. Rolling 5-year windows are calendar windows ending at every session, growth per year, target met at `>=`.
-12. Average exposure is net weight x leverage, cash 0, over the weights each return period starts from.
-13. A wiped-out curve (equity <= 0) gives no metric at all.
-14. A spread at or below 1e-12 a day is zero (`noDispersion`).
+Each reading follows the source it names; where no published source fixes the point, it says "a choice" and why (settled by review, decisions log 2026-11-18, C36). Until C63 (whether metrics follow testfol) is answered, testfol differences are recorded, not followed.
+
+1. CAGR, Calmar, switches per year and cost drag have no value under one year (`MIN_SPAN_DAYS`). Source: the GIPS standards (returns for periods under a year are not annualized). Today's backtest summary annualizes any span.
+2. Statistics of daily returns need `MIN_RETURNS = 20`. A choice (no published source): the fewest returns whose 5% tail is a whole day (20 x 5% = 1).
+3. Volatility and Sharpe use the sample spread (n - 1) (Sharpe 1994, ex-post standard deviation); downside deviation and Sortino divide by all `m` returns (Sortino and Price 1994, target semideviation); others use n - 1 or count only the days below target.
+4. Downside deviation's default target is the cash return (so it is Sortino's denominator); 0 is the option. Source: Sortino and Price (1994), the target being the minimum acceptable return.
+5. Sharpe and Sortino use the arithmetic yearly mean of daily excess returns over the daily cash return, not CAGR minus a yearly rate. Source: Sharpe (1994), the mean of the differential return; the yearly figure scales by 252 and sqrt(252) (the sqrt(252) scaling assumes serially uncorrelated returns; Lo 2002, read: https://rpc.cfainstitute.org/research/financial-analysts-journal/2002/the-statistics-of-sharpe-ratios "monthly Sharpe ratios cannot be annualized by multiplying by √12 except under very special circumstances").
+6. Beta and correlation use raw returns (no cash rate needed), not excess returns. A choice: raw returns need no cash rate, so a missing rate never removes them.
+7. VaR and CVaR are daily returns (negative for a loss), from the `ceil(m / 20)`-th worst day without interpolation. Source: historical simulation for VaR; expected shortfall as in Acerbi and Tasche (2002), without the fractional weight of the boundary day (a choice).
+8. Average drawdown is the mean of the episodes' deepest points (as PerformanceAnalytics `AverageDrawdown`); longest drawdown and recovery time are in calendar days (a choice: a calendar span reads as time waited, independent of holidays).
+9. Drawdown episodes use the near-tie rule (within 1e-9 of the peak is at the peak; requirements 06); maximum drawdown and the Ulcer index (Martin and McCann 1989) use the exact drawdown.
+10. Best and worst year and positive months count complete calendar periods only. A choice: a partial period's return is not that period's.
+11. Rolling 5-year windows are calendar windows ending at every session, growth per year, target met at `>=`. Source: requirements 01 (median rolling 5-year window, share meeting the target).
+12. Average exposure is net weight x leverage, cash 0, over the weights each return period starts from. A choice (no published source).
+13. A wiped-out curve (equity <= 0) gives no metric at all. A choice: returns after a value at or below 0 are undefined.
+14. A spread at or below 1e-12 a day is zero (`noDispersion`). A choice: float rounding of a cash-only curve, never a real spread.
 
 ## Statistics
 
@@ -169,7 +171,7 @@ A **trial** is one strategy variant tried (a sweep's variants, a family's member
 
 ### Effective number of independent trials
 
-`M` trials that are near copies of each other are fewer independent trials. With `rho` the average pairwise correlation: `N = rho + (1 - rho) x M`, a common approximation of the effective number of trials under a constant average correlation. Its source is not yet confirmed (it is not in the abstract of Bailey and Lopez de Prado 2014, "The deflated Sharpe ratio"; owner check C42); the published alternative is clustering similar trials (Lopez de Prado 2018), the number of clusters being N.
+`M` trials that are near copies of each other are fewer independent trials. With `rho` the average pairwise correlation: `N = rho + (1 - rho) x M`, a common approximation of the effective number of trials under a constant average correlation. Source: Bailey and Lopez de Prado (2014), "The Deflated Sharpe Ratio", Appendix A.3, Eq. (9) (read: https://www.davidhbailey.com/dhbpapers/deflated-sharpe.pdf "we could therefore interpolate between these two extreme outcomes"). The published alternative, clustering similar trials (Lopez de Prado 2018, the number of clusters being N), is in `docs/backlog.md`.
 
 - `rho = mean` over all pairs `j < l` of the Pearson correlation of `x_j` and `x_l` (sample covariance over `sd(x_j) sd(x_l)`, each clamped to [-1, 1]), then clamped to [0, 1]: negative correlation never counts as more than `M` independent trials.
 - `M = 1`: `N = 1`, `rho` undefined.
@@ -238,14 +240,14 @@ The probability of reaching an amount by a date with a strategy, from bootstrapp
 - **Look-ahead guard:** the run's output on the dates up to `h` (the real history) is kept from path 0; every later path must give exactly the same dates, equities, weights and decisions there (numbers compared with `===`; weights and decisions as the same tickers with the same shares, or absent on both), else it throws: a run whose past changes with the simulated future reads bars before they happen. With equity only, the guard catches look-ahead of two days or more; one-day look-ahead (the decision at `h` reading the bar of `h + 1`, which with next-day execution changes equity only from `h + 1`) is caught only when decisions are returned (weights catch it only for same-close execution). Callers return decisions.
 - **Output:** `reached` = paths with `W` at the last future session `>= goal` (the value on the goal date, not touching it on the way); `probability = reached / paths`; the Wilson score interval at 95% (Wilson 1927; recommended by Brown, Cai and DasGupta 2001), `z = 1.959963984540054`: `center = (p + z^2 / (2P)) / (1 + z^2 / P)`, `half = z / (1 + z^2 / P) x sqrt(p (1 - p) / P + z^2 / (4 P^2))`, `[center - half, center + half]`, clamped to [0, 1] (rounding); exactly `low = 0` when `reached = 0` and `high = 1` when `reached = P` (the exact bounds there, not left to rounding). End values at the 5th, 25th, 50th, 75th and 95th percentiles: nearest rank, the `ceil(q x P / 100)`-th smallest (`floor((q x P + 99) / 100)` in integers). Plus `paths`, `sampleDays`, the first and last sample day (`sampleStart`, `sampleEnd`), `meanBlock`, `seed`, `currency`. The result's shape: `{ reached, paths, probability, low, high, endValues: { p5, p25, p50, p75, p95 }, sampleDays, sampleStart, sampleEnd, meanBlock, seed, currency }`.
 - The interval covers only the simulation's randomness. The projection assumes the future resembles the sample (its returns, in blocks of about a month); a sample without a crisis says nothing about one. The UI shows the sample period with it.
-- The caller's `run` decides the future cash rate (the backtest needs one for cash and leverage) and any tax; this contract does not.
+- **Future cash rate** (settled by review, decisions log 2026-11-18, C41; not built yet): a simulated future uses the cash rates of the sampled past days, carried with the sampled blocks, as the bootstrap keeps each day's returns and rates together (requirements 09: a block bootstrap of the past). Each simulated session uses the cash rate of the past day sampled for it; the result shows the sample period (`sampleStart`, `sampleEnd`). Any tax is the caller's `run`'s; this contract does not decide it. The run reads the cash rate as known before the sampled past day (as the backtest reads each day's rate), never the latest rate; a `CASH_BASE` holding reads the deposit rate in force on the sampled day; an unknown rate on a sampled day fails the run (never 0). The projection passes `run` the past day sampled for each simulated session (not built yet: today `run` receives only the bars).
 
-### Assumed (statistics; the owner decides)
+### Assumed (statistics)
 
 1. The generator is xoshiro128** seeded by SplitMix64 from `(seed, stream)`; floats carry 53 bits; integers by rejection.
 2. The bootstrap is the stationary one, circular, the same days for every series; its mean block length is a parameter, by default 20 trading days: a choice (about a month), since theory gives only the rate (`n^(1/3)`, or `n^(1/4)` to `n^(1/5)` for distributions) and no constant. Longer blocks keep more dependence but give fewer distinct blocks.
 3. The overfitting statistics use daily excess returns over the cash rate on the dates every trial has; trials whose dates differ inside that range, or a trial without swings, make them no value rather than being cut or dropped.
-4. The effective number of trials comes from the average pairwise correlation, clamped to [0, 1].
+4. The effective number of trials comes from the average pairwise correlation, clamped to [0, 1], with `N = rho + (1 - rho) x M` (Bailey and Lopez de Prado 2014, Eq. (9)).
 5. The deflated Sharpe ratio floors the expected maximum Sharpe at 0, uses population skewness and kurtosis, and the sample variance of the trials' Sharpes.
 6. PBO uses 16 partitions, drops the oldest leftover rows, mid-ranks and the near-tie rule, and counts a logit of exactly 0 as overfit.
 7. Walk-forward folds are equal calendar spans of at least a year (at most 10), the strategy fixed, compared with the benchmark on the Sharpe ratio.

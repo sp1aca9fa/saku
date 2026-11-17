@@ -117,8 +117,10 @@ is outside).
 ## Known differences
 
 Each difference found, its cause and whether it is accepted (a documented testfol convention) or a
-Saku bug (fixed). Still to check on the first real case: testfol's financing and expense defaults
-for `?L=`, and whether testfol warms indicators up on data before its start date the way Saku does.
+Saku bug (fixed). Still to check on the first real case: which rate testfol finances `?L=` with by default (its LETF presets use EFFRX, read: https://testfol.io/help "using EFFRX financing"; Saku uses DTB3, requirements 04), and whether testfol warms indicators up on data before its start date the way Saku does.
 
 | Case | Difference | Cause | Decision | Date |
 |---|---|---|---|---|
+| Breakouts | testfol has "% Below High" / "% Above Low" (today included, lookback at least 2); Saku has N-day `high`/`low` (lookback at least 1) and writes a breakout as price > N-day high, delay 1 | Different indicators (C33); read: https://testfol.io/help "High and low are the highest and lowest closing values in the trailing lookback, including the current close." | Recorded, not followed until C63 | 2026-11-18 |
+| Average drawdown | testfol averages the drawdown over every day below the all-time high; Saku averages the episodes' deepest points (`docs/analytics.md`) | Definition (C36); read: https://testfol.io/help "Avg Drawdown is the average drawdown depth across all days when the portfolio is below an all time high." | Recorded, not followed until C63 | 2026-11-18 |
+| Drawdown sign | testfol's Drawdown indicator is a positive magnitude (10% down = 10); Saku's `drawdown` is negative (-10) | Convention (C63); read: https://testfol.io/help "The Drawdown indicator is the magnitude of the percent drawdown of the specified ticker." | Recorded, not followed until C63 | 2026-11-18 |

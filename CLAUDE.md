@@ -46,7 +46,7 @@ Every user-facing string goes through `packages/content` (next-intl); `en.json` 
 ## Execution and numerics
 - Default execution is next-day (`next_open`). `same_close` only for testfol parity tests, labeled as not achievable.
 - float64 for analytics; decimal.js for money, tax and quotas; money always carries its currency.
-- Near-ties (within 1e-9 relative) keep the previous state, in both core and reference.
+- Near-ties (within 1e-9 relative; within 1e-9 absolute against a bound of 0, requirements 06) keep the previous state, in both core and reference.
 - Trading dates in America/New_York as `YYYY-MM-DD`; display in the install's time zone.
 
 ## Reference implementation

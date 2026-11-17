@@ -1,8 +1,8 @@
-**Status: Families approved 2026-11-17; open questions below.** Written 2026-11-01 for the owner's approval before the library is seeded (stage B2, requirements 09 "Strategy library"). Nothing here is registered. No backtest was run to write it and it contains no performance numbers.
+**Status: Families approved 2026-11-17; Q4 and Q7 settled by review 2026-11-18 (decisions log); the other open questions below.** Written 2026-11-01 for the owner's approval before the library is seeded (stage B2, requirements 09 "Strategy library"). Nothing here is registered. No backtest was run to write it and it contains no performance numbers.
 
 # Strategy library (proposal)
 
-12 families, 63 variants (59 expressible with today's engine, 4 waiting for a feature). Each family says what it does, the tickers it needs, its research basis, its caveats, its variants and a YAML sketch of its first variant in the current schema (`docs/indicators.md`, `templates/strategies/setup-1.yaml`).
+12 families, 63 variants (55 expressible with today's engine, 8 waiting for a feature (family 12's 4: ranked blocks; family 9's 4: rebalancing within an allocation, requirements 05)). 59 variants (63 with family 12) are within requirements 09's cap of about 100 registered variants (settled by review, C60). Each family says what it does, the tickers it needs, its research basis, its caveats, its variants and a YAML sketch of its first variant in the current schema (`docs/indicators.md`, `templates/strategies/setup-1.yaml`).
 
 ## How to read the citations
 
@@ -20,7 +20,7 @@ Written without web access. Every citation is marked **to verify**, with the exa
 | Cash | `CASH_USD` | Library strategies hold `CASH_USD`; `CASH_BASE` versions are a decision-card choice, not separate variants. |
 | Ensemble threshold | 0.5 (2 of 3 members) | A majority; the same in every family so it adds no trials. |
 | Moving-average sets | E1 = SMA 150, 200, 250; E2 = SMA 100, 200, 300 | Both centered on 200 days (about the 10 months of Faber 2007 and the 200 days of Gayed and Bilello 2016); E2 is wider. Not chosen from any backtest. |
-| Tolerance | 0 (the papers' plain rule) or 3% (Setup 1's) | Used only where the reference value is always positive (a fund against its own average, a volatility against a positive level); see Q4. |
+| Tolerance | 0 (the papers' plain rule) or 3% (Setup 1's) | Used only on a fund against its own average (relative there, as testfol); return, volatility and drawdown comparisons use none. |
 | Safe state | 1x of the underlying (SPY; QQQ for the Nasdaq family; the equal mix for family 9) | Requirements 04 make 1x the default for leveraged strategies. For 1x strategies this is Q2. |
 | Leveraged funds | Real funds (SSO, UPRO, QLD, TQQQ) in the sketches | What a user can buy; how history before a fund's start is filled is Q1. SPXL is interchangeable with UPRO and is not a separate variant (it would add a trial with no new idea). |
 
@@ -33,7 +33,7 @@ Leaving the strategy's own costs out lets the install's broker settings apply (0
 - **One history.** About six non-overlapping 5-year windows exist for SPY, fewer for younger funds. Crisis coverage depends on each ticker's start (03): IEF and TLT from 2002, GLD from 2004, UPRO from 2009.
 - **Tax and FX.** In a taxable account, each switch that sells at a gain realizes tax at the regime's flat rate (Japan: 20.315%, the cost model of requirements 09 before C1); more switches mean more tax drag. All funds are USD funds, so yen results also carry FX.
 - **Daily evaluation.** The papers mostly evaluate monthly; checked daily, the same rule switches more often (more costs and tax). Monthly twins wait for C31 (1).
-- **No rebalancing inside an allocation.** Weights are set at each switch and then drift until the allocation changes (`docs/indicators.md`, an assumption until testfol parity). A multi-fund allocation held for years drifts away from its stated weights. This matters most for family 9.
+- **Rebalancing inside an allocation.** testfol rebalances each allocation to its weights at its own frequency (default daily); Saku follows (requirements 05; not built yet: today weights drift until the allocation changes). Only family 9 holds more than one holding (cash included) in an allocation (its safe state too); family 12's top-2 variants would too. Family 9's frequency is Q3.
 
 ## Families
 
@@ -300,7 +300,7 @@ allocations:
 - **What it does:** holds SPY (or UPRO) while its total return over the last 3, 6 and 12 months is positive (a majority of three), else cash or IEF.
 - **Tickers:** SPY, UPRO, IEF, cash.
 - **Research basis (to verify):** Moskowitz, Tobias J., Yao Hua Ooi, and Lasse Heje Pedersen (2012). "Time Series Momentum." _Journal of Financial Economics_ 104(2). Claim: an instrument's own past 12-month excess return predicted its next month's return across a broad set of futures and forwards (equity indices included).
-- **Caveats:** the paper uses excess returns over T-bills, across many markets at once, monthly. Here: total return above 0 on one index, daily. When cash pays 5% a year, "above 0" is a weaker test than "above cash" (an operand for the cash rate does not exist; see Q5). A level of exactly 0 meets the open near-tie question C27. No tolerance (Q4).
+- **Caveats:** the paper uses excess returns over T-bills, across many markets at once, monthly. Here: total return above 0 on one index, daily. When cash pays 5% a year, "above 0" is a weaker test than "above cash". The proposal uses "above 0", labeled on each strategy as a simplification of the paper's "above the T-bill return"; "above cash" is open (Q5, C58). Against the level 0 a value within 1e-9 percentage points of 0 is a tie (requirements 06, C27). No tolerance (the paper's plain rule).
 - **Variants (5):** SPY or UPRO, with cash or IEF as the fallback (4); plus the single 12-month (252-day) return, SPY, cash (1, the paper's main lookback).
 
 ```yaml
@@ -341,7 +341,7 @@ allocations:
 - **What it does:** if SPY's 12-month total return is positive, holds whichever of QQQ and SPY had the higher 12-month total return; otherwise IEF (or TLT).
 - **Tickers:** SPY, QQQ, IEF or TLT. Full history from 2002.
 - **Research basis (to verify):** Antonacci, Gary (2014). _Dual Momentum Investing: An Innovative Strategy for Higher Returns with Lower Risk._ McGraw-Hill Education. Claim: combining relative momentum (hold the stronger of US and non-US stocks) with absolute momentum (hold stocks only while their 12-month return beats T-bills, else bonds).
-- **Caveats:** this is not the book's model. The book compares US with non-US stocks (two markets that diverge) and uses an aggregate bond fund; Tier 0 has neither, and QQQ and SPY move closely together, so the relative part adds less. The faithful version needs EFA and AGG (Tier 1, C2) and monthly evaluation (C31 (1)). "Above 0" stands in for "above T-bills" (Q5) and meets C27. No tolerance on return comparisons (Q4).
+- **Caveats:** this is not the book's model. The book compares US with non-US stocks (two markets that diverge) and uses an aggregate bond fund; Tier 0 has neither, and QQQ and SPY move closely together, so the relative part adds less. The faithful version needs EFA and AGG (Tier 1, C2) and monthly evaluation (C31 (1)). "Above 0" stands in for "above T-bills", labeled on each strategy as a simplification of the paper's rule (Q5, C58, open); against 0 the absolute near-tie rule applies (C27). No tolerance (the paper's plain rule).
 - **Variants (4):** IEF or TLT as the fallback; a single 252-day lookback, or an ensemble of 126, 189 and 252 days for both parts.
 
 ```yaml
@@ -424,7 +424,7 @@ allocations:
 - **What it does:** a third each in SPY, IEF (or TLT) and GLD; each third is held only while that fund's own trend is up, else it sits in cash. Meant for the conservative and balanced tiers.
 - **Tickers:** SPY, IEF or TLT, GLD, cash. Full history from 2004 (GLD).
 - **Research basis (to verify):** Faber (2007). Claim: the moving-average rule applied to each of several asset classes, each with an equal share, gave lower volatility and drawdowns than the equal-weight buy-and-hold mix over the paper's sample.
-- **Caveats:** the paper uses five asset classes and monthly rebalancing; here three, and no rebalancing while the allocation stays the same (weights drift; see the general caveats and Q3). Every on/off combination needs its own allocation (8), which is long but exact; ranked blocks or per-sleeve rules would shorten it. The first third is 33.34% so the weights add to 100.
+- **Caveats:** the paper uses five asset classes and monthly rebalancing; here three; the rebalancing frequency within an allocation is Q3 (see the general caveats). Every on/off combination needs its own allocation (8), which is long but exact; ranked blocks or per-sleeve rules would shorten it. The first third is 33.34% so the weights add to 100.
 - **Variants (4):** IEF or TLT; the E1 ensemble or a single SMA 200 per fund.
 
 ```yaml
@@ -569,7 +569,7 @@ allocations:
 - **What it does:** leverage while SPY's trend is up and SPY is less than X% below its highest value of the last year; 1x SPY while the trend is up but the drawdown is deeper; otherwise cash.
 - **Tickers:** SPY, SSO or UPRO, cash.
 - **Research basis (to verify):** Kaminski, Kathryn M., and Andrew W. Lo (2014). "When Do Stop-Loss Rules Stop Losses?" _Journal of Financial Markets_ 18. Claim: a rule that moves out of stocks after a loss adds value when returns have momentum or regime changes, and costs return when prices follow a random walk. Gayed and Bilello (2016) for the trend part.
-- **Caveats:** this uses the underlying's drawdown, not the strategy's own equity (that is the circuit breaker, C31 (4)). Drawdown and trend overlap; the stop mostly acts in fast falls before the averages turn. No tolerance on the negative drawdown level (Q4), so it can switch often near X.
+- **Caveats:** this uses the underlying's drawdown, not the strategy's own equity (that is the circuit breaker, C31 (4)). Drawdown and trend overlap; the stop mostly acts in fast falls before the averages turn. No tolerance (the paper's plain rule), so it can switch often near X.
 - **Variants (6):** X = 10, 15 or 20 (a correction, a deeper correction, the usual bear-market line; conventions, not fitted); SSO or UPRO.
 
 ```yaml
@@ -630,20 +630,22 @@ allocations:
 
 | Feature | Status | Families |
 |---|---|---|
-| Compare, ensemble, and/or/not signals; allocation chains; fixed weights | Built | 1-11 |
+| Compare, ensemble, and/or/not signals; allocation chains; fixed weights | Built | 1-8, 10, 11 (9 also needs rebalancing) |
 | `return`, `volatility` (close), `drawdown`, `sma`, `ema` | Built | 5, 6, 7, 10, 11 |
 | Weekly or monthly evaluation (C31 (1)) | Pending | Monthly twins of 1, 6, 7 and 9 would follow the papers more closely; proposed as 8 later variants (total then 71) |
 | Ranked blocks (C31 (2)) | Pending | 12 |
+| Rebalancing within an allocation (requirements 05, C56) | Not built | 9 (its frequency is Q3) |
 | Exposure scaling (C31 (3)) | Pending | 5 would use it instead of the chain |
 | Circuit breaker (C31 (4)) | Pending | None; 11 uses the underlying's drawdown instead |
 | `delayDays` (C30, settled: per-indicator lag, see 05), N-day breakouts (C33), range volatilities (C32) | Pending (C32, C33) | None proposed |
-| Return above cash (no operand for the cash rate) | Not in requirements (Q5) | 6, 7 use "above 0" |
+| Return above cash (no operand for the cash rate) | Open (Q5, C58) | 6, 7 use "above 0", labeled as a simplification |
 
 ## Owner decisions
 
 - **Families:** approved by the owner on 2026-11-17. Citations are still verified before seeding (see "How to read the citations").
-- **Q1. History before a leveraged fund existed (settled 2026-11-17, decisions log).** Library strategies hold the real fund; their backtests use the synthetic twin (`SPY?L=3&E=0.9`, E = the fund's expense ratio) before the fund's first day and the real fund after, labeled in every result. Without it, a UPRO strategy's history starts in 2009 and misses the 2000-02 and 2008 crises.
-- **Open (in the owner's decision list):** Q2 safe state of 1x strategies; Q3 rebalancing within family 9's allocation (tied to C31 (1)); Q4 tolerance when the reference is 0 or near 0 (the negative case is settled by the 2026-11-01 decisions-log entry); Q5 "above cash" against "above 0"; Q6 keeping families 7 and 8; Q7 the variant count; and whether to add families based on other indicators (a breakout family after C33; v1.1 indicators only where a paper supports them). Until they are answered, the proposals above stand as written.
+- **Q1. History before a leveraged fund existed (settled 2026-11-17, decisions log).** Library strategies hold the real fund; their backtests use the synthetic twin (`SPY?L=3&E=0.9`, E = the fund's expense ratio) before the fund's first day and the real fund after, labeled in every result. Without it, a UPRO strategy's history starts in 2009 and misses the 2000-02 and 2008 crises. testfol's financing defaults (SW 1.1, SP 0.4%, C43) would change these twins: reopened as an owner item; until it is answered, twins are financed as approved (SW 1, SP 0).
+- **Settled by review (decisions log 2026-11-18):** Q4 tolerances follow testfol: percentage points on return, volatility and drawdown comparisons (C39, C57); Q7 59 variants (63 with family 12) are within requirements 09's cap of about 100 (C60).
+- **Open (in the owner's decision list):** Q2 safe state of 1x strategies; Q3 rebalancing within family 9's allocations (testfol's default is daily, the paper's monthly); Q5 "above cash" against "above 0" (C58); Q6 keeping families 7 and 8; and whether to add families based on other indicators (a breakout family after C33; v1.1 indicators only where a paper supports them). Until they are answered, the proposals above stand as written.
 
 ## References (all to verify)
 

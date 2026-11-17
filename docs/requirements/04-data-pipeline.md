@@ -37,7 +37,7 @@ No indicators, signals or derived series are imported.
 ## Import schedule
 - **Bootstrap:** full history from all sources.
 - **Daily:** an hourly timer on the server runs the daily job **once per trading day**, at the first check after the day's data is final (time measured in A1). It fetches the last 10 trading days for every ticker in use (the overlap catches late corrections), issuer data, FX and rates. A run that did not finish is retried at the next check; data still missing stays `pending` and is retried. Catch-up covers every unprocessed trading day (e.g. after the server was off).
-- **Upserts** go through a **revision log** (old value, new value, source, time); stored data is never silently overwritten. The log covers raw fields only (open, high, low, unadjusted close, volume, dividend, split). Provider-adjusted values (Tiingo `adjClose`, Yahoo split-adjusted closes), which providers rewrite for the whole history after every dividend or split, keep the latest snapshot plus one **re-adjustment event** per refetch (source, date range, implied factor); they are used only for return comparisons, which a rescaling does not change.
+- **Upserts** go through a **revision log** (old value, new value, source, time); stored data is never silently overwritten. For bars the log covers raw fields only (open, high, low, unadjusted close, volume, dividend, split). Provider-adjusted values (Tiingo `adjClose`, Yahoo split-adjusted closes), which providers rewrite for the whole history after every dividend or split, keep the latest snapshot plus one **re-adjustment event** per refetch (source, date range, implied factor); they are used only for return comparisons, which a rescaling does not change. A symbol re-import that changes or clears any stored symbol field (domicile and leverage factor included) goes through the revision log too (old value, new value, time, and a reason the import must give), never a silent overwrite (not built yet: today the new value overwrites the stored one); once tax results exist, the tax years it affects are recomputed as annotations (C38).
 - **Weekly:** full-history refetch and diff; changes go to the revision log and trigger recomputation.
 - **Retries:** through the plug-in SDK's HTTP client (backoff, per-source caps). A source that refuses (403, 429) is stopped for the run.
 - **Calendars:** NYSE holidays and half-days, bond-market holidays and ECB (TARGET) holidays from versioned static tables.
@@ -48,6 +48,7 @@ No indicators, signals or derived series are imported.
 - The value of a series for trading date D is the **last value published as of the run** (`asOf(series, D)`). One shared function serves the live pipeline and the backtester, so a backtest never uses a value the live run could not have had (no look-ahead).
 - Expected gaps (known holidays of that series' calendar) are green. Unexpected gaps are yellow. Staleness beyond 5 business days is red.
 - FX health affects only base-currency valuation and tax, never a signal computed in USD.
+- **FX grading for base-currency valuation** (C49): a valuation rate is **red** when it is more than 5 business days behind (counted on the FX series' own calendar as for every series above: the latest business day missing is the normal lag) or a second source disagrees with it (a red FX cross-check); that day's base-currency value is then unknown (only that day), and a conversion to or from base-currency cash on a red day leaves the position unknown from then on. It is **yellow** when it is 2 to 5 business days behind or single-source (no second source checked it); the value is computed with a warning visible to the user wherever the value is shown, from the first page that shows it (D1); until pages exist, the warning is in the daily job log.
 - Assumption: daily cash accrual and synthetic leverage cost use the last published `DTB3` (one-day lag).
 
 ## What is calculated
@@ -71,6 +72,8 @@ Adjusted series: a **forward-accumulated total-return index** from raw close, di
 | G. Revisions | Weekly diff; recompute and report which past signals would have differed (forward records annotated, never edited) | Any change | Weekly |
 | H. Liveness | Heartbeat ping on full success; a keep-alive ping once per calendar day (New York) on a date with no session and on the first session after such dates (never on a session's own evening or on the next calendar day when that day is also a session, when the session ping is due), while the latest final session is done and the latest daily run (re-check and forced runs included) succeeded, so non-trading days do not read as an outage; daily data-health report; monthly audit report | n/a | Daily / monthly |
 
+Open, high and low are not cross-checked in layer B yet. A measuring command first reports how far the sources' opens, highs and lows differ on the install's data; the cross-check and its tolerance are then proposed from those numbers (owner, C32). Until that check exists, range volatilities (Parkinson, Garman-Klass, Yang-Zhang, which read open, high and low) are refused at registration.
+
 Checks, tolerances and rationale are documented in `docs/data-pipeline.md`.
 
 **Storage of results:** daily runs store every check result. Weekly full-history passes store every non-green result in full and one summary row per (run, layer, check) with counts and the largest deviation. Every check still runs on every bar.
@@ -89,7 +92,7 @@ Checks, tolerances and rationale are documented in `docs/data-pipeline.md`.
 4. When the primary's value for D arrives, layer B compares it with the stand-in. A mismatch above tolerance goes to the revision log, annotates the forward record (never edits it) and alerts: "D's signal used a secondary price that was off by X; with the corrected price it would have been Y."
 
 5. A stand-in the primary never replaces (a lasting hole in the primary's history) is closed only by an admin command with a written reason ("primary will not deliver"); it is recorded, the record keeps the stand-in price, and nothing waits on it any more. Never closed automatically.
-6. Unresolved stand-ins inside a signal's lookback (not only on their own day) are moved by the decision-margin test together with the day's own stand-ins.
+6. Unresolved stand-ins inside a signal's lookback (not only on their own day) are moved by the decision-margin test together with the day's own stand-ins. The lookback is the whole history an indicator reads, however old: `ema` and the all-time drawdown read every value since the series' first one, so an unresolved stand-in anywhere in that history counts (owner, C28).
 
 Stand-in bars are stored as raw data from their source; the canonical bar records which source it came from.
 

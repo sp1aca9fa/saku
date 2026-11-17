@@ -89,7 +89,7 @@ unknown or missing key, or a key given twice, is refused with every reason.
 | `issuer_nav_tolerance` | JSON map | `docs/data-pipeline.md` |
 | `forward_records_from` | date | Set when the A1 gate passes |
 | `tax_regime` | regime key | `pnpm plugins tax-regime <key>`; refused while the stored benchmarks name an account type the regime does not define |
-| `broker_costs` | `{"slippageBps":"5","feePct":"0.1","fxSpreadPct":"0.2"}` | Your broker's costs: slippage in basis points (at most 1000), fee and FX spread in percent of the amount traded (each below 100; a strategy's own costs have the same limits). All three required (write `"0"` for none). The FX spread applies only to conversions between USD holdings and `CASH_BASE` (none with base currency USD) |
+| `broker_costs` | `{"slippageBps":"5","feePct":"0.1","fxSpreadPct":"0.2"}` | Your broker's costs: slippage in basis points (at most 1000), fee and FX spread in percent of the amount traded (each below 100; a strategy's own costs have the same limits). All three required (write `"0"` for none). The FX spread applies only to conversions between USD holdings and `CASH_BASE` (none with base currency USD); while backtests are in dollars no other conversion is modeled, so the spread is stored and shown but not applied to it, and results say "FX spread not applied yet" for it until base-currency conversion exists (C45; that wording is not built yet) |
 | `benchmarks` | JSON list | `pnpm plugins benchmarks <file>` (below) |
 
 **Costs.** A strategy's `costs` may leave out any of `slippageBps`, `feePct`, `fxSpreadPct`; each
@@ -104,7 +104,7 @@ by a limit added later).
 
 **Deposit rate.** The base currency's deposit rate (for `CASH_BASE` and a bank-deposits
 benchmark) is a dated series, not a single value: `pnpm settings deposit-rate add <ratePct>
-<from YYYY-MM-DD> <currency>` adds an entry (percent a year as decimal text, below 1000; the
+<from YYYY-MM-DD> <currency>` adds an entry (percent a year as decimal text, 0 or above and below 1000: a negative deposit rate is refused until an install needs one, C45; the
 base currency, so set `base_currency` first), in force from that date until the next entry.
 Entries are append-only: never edited or removed, and not dated after today's New York date. A new
 entry starts after the latest one, or before the earliest (a backfill: every reader saw no rate
