@@ -636,7 +636,7 @@ allocations:
 | Ranked blocks (C31 (2)) | Pending | 12 |
 | Exposure scaling (C31 (3)) | Pending | 5 would use it instead of the chain |
 | Circuit breaker (C31 (4)) | Pending | None; 11 uses the underlying's drawdown instead |
-| `delayDays` (C30), N-day breakouts (C33), range volatilities (C32) | Pending | None proposed |
+| `delayDays` (C30, settled: per-indicator lag, see 05), N-day breakouts (C33), range volatilities (C32) | Pending (C32, C33) | None proposed |
 | Return above cash (no operand for the cash rate) | Not in requirements (Q5) | 6, 7 use "above 0" |
 
 ## Owner decisions

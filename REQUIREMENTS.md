@@ -281,7 +281,7 @@ Stand-in bars are stored as raw data from their source; the canonical bar record
 ## Strategies
 - Unlimited strategies; detail view; side-by-side comparison of up to 4.
 - testfol-style model, extended:
-  - **Signals:** comparisons of indicators or thresholds; options `totalReturn`, `delayDays`, `tolerancePct` (percent, symmetric hysteresis); derived (NOT) and aggregate (AND/OR) signals; **ensemble signals** (vote across several signals; output = share agreeing).
+  - **Signals:** comparisons of indicators or thresholds; options `totalReturn`, `tolerancePct` (percent, symmetric hysteresis); each indicator has its own `delayDays` (default 0): a lag applied after the indicator is computed, so it outputs its value from N trading days earlier (testfol's delay; trading days at any timeframe; negative delays refused, they would read the future; combined signals add no delay of their own); derived (NOT) and aggregate (AND/OR) signals; **ensemble signals** (vote across several signals; output = share agreeing).
   - **Allocations:** ordered priority chain with any number of fallbacks; first allocation whose conditions are true is active; last is an unconditional fallback. **Filtered fallbacks** through the chain (e.g. bonds only if bonds are above their own trend, else cash).
   - **Holdings:** fixed weights; **ranked blocks** (top N by an indicator); **exposure scaling** (volatility targeting in discrete steps across 0x/1x/2x/3x instruments; ensemble share can also scale exposure).
   - **Drawdown circuit breaker** (optional).
@@ -706,6 +706,7 @@ Market data and testfol daily equity curves are never committed to the public re
 - 2026-11-17 (owner): Strategy library families approved (`docs/strategy-library.md`). Synthetic leverage before a fund's start: a strategy holding a real leveraged fund is backtested on its synthetic twin (underlying, the fund's leverage and expense ratio, as in 05) before the fund's first trading day and on the real fund from then on, the switch labeled in every result.
 - 2026-11-17 (owner): Exploratory library beside the research library: strategies found by a weekly server sweep of variations and a monthly Claude round, each idea logged with its reason before testing, every test a trial in a separate count, at most 3 registered per month, labeled as hypotheses, same finder eligibility (stage B4). Pillar 2 amended to match. New process: AI-maintained components under a contract each (`docs/ai-maintained.md`); the robustness score is the second, with ongoing monitoring and revisions only at the yearly target review. The app still makes no AI calls.
 - 2026-11-17 (owner): Robustness score version 1 approved (`docs/robustness-score.md`, R1-R8 as recommended), before any validation run.
+- 2026-11-17 (owner, C30): `delayDays` follows testfol's documented delay: it belongs to each indicator, not to the signal, and is a lag (the indicator outputs its value from N trading days earlier, e.g. a 200-day SMA with delay 3 averages closes from 202 to 3 days ago). It is not a confirmation rule. Measured in trading days at any timeframe; combined signals add none. testfol's negative delays are refused (look-ahead).
 <!-- split: docs/requirements/15-plugins.md -->
 # 15. Plug-ins
 
