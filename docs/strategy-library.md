@@ -381,7 +381,7 @@ allocations:
 ### 8. Trend filter, Nasdaq-100 (1x, 2x or 3x)
 
 - **What it does:** holds QQQ, QLD or TQQQ while QQQ's trend is up, else cash.
-- **Tickers:** QQQ (signal), QLD or TQQQ, cash. QQQ from 1999: after warm-up, E1 decides from about March 2000 and E2 only after the first fall, so the 2000-02 crash is covered in part; QLD from 2006, TQQQ from 2010, earlier from the synthetic twin (Q1).
+- **Tickers:** QQQ (signal), QLD or TQQQ, cash. QQQ from 1999: after warm-up, E1 decides from about March 2000 and E2 only after the first fall, so the 2000-02 crash is covered for C only when the variant's first evaluated date is on or before 2000-03-24 (robustness score "Covered"), else not covered; E1's and E2's first evaluated dates are to be checked on stored data; QLD from 2006, TQQQ from 2010, earlier from the synthetic twin (Q1).
 - **Research basis (to verify):** Faber (2007) and Gayed and Bilello (2016), as above, for the rule. Neither tests the Nasdaq-100; applying it there is an extension, not a published result.
 - **Caveats:** the strongest hindsight bias in this list: the Nasdaq-100 is included because it did well. Fewer, more concentrated holdings than the S&P 500; it fell much further in 2000-02. 3x on it has the largest decay and crash risk here.
 - **Variants (6):** QQQ, QLD or TQQQ; E1 or E2; tolerance 0.
