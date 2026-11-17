@@ -283,12 +283,12 @@ Stand-in bars are stored as raw data from their source; the canonical bar record
 - testfol-style model, extended:
   - **Signals:** comparisons of indicators or thresholds; options `totalReturn`, `tolerancePct` (percent, symmetric hysteresis); each indicator has its own `delayDays` (default 0): a lag applied after the indicator is computed, so it outputs its value from N trading days earlier (testfol's delay; trading days at any timeframe; negative delays refused, they would read the future; combined signals add no delay of their own); derived (NOT) and aggregate (AND/OR) signals; **ensemble signals** (vote across several signals; output = share agreeing).
   - **Allocations:** ordered priority chain with any number of fallbacks; first allocation whose conditions are true is active; last is an unconditional fallback. **Filtered fallbacks** through the chain (e.g. bonds only if bonds are above their own trend, else cash).
-  - **Holdings:** fixed weights; **ranked blocks** (top N by an indicator); **exposure scaling** (volatility targeting in discrete steps across 0x/1x/2x/3x instruments; ensemble share can also scale exposure).
+  - **Holdings:** fixed weights; **ranked blocks** (top N by an indicator, built as testfol's ranked allocations; details its documentation leaves open, such as ties, are checked with testfol runs before they are built); **exposure scaling** (volatility targeting in discrete steps across 0x/1x/2x/3x instruments; ensemble share can also scale exposure).
   - **Drawdown circuit breaker** (optional).
   - **Synthetic leverage:** `SPY?L=3&E=0.9`, daily return = L * r - (L - 1) * cashRate/252 - E/100/252.
   - **Cash:** `CASH_USD` (USD T-bill yield, carries FX exposure in base-currency terms) or `CASH_BASE` (the base currency's deposit rate, an admin setting; converting incurs FX spread and may realize taxable gains). Decision cards show the base-currency impact of either choice.
   - **Safe state** (required for every strategy, see 04).
-  - **Trading frequency:** daily, weekly, monthly. **Costs:** slippage (bps), fees and FX spread, defaulting to the install's broker cost settings (C2).
+  - **Trading frequency:** daily, weekly, monthly, as testfol: signals are evaluated at every close, and allocation switches happen only on the last trading day of the week or month (earlier with an offset). **Costs:** slippage (bps), fees and FX spread, defaulting to the install's broker cost settings (C2).
   - **Account type:** one of the account types the install's tax regime defines (07); every regime defines a `taxable` default. Tax-advantaged accounts where eligible.
 - **Tolerance semantics:** true when value > ref * (1 + tolerancePct/100); false when value < ref * (1 - tolerancePct/100); otherwise unchanged. Initial state on the first valid day: plain comparison (value > ref). Verified against testfol parity.
 
@@ -707,6 +707,7 @@ Market data and testfol daily equity curves are never committed to the public re
 - 2026-11-17 (owner): Exploratory library beside the research library: strategies found by a weekly server sweep of variations and a monthly Claude round, each idea logged with its reason before testing, every test a trial in a separate count, at most 3 registered per month, labeled as hypotheses, same finder eligibility (stage B4). Pillar 2 amended to match. New process: AI-maintained components under a contract each (`docs/ai-maintained.md`); the robustness score is the second, with ongoing monitoring and revisions only at the yearly target review. The app still makes no AI calls.
 - 2026-11-17 (owner): Robustness score version 1 approved (`docs/robustness-score.md`, R1-R8 as recommended), before any validation run.
 - 2026-11-17 (owner, C30): `delayDays` follows testfol's documented delay: it belongs to each indicator, not to the signal, and is a lag (the indicator outputs its value from N trading days earlier, e.g. a 200-day SMA with delay 3 averages closes from 202 to 3 days ago). It is not a confirmation rule. Measured in trading days at any timeframe; combined signals add none. testfol's negative delays are refused (look-ahead).
+- 2026-11-17 (owner, C31): Strategy features testfol has are built as testfol does, to keep parity testable: weekly and monthly trading frequency (switches only on the last trading day of the period, signals evaluated daily) and ranked blocks (testfol's ranked allocations). Exposure scaling and the drawdown circuit breaker have no testfol counterpart and stay open.
 <!-- split: docs/requirements/15-plugins.md -->
 # 15. Plug-ins
 
