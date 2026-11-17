@@ -246,10 +246,10 @@ allocations:
 
 ### 5. Volatility steps (volatility targeting with fixed steps)
 
-- **What it does:** picks 3x, 2x, 1x or cash from SPY's recent volatility, so that leverage x volatility stays at or below a target T: 3x when volatility is below T/3, 2x below T/2, 1x below T, else cash. No trend signal.
+- **What it does:** picks 3x, 2x, 1x or cash from SPY's recent volatility, so that leverage x volatility stays at about a target T or below (levels rounded to 2 decimals): 3x when volatility is below T/3, 2x below T/2, 1x below T, else the fallback (cash). No trend signal.
 - **Tickers:** SPY, SSO, UPRO, cash.
 - **Research basis (to verify):** Moreira and Muir (2017), as in family 4. Harvey, Campbell R., Edward Hoyle, Russell Korgaonkar, Sandy Rattray, Matthew Sargaison, and Otto Van Hemert (2018). "The Impact of Volatility Targeting." _The Journal of Portfolio Management_ 45(1). Claim: targeting a constant volatility reduces the likelihood of extreme returns for risk assets such as equities.
-- **Caveats:** exposure scaling (C31 (3)) writes exactly this allocation chain, rounding leverage down to the nearest step. Daily volatility crossings can cause many switches (the finder's limit is 12 a year). The 3x step needs volatility below T/3, which is rare.
+- **Caveats:** exposure scaling (C31 (3)) writes this ordered allocation chain, read from the top, with the levels as written in the YAML (rounded to 2 decimals); the last step is the fallback (cash). Daily volatility crossings can cause many switches (the finder's limit is 12 a year). The 3x step needs volatility below T/3, which is rare.
 - **Variants (6):** T = 15, 20 or 25 (percent a year; around what an investor would call the S&P 500's ordinary volatility, not taken from a backtest), with the 20- or 60-day volatility. Levels are T/3 and T/2 rounded to 2 decimals.
 
 ```yaml

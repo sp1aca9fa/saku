@@ -84,8 +84,8 @@ Unverified until the first real case: these steps and where testfol shows each n
   drawdown on daily closes; a switch is any change of the holdings list after the first entry (a
   ticker, a weight, or their order: two allocations listing the same holdings in another order
   count as a switch even though nothing is traded).
-  Synthetic leverage uses the
-  requirements 05 formula (daily return = L * r - (L - 1) * cash rate / 252 - E / 100 / 252, the
+  Synthetic leverage uses today's
+  built formula (no SW or SP; requirements 05's testfol formula is not built yet) (daily return = L * r - (L - 1) * cash rate / 100 / 252 - E / 100 / 252, with E 0 unless set and no -100% floor, the
   cash rate as known before each session).
 - Data health from each ticker's first stored bar through `to`, by each stored bar's latest
   grade. Warm-up days count: they feed the indicators, and band state carries from the first

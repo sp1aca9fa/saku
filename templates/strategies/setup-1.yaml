@@ -1,14 +1,16 @@
 # Setup 1: 3x S&P 500 (UPRO) while SPY's trend is up and its volatility is calm, 1x SPY while the
 # trend is up only, else cash. Signals read SPY's total return at the close; trades the next day.
 #
-# Research basis: the candidate references requirements 09 lists for these parts (not yet
-# verified; the verified basis goes in docs/strategy-library.md, to be added at stage B):
+# Research basis: the candidate references requirements 09 lists for these parts (the basis,
+# still to verify, is in docs/strategy-library.md (family 4)):
 #   - trend filter (price above its moving average): Faber (2007) tactical asset allocation;
 #     Gayed and Bilello (2016) leverage with moving-average rules;
-#   - volatility filter: Moreira and Muir (2017) volatility-managed portfolios;
+#   - volatility filter: Moreira and Muir (2017) volatility-managed portfolios (they scale
+#     exposure by volatility; this on/off filter is a simplification);
 #   - leverage: Cheng and Madhavan (2009) leveraged ETF dynamics;
 #   - ensemble over 150/200/250 days instead of one length: requirements 09 (parameter ensembles
-#     preferred over single parameters).
+#     preferred over single parameters); this daily ensemble is an adaptation of the cited
+#     monthly rule.
 # A backtest of the single 200-day version: docs/evidence/backtests.md (same-close execution,
 # simulated leverage, parameters chosen after seeing results; read its caveats).
 name: 'Setup 1: 3x on trend and calm, 1x on trend, else cash'

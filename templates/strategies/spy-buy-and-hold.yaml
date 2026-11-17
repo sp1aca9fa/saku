@@ -1,5 +1,7 @@
-# SPY buy and hold: the benchmark other strategies are compared with. Always 100% SPY; no
-# signals. Research basis: none needed (a benchmark, not a timing strategy).
+# SPY buy and hold: the stage A benchmark record; the benchmark set users are judged against is
+# the admin's setting (requirements 01). Always 100% SPY; no signals. Research basis: none needed
+# (a benchmark, not a timing strategy). account: taxable is the template's neutral default;
+# requirements 01 judges index benchmarks in the regime's best tax-advantaged account.
 name: SPY buy and hold (benchmark)
 account: taxable
 execution: next_open
