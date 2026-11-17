@@ -51,8 +51,13 @@ Paths (a changed file here makes the change Tier 2):
 
 A closed list; anything else the orchestrator decides and reports. What a signal means, how money
 or risk is shown, which data is trusted (when the requirements do not decide), requirement
-changes, tax rules the owner's cases do not settle. Where testfol has the strategy-model feature
-(requirements 05), the standing rule of 2026-11-17 settles how it works.
+changes, tax rules of a real regime or the core tax engine that the owner's cases do not settle
+(a case settles a rule only when it tells its readings apart; the template regime's cases settle
+only the template's own rules). How a
+strategy-model feature matches testfol: only what the standing rule of 2026-11-17 leaves open. A
+difference from a reference tool left after the Fixes step that changes, at the precision shown,
+a risk number users see or a number a signal or step users act on is decided from (`/ship`
+section 9 item 4); differences C63 covers wait on C63.
 
 ## Doc levels
 
@@ -62,64 +67,64 @@ raises a level.
   `private/README.md`, `private/ops/*.md` (top level only), `packages/content/messages/en.json`
   whole (glossary, help, tooltips, decision-card and alert texts; a text stating a formula or value,
   such as the "square root of 252" tooltips, is level 3 by content) and
-  `packages/content/messages/ja.json` the same way, every plug-in's `messages/` files (public and
+  `packages/content/messages/ja.json` the same way, every plug-in's `messages/**/*.json` (public and
   private) the same way, and `.env.example`. A messages file (`en.json`, `ja.json`, any plug-in's
-  `messages/*.json`) has no headings, so a change brings it whole into scope (`/ship` section 9),
-  with the same keys in the other language files; for the 4,000-word split its parts are top-level
-  keys (slug: the key), a key with its translations being one part, counted as its `en.json` words
-  times the language files in scope. `private/` docs are
-  diffed in the submodule (`git -C private diff <old>..<new>`, the ids from the Subproject commit
-  lines of `git diff <range> -- private`, then `git -C private diff <recorded pointer>..HEAD` for commits not yet under a pointer update,
-  `git -C private diff HEAD` for staged and unstaged changes, and untracked doc files whole); private
-  commits not yet under a pointer update are reviewed before the owner pushes `private/`. Excluded: `REQUIREMENTS.md`
+  `messages/**/*.json`) has no headings, so a change brings it whole into scope (`/ship` section 9),
+  with the same keys in the other language files. Its parts are groups of whole top-level keys, filled in file order (slug: the key), of
+  at most 4,000 words. A key counts as its `en.json` words (string values split on
+  whitespace; key names and JSON syntax not counted) times the language files that hold it. A key
+  over the limit splits into groups of its whole next-level keys (slug: `key.subkey`), not mixed
+  with other keys. A part runs at the level of its
+  highest key or hunk, and `Doc-Level` and the `doc-reviews.csv` row take the highest level any
+  part ran at. Unchanged keys come in at their own content level, and a row covers a key only at
+  or above it.
+  `private/` docs are diffed in the submodule, every command run as `git --glob-pathspecs -C
+  private` with the pathspec `-- README.md 'ops/*.md' '**/messages/**/*.json'`: `diff <old>..<new>`
+  (the ids from the Subproject commit lines of `git diff <range> -- private`, any `-dirty` suffix
+  dropped); `diff <pointer>..HEAD` for commits no row covers yet (`<pointer>`: the main repo's
+  recorded pointer at the range end, or HEAD's for the working tree); `diff HEAD` for staged and
+  unstaged changes; `ls-files --others --exclude-standard` for untracked doc files, reviewed whole.
+  All are reviewed before the owner pushes `private/`. Excluded: `REQUIREMENTS.md`
   (generated, reviewed through `docs/requirements/`), `LICENSE.md`.
 - Floor: 1 for every hunk on the doc paths, wording-only hunks included. Only the level 0 kinds
   stay 0: the actions, done and notes files (the notes' Decisions section is a decisions log:
   level 2), `docs/backlog.md`, ledgers and run folders.
 - Paths that raise: `docs/requirements/` at least 2 (wording-only hunks included); `templates/` 3.
 - Reference tools, run only by the owner (a value from a run is an owner check, `/ship` section 9
-  item 5): testfol (testfol.io backtester and tactical allocation) for strategies and backtest
-  values; TradingView for indicator values (requirements 13). A definition, default or value stated on a testfol help page
-  (https://testfol.io/help), quoted with `read:`, is a source, not an owner check; a page that only
-  names a feature does not settle how it behaves. Values recorded from an owner's run
-  (`docs/parity.md` Results, `private/test/testfol/`) count as that tool's only for stats with a
-  requirements 13 tolerance (13:24), on a case that computes that metric or reads that rule (basis
-  `reference tool: docs/parity.md <case>`); other recorded values
-  (such as the SPYSIM runs in `docs/evidence/backtests.md`, which parity refuses) are leads, not
-  golden values. Tax: the owner's hand-computed cases are golden values for the regimes they
-  cover; the template regime's own cases settle only the template regime's rules (requirements 13,
-  07). A tax rule of a real regime, or of the core tax engine, that the owner's cases do not settle
-  stays on "Owner decides".
+  item 5): as requirements 13 names them, with its tolerances and `docs/parity.md`'s records:
+  testfol for strategy-model features, TradingView for indicator values, the owner's tax
+  cases (the template regime's cases for that regime only). Until C63 (in the actions file: whether indicators and metrics also follow testfol) is
+  answered, indicators and metrics keep their documented readings (TradingView, cited sources),
+  differences from testfol go in `docs/parity.md` Known differences, and parity settles no shown
+  metric. testfol golden values are only the requirements 13 stats (CAGR, max drawdown, switches)
+  of a `docs/parity.md` case; any other testfol number is a lead, except an owner run's result for
+  a detail requirements 05 leaves to testfol runs. A testfol help page quoted
+  with `read:` (https://testfol.io/help) is a source for a behavior it describes, not one it only
+  names.
 
 ## Doc review focus
 
 - Also the Domain checklist above and `CLAUDE.md`'s data, numerics and integrity rules.
 - No look-ahead: every rule that reads data says which day's value it reads and that the value was known by then
   (rates, FX and index values only through `asOf`).
-- Formulas and statistics: units, day counts, sample or population and annualization stated;
-  a strategy-model feature testfol has follows testfol (standing rule 2026-11-17). Indicators and
-  metrics keep their documented, cited readings (assumed, `source:`; a read testfol help page is a
-  source), tracked where a testfol or TradingView check is open. A testfol value settles a
-  metric's reading only through a parity case that computes that metric or reads that indicator,
-  judged only on stats with a requirements 13 tolerance (13:24: CAGR, maximum drawdown, switches),
-  when exactly one reading is within every tolerance; the change goes through the decisions log and
-  never alters what a registered version, a library strategy or the approved robustness score
-  computes (it becomes a new version; changing an approved one is the owner's, `/ship` section 9
-  item 3). With no case, no tolerance, or no reading or several within, the reading stays, tracked
-  (item 5). Parity cases today compare the backtest summary, not the shown metrics (code task), so
-  none settles a shown metric yet. A difference left that changes a risk number users see at the
-  precision shown, or a signal or step it decides, is the owner's (item 4), stated as its effect.
+- Formulas and statistics: units, day counts, sample or population and annualization stated; each
+  definition matches its cited source, and a strategy-model feature (requirements 05's signal logic, allocations, holdings
+  and timing; not 06 indicators or 09 metrics) matches testfol (standing rule 2026-11-17). A
+  difference on a parity stat is settled as requirements 13 and `docs/parity.md` say; any other
+  difference through `/ship` section 9's Fixes step.
 - Missing, unknown, yellow or red inputs: what the rule does (never 0 or a guess; yellow computes
   with a visible warning; red applies the safe state).
-- Saku-only: a strategy-model feature testfol lacks carries the words "Saku-only" in its
-  requirements paragraph (as the drawdown circuit breaker in 05) and its decisions-log entry, and
-  the app labels it wherever shown (requirements 05). A deviation forced by `CLAUDE.md`'s "Data
-  rules" or "Execution and numerics" (the `next_open` default, negative delays refused, near-ties)
-  is stated once in requirements 05 with a decisions-log entry naming testfol's behavior and the
-  rule; it gets no per-display label.
+- Saku-only: a strategy-model feature testfol lacks is Saku-only and labeled (requirements 05)
+  when a read help page, a dated owner answer or an owner run shows the lack; until then the lack
+  is a tracked check (`/ship` section 9 item 5), which holds back nothing the requirements or the
+  decisions log already settle. A deviation forced by `CLAUDE.md`'s "Data rules" or "Execution and
+  numerics" is stated in 05 with a decisions-log entry naming testfol's behavior and that rule,
+  with no Saku-only label; `same_close` keeps its 05 label.
 - Tax rules name the law they rest on (article, effective date); money names its currency and
   where and how it is rounded (rounding mode).
-- Integrity: forward records, the hash chain and immutability are never weakened.
+- Integrity: forward records, the hash chain and immutability (registered versions, library
+  strategies, the approved robustness score) are never weakened: a changed definition
+  reaches them only as a new version, and changing an approved one is `/ship` section 9 item 3.
 
 ## Standing rules
 
@@ -130,18 +135,10 @@ Confirmed by the owner 2026-11-04; later entries carry the date of the owner's a
   `docs/backlog.md`.
 - 2026-11-01: admin-only operational alerts (about the server and the runs, never data or
   signals) may go out before the A1 gate.
-- 2026-11-17 (C31, decisions log): a strategy-model feature testfol has (requirements 05) is built
-  as testfol does. That testfol has it, and how it behaves, is shown by a read
-  testfol help page that describes the behavior (not only names it), a dated owner answer
-  (decisions log, as C30 and C31) or an owner's testfol run. A detail none of these settles (such
-  as ranked-block ties) is not built until an owner's testfol run settles it (requirements 05;
-  strategy-model details only; built indicators and metrics keep their documented readings,
-  assumed and tracked); it is never built as Saku-only for lack of a read page. Where `CLAUDE.md`'s "Data rules" or
-  "Execution and numerics" forbid testfol's behavior (for example the `next_open` default, raw
-  data only, `asOf`, the near-tie rule), Saku deviates, stated once in requirements 05 as Saku-only with a
-  decisions-log entry (as testfol's negative delays are refused, C30). A strategy feature testfol
-  lacks is built as a labeled Saku-only feature, testfol-style where possible, checked by the reference
-  implementation.
+- 2026-11-17 (C30, C31, decisions log): a strategy-model feature testfol has is built as testfol
+  does; details its documentation leaves open are checked with testfol runs: before building where
+  requirements 05 says so (05:8, ranked blocks), otherwise as tracked checks (`/ship` section 9
+  item 5). Saku-only features and forced deviations: as Doc review focus states.
 
 ## Texts and time
 
@@ -213,3 +210,4 @@ The orchestrator passes these values as `model` and `effort` when it starts each
 - 2026-11-07: by the owner, review measures run only when the setup changes, not per setup review: a reviewer's text, model or effort, or a new model version, which `setup-view.mjs` now reports. No review step changed.
 - 2026-11-11: by the owner, edits to the shared setup are checked by what they change: any edit to `/ship` or a shared agent is Tier 3; review measures rerun only for what code reviewers get; a loop edit that could let more through gets a back-check on past tasks. Shared-setup items for the owner now live in the blueprint's `private/global-actions.md`. This project's own reviews are unchanged.
 - 2026-11-18: by the owner (G3), doc review adopted (`/ship` section 9, blueprint 6d358e0): doc levels, review focus and the six doc reviewers' rows (class A defaults). Adoption is the commit adding this entry; doc text from before it is reviewed by catch-up tasks (`doc-catchup-`). For docs in `private/`, adoption is the submodule commit the adoption commit's pointer records; text from earlier submodule commits is reviewed by catch-up.
+- 2026-11-18: the profile's testfol, reference-tool, metric and Saku-only paragraphs cut to pointers to requirements 05, 13, the decisions log and `/ship` section 9, where those rules live: five review rounds of the longer text kept finding new ambiguities in its restatements. Rules found nowhere else stay as one sentence each (C63 interim, never-alter guard, strategy-model scope, forced deviations, item-4 route, tax, messages-file parts).
