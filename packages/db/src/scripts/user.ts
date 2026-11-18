@@ -2,6 +2,7 @@
 //
 //   pnpm user list
 //   pnpm user create <username> [--admin]   password + authenticator (QR code) + backup codes
+//   pnpm user upgrade-hashes                brings stored password hashes to the current cost
 //
 // AUTH_SECRET in .env must equal the app's: it encrypts the authenticator secrets.
 import {
@@ -9,7 +10,6 @@ import {
   generateBackupCodes,
   generateTotpSecret,
   hashPassword,
-  normalizeUsername,
   otpauthUri,
   verifyTotp,
 } from '@saku/auth';
@@ -18,20 +18,22 @@ import QRCode from 'qrcode';
 import { createDb } from '../client';
 import { dbConfigFromEnv, loadRootEnv } from '../env';
 import { exitIfUnmigrated } from '../migrate';
-import { createUser, getUserByUsername, listUsers } from '../users';
+import { createUser, getUserByUsername, listUsers, upgradePasswordHashes } from '../users';
+import { parseUserArgs, upgradeHashesOutput } from './user-args';
 
 const MIN_PASSWORD = 12;
-
-loadRootEnv();
-const authSecret = process.env.AUTH_SECRET?.trim() ?? '';
-const db = createDb(dbConfigFromEnv());
-await exitIfUnmigrated(db);
-const [command, ...args] = process.argv.slice(2);
 
 function fail(message: string): never {
   console.error(message);
   process.exit(1);
 }
+
+const parsed = parseUserArgs(process.argv.slice(2));
+if ('error' in parsed) fail(parsed.error);
+loadRootEnv();
+const authSecret = process.env.AUTH_SECRET?.trim() ?? '';
+const db = createDb(dbConfigFromEnv());
+await exitIfUnmigrated(db);
 
 function promptHidden(question: string): Promise<string> {
   return new Promise((resolve) => {
@@ -91,7 +93,7 @@ async function enrollAuthenticator(username: string) {
   }
 }
 
-switch (command) {
+switch (parsed.command) {
   case 'list': {
     for (const u of await listUsers(db)) {
       const flags = [u.isAdmin && 'admin', u.disabledAt && 'disabled', !u.setUp && 'not set up'];
@@ -99,13 +101,20 @@ switch (command) {
     }
     break;
   }
+  case 'upgrade-hashes': {
+    // Requirements 12, Auth row: every stored hash at the current cost before the D1 sign-in.
+    const { lines, errors, exitCode } = upgradeHashesOutput(await upgradePasswordHashes(db, 'cli'));
+    for (const line of lines) console.log(line);
+    for (const line of errors) console.error(line);
+    if (exitCode !== 0) process.exit(exitCode);
+    break;
+  }
   case 'create': {
-    const username = normalizeUsername(args[0] ?? '');
-    if (!username) fail('Usage: pnpm user create <username> [--admin] (3-32 of a-z 0-9 . _ -)');
+    const { username } = parsed;
     if (authSecret.length < 32)
       fail('AUTH_SECRET (32+ characters, same as the app) must be set in .env.');
     if (await getUserByUsername(db, username)) fail(`User ${username} already exists.`);
-    const isAdmin = args.includes('--admin') || (await listUsers(db)).length === 0;
+    const isAdmin = parsed.isAdmin || (await listUsers(db)).length === 0;
     const passwordHash = await askPassword();
     const { totpSecretEnc, step } = await enrollAuthenticator(username);
     const backup = generateBackupCodes();
@@ -124,6 +133,4 @@ switch (command) {
     console.log(`\nCreated ${username}${isAdmin ? ' (admin)' : ''}.`);
     break;
   }
-  default:
-    fail('Usage: pnpm user list | pnpm user create <username> [--admin]');
 }

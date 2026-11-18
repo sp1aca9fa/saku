@@ -94,5 +94,12 @@ describe('usernames', () => {
     expect(normalizeUsername(' Alice ')).toBe('alice');
     expect(normalizeUsername('ab')).toBeNull();
     expect(normalizeUsername('a b c')).toBeNull();
+    expect(normalizeUsername('a'.repeat(32))).toBe('a'.repeat(32));
+    expect(normalizeUsername('a'.repeat(33))).toBeNull();
+    expect(normalizeUsername('a-b')).toBe('a-b');
+    expect(normalizeUsername('ab-')).toBe('ab-');
+    for (const name of ['-alex', ' -alex', '--admin', '--help', '-ab']) {
+      expect(normalizeUsername(name)).toBeNull();
+    }
   });
 });
