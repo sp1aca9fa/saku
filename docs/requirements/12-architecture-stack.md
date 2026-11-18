@@ -52,7 +52,7 @@ packages/auth            Passwords, TOTP, backup codes, secret encryption
 packages/content         Message files (en.json base, other languages)
 packages/export          AI export
 packages/mcp             Read-only MCP server
-plugins-public/          Publishable plug-ins (Tiingo, FRED, ECB, Alpaca/Massive; calendars; Discord and Telegram notifiers; Japan tax regime in C1) and the templates
+plugins-public/          Publishable plug-ins (Tiingo, FRED, ECB, Alpaca/Massive; calendars; Discord and Telegram notifiers; Japan tax regime in stage C1) and the templates
 private/                 Private plug-ins, ops, notes (git submodule `saku-private`; optional)
 library/ (B), templates/, scripts/ (synthetic test data is built in the tests, e.g. packages/plugin-sdk/src/jobs/testkit.ts; no market data in the repo)
 docs/ (requirements/, system-design.md, evidence/, agents.md, ai-maintained.md, pages.md, spec-template.md, trust-review.md, ux-review.md, data-pipeline.md, indicators.md, analytics.md, parity.md,

@@ -27,7 +27,7 @@
 | File | Contents | Read when working on |
 |---|---|---|
 | 01-vision-targets.md | Vision, pillars, product model, targets, target reviews, gate, v1 | Target and stage reviews, trade-offs |
-| 02-process.md | Rolling wave, stage reviews, backlog, decision log, external reviews | Reviews, planning, new ideas |
+| 02-process.md | Rolling wave, stage reviews, backlog, decision log, AI-maintained components, external reviews | Reviews, planning, new ideas |
 | 03-assets.md | Asset universe and tiers | Adding tickers or asset classes |
 | 04-data-pipeline.md | Source roles, imports, schedule, calculations, verification, health status, safe state | Anything touching data |
 | 05-strategy-model.md | Strategy model, execution, versions, registration, YAML, positions | Engine, builder, strategy storage |

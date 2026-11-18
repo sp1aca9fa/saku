@@ -26,8 +26,8 @@ The owner and their family first; designed so an individual with little investme
 Judged in the base currency, after tax and costs, against what an individual would realistically hold. Index benchmarks are assumed held in the regime's best tax-advantaged account (e.g. NISA in Japan), because that is the realistic alternative: their dividends are net of the foreign withholding that account cannot recover (07; a US ETF in NISA: 10%, to confirm, C35), and they are bought in base-currency amounts (fractional units, as the funds they model), never in whole ETF shares. The set is an admin setting; the owner's install uses:
 - S&P 500 index fund in NISA (modeled with SPY in yen minus fee)
 - Global index fund in NISA (eMAXIS Slim All Country, which tracks MSCI ACWI; modeled with VT in yen minus fee, an approximation: VT tracks the FTSE Global All Cap index)
-- Balanced 8-asset fund in NISA (ETF composite, defined in C2)
-- Robo-advisor style portfolio (ETF mix, defined in C2)
+- Balanced 8-asset fund in NISA (ETF composite, defined in stage C2)
+- Robo-advisor style portfolio (ETF mix, defined in stage C2)
 - Gold (GLD in yen)
 - Bank deposits (the deposit rate in force on each date, read through `asOf`; never today's rate for past dates; before the first known rate the benchmark has no value; the rate is an admin setting until stage D, then a public series, 04)
 

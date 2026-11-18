@@ -1,7 +1,7 @@
 # 07. Accounts and tax
 
 ## Model
-- **Tax is a plug-in.** Core holds a generic tax engine; a **tax regime plug-in** (15) supplies a country's rules. The admin picks the install's regime in Settings. The public repo ships a template regime for a made-up country and, from C1 (after the owner verifies its rules, C35), the Japan regime (below).
+- **Tax is a plug-in.** Core holds a generic tax engine; a **tax regime plug-in** (15) supplies a country's rules. The admin picks the install's regime in Settings. The public repo ships a template regime for a made-up country and, from stage C1 (after the owner verifies its rules, C35), the Japan regime (below).
 - **Accounts are per person.** Each user has their own tax accounts, quota ledger, tax lots and loss carryforward (tax-advantaged accounts such as NISA are per individual by law). The install's regime defines which account types exist.
 - Every regime defines a `taxable` account type (the default for timing and leveraged strategies) and any number of tax-advantaged account types.
 - A regime declares a version, raised with every rule change, and the official sources of its rules. The install stores the declaration's fingerprint when the admin sets the regime; a declaration changed in anything but its texts is not used until the admin sets it again, which is refused once users have tax data (how a rule change then reaches the install, and rules with effective dates: C37).
@@ -23,7 +23,7 @@
 
 The engine computes; the regime only declares. Rules that cannot be declared with the contract are a reason to extend the contract (at a stage review), never to put country code in core.
 
-## Japan regime (public plug-in from C1, the owner's install; not built yet)
+## Japan regime (public plug-in from stage C1, the owner's install; not built yet)
 - **特定口座 (`taxable`):** where timing and leveraged strategies live.
 - **NISA (opt-in per user):** for the steady core and DCA plans. Timing strategies generally do not fit NISA: quota frees up only the following year, and つみたて投資枠 allows periodic purchases only.
 - Holdings cannot be moved from 特定口座 into NISA; a "fallback to NISA" means selling (possibly taxable) and rebuying (using quota). The tool shows both costs.
@@ -74,10 +74,10 @@ Rules the Japan regime declares as its sources: NISA, 措法9の8 (dividends) an
 - read: https://www.jsda.or.jp/shijyo/seido/tax/files/202609_nisa_qa.pdf "また、損失の繰越控除（3年間）もできません。" (Q30)
 
 - A quota tracker shows each user's annual and lifetime usage; the tool warns before and blocks any plan that would exceed limits (a user's quota usage, lots and losses from before the install: C94).
-- The owner (tax background) verifies all Japan rules, including the FX convention for foreign-currency trades, before C1 implementation.
+- The owner (tax background) verifies all Japan rules, including the FX convention for foreign-currency trades, before the Japan regime is built (stage C1).
 
 ## Tax engine
-Tax lots; realized gains per switch using the regime's FX convention; loss offsets and carryforward; dividend withholding; quota ledger. Hooks in the backtester from B1; completed in C1. Verified with owner-computed golden cases (no second implementation for tax). The template regime has its own golden cases.
+Tax lots; realized gains per switch using the regime's FX convention; loss offsets and carryforward; dividend withholding; quota ledger. Hooks in the backtester from B1; completed in stage C1. Verified with owner-computed golden cases (no second implementation for tax). The template regime has its own golden cases.
 
 ## Tax-free vs taxable comparison
 - Same period, in the base currency, after tax; taxable strategies on **liquidation value** (how money above the quotas and each window's starting state are treated: C91).

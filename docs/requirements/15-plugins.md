@@ -36,7 +36,7 @@ Each job run saves the sources' descriptions to the database. The web app lists 
 ## Where plug-ins live
 | Folder | For |
 |---|---|
-| `plugins-public/` | Public plug-ins (official APIs: Tiingo, FRED, ECB, Alpaca/Massive; holiday calendars; notifiers; from C1 the Japan tax regime) and the templates |
+| `plugins-public/` | Public plug-ins (official APIs: Tiingo, FRED, ECB, Alpaca/Massive; holiday calendars; notifiers; from stage C1 the Japan tax regime) and the templates |
 | `private/` | The admin's own plug-ins, usually a private git repo mounted as a submodule (the owner's: `saku-private`). A missing folder is skipped: the public repo builds, tests and runs without it. |
 
 ## Templates

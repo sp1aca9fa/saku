@@ -24,7 +24,7 @@ Rules for every component:
 - **Idea before test.** Every idea is logged with its reason before it is tested; the log is append-only and hash-chained like forward records.
 - **Every test counts.** Each tested variant (failed ones too) is a trial in the component's trial count.
 - **No change to fit known results.** A change is never aimed at one strategy's outcome or one known event; it is stated in general terms and applied to everything.
-- **Changes on a rhythm.** Generate-mode output follows its own limits; Improve-mode changes to rules or formulas apply only at the yearly target review, except a bug fix (the code not matching its documented formula), which is fixed at once as a normal change.
+- **Changes on a rhythm.** Generate-mode output follows its own limits; Improve-mode changes to rules or formulas apply only at the yearly target review, except a bug fix (the code not matching its documented formula), which is fixed at once as a normal change. The robustness score is also revised before its validation has passed and after a failed known-answer test or predictive check (requirements 09 "Score validation").
 - **Owner approves rules, not details.** The owner approves each contract in plain words once; an independent reviewer agent checks each round against it.
 
 ## Components
@@ -40,7 +40,7 @@ Rules for every component:
 
 ### 2. Robustness score (Watch, Improve; from B3)
 - **Purpose:** keep the score honest: points deducted where due, none given where not.
-- **Cadence:** machine checks on every computation; Claude review monthly and on command; changes at the yearly target review.
+- **Cadence:** machine checks on every computation; Claude review monthly and on command; changes at the yearly target review once validation has passed (before that, and after a failed check, as requirements 09 "Score validation").
 - **Machine checks:** the known-answer tests (09); invariants proposed at the first review (for example: more leverage with the same rules never raises crisis survival; more trials never raise statistical confidence; small shifts of the start date move the score only a little).
 - **Claude review:** look for scores that disagree with what the strategy did (high score, deep crisis loss); components that never move; once 12 months of forward data exist, whether the score at registration predicted forward results (outcomes analysis).
 - **May do alone:** report, add a proposal to the next review's list, fix a bug.

@@ -44,7 +44,7 @@ Benchmark calibrated to about 50; weakest-link aggregation (v1: the geometric me
 - **Consider switching (all must hold):** long-run Sharpe ≥ user's + 0.2 and Calmar ≥ user's, with ≥ 90% confidence after the luck check; max drawdown at most 2 percentage points deeper than the user's; forward results inside the candidate's expected range; estimated after-tax benefit exceeds the switching cost (tax, fees, FX) within 3 years.
 - **Watch:** passes eligibility and most switching criteria.
 - 12-month forward performance is shown as information only.
-- Cost model before C1: the regime's flat rate on realized gains (Japan: 20.315%, as in requirements 07; the law in `docs/strategy-library.md` "Tax and FX") plus the install's broker fee and FX spread settings (editable).
+- Cost model before stage C1: the regime's flat rate on realized gains (Japan: 20.315%, as in requirements 07; the law in `docs/strategy-library.md` "Tax and FX") plus the install's broker fee and FX spread settings (editable).
 
 Still to define before the finder is built (owner, C74): "same leverage class", how many criteria make "Watch", "N clearly exceeds M", the "≥ 90% confidence" test, which trial set a candidate's probability of backtest overfitting is computed on, whether the two strategies are compared over their common dates, and whether "qualifying" means eligible or in the tier shown (and whether a long pause resets the count).
 
