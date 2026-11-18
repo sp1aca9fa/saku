@@ -11,8 +11,8 @@
 // - A `model` lacking a key added in key set k: that key's legacy value when `model_keys` < k,
 //   else fails.
 // - A key added in a key set above the version's `model_keys` cannot have been registered with
-//   it: fails (a Saku reading; the docs leave this case unstated, and refusing never runs a
-//   version under a guessed model).
+//   it: fails (a Saku reading, docs/indicators.md "Version freeze" What parse accepts; refusing
+//   never runs a version under a guessed model).
 import { type EngineModel, MODEL_KEY_SETS, type ModelKeyTable } from './engine-model';
 
 export interface ModelIssue {

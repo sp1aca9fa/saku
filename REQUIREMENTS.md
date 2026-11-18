@@ -1044,7 +1044,7 @@ Market data and testfol daily equity curves are never committed to the public re
   - Registration writes the current model into the strategy before it is hashed, and `model_keys` beside it (key set 1). Migration 0024 adds `model_keys` with 0 for versions stored before it; no stored text, hash or forward entry changes.
   - Every reader of a stored version (forward record, alerts, drill, integrity, `pnpm strategy list`) reads the model with the row's `model_keys`. No `model` with 0 is the legacy model; anything that does not read is skipped and reported, never run under another model.
   - A strategy file or draft that sets `model` is refused. Core and the reference each read the stored model on their own; integrity compares the two readings before any day.
-  - Saku readings: a key stored with a version whose `model_keys` is below that key's key set is refused; sweep variants keep the base strategy's model.
+  - Saku readings: a key stored with a version whose `model_keys` is below that key's key set fails parse (skipped and reported), in core and the reference alike; sweep variants keep the base strategy's model, and a sweep path into `model` is refused (`docs/indicators.md` "Version freeze").
 <!-- split: docs/requirements/15-plugins.md -->
 # 15. Plug-ins
 
