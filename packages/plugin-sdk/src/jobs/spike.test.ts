@@ -1,8 +1,20 @@
 import { Sessions } from '@saku/data';
 import { finishRun, schema, seedSourceRoles, startRun, symbolId, upsertSymbols } from '@saku/db';
 import { testDb } from '@saku/db/testing';
+import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import { GATE, spikeFrom, spikeReport, verdict } from './spike';
+import {
+  GATE,
+  type SpikeDay,
+  type SpikeReport,
+  spikeFrom,
+  spikeHash,
+  spikeReport,
+  spikeStart,
+  spikeTo,
+  verdict,
+  windowVerdict,
+} from './spike';
 
 type Result = typeof schema.checkResults.$inferInsert;
 
@@ -588,5 +600,618 @@ describe('spikeReport', () => {
     expect(verdict({ ...all(35), layerC: { days: 35, passed: 34 }, through: '2026-02-20' })).toBe(
       'not passed (35 sessions judged, gate needs 20; layer C 97.1% < 99%)',
     );
+  });
+});
+
+// `pnpm spike --to` (C79 (1a) as an option of the tool): the window judged once; the primary from
+// the day runs, availability from any run that day, layer B from the decided-on run, index from
+// each target's decided-on run.
+describe('spikeReport with firstRun (--to)', () => {
+  const indexed = async () => {
+    const { db, aaa } = await setup({ indexed: true });
+    const base = [
+      { ...ok('A', 'bar_valid', 'p'), symbolId: aaa },
+      { ...ok('B', 'close_match', 's'), symbolId: aaa },
+      ok('C', 'leverage_track'),
+    ];
+    const index = { ...ok('C', 'index_match', 'idx'), symbolId: aaa };
+    return { db, aaa, base, index };
+  };
+  const missing = (symbolId: number): Omit<Result, 'runId' | 'date'> => ({
+    layer: 'B',
+    checkName: 'secondary_missing',
+    source: 's',
+    status: 'yellow',
+    symbolId,
+  });
+
+  it('reads each session from its day runs; later differing runs change nothing', async () => {
+    const { db, aaa, base, index } = await indexed();
+    const first = await day(db, '2026-01-05', [...base, index]);
+    // The run for the daily target has started (else not final, rule 5).
+    await runFor(db, '2026-01-06', {}, { finished: false });
+    const opts = { sessions, to: '2026-01-05', open: '2026-01-06', firstRun: true };
+    const before = await spikeReport(db, opts);
+    expect(before.window).toEqual({ from: '2026-01-05', to: '2026-01-05' });
+    expect(before.days).toEqual([
+      {
+        date: '2026-01-05',
+        runId: first,
+        layerCRunId: null,
+        layerCRunIds: [first],
+        primaryOk: true,
+        available: { s: true },
+        layerBPass: true,
+        layerCPass: true,
+        nonGreen: [],
+      },
+    ]);
+    expect(windowVerdict(before)).toBe(
+      'final; not passed: the window holds 1 session, the gate needs 20',
+    );
+
+    // A forced rerun for 01-05 after its success and after the 01-06 run started (secondary bar
+    // missing, layer C red; left out, rule 5), then
+    // the next daily run with a red index check for 01-05 and a failing day of its own after --to.
+    await day(db, '2026-01-05', [
+      { ...ok('A', 'bar_valid', 'p'), symbolId: aaa },
+      missing(aaa),
+      { ...ok('C', 'leverage_track'), status: 'red' },
+    ]);
+    await runFor(db, '2026-01-06', {
+      '2026-01-05': [...base, { ...index, status: 'red' }],
+      '2026-01-06': [{ ...ok('B', 'close_match', 's'), status: 'red', symbolId: aaa }],
+    });
+    const after = await spikeReport(db, opts);
+    expect(after.days).toEqual(before.days);
+    expect(windowVerdict(after)).toBe(windowVerdict(before));
+    expect(spikeHash(after)).toBe(spikeHash(before));
+    // Nothing after --to is listed or counted, though a run for 01-06 exists.
+    expect(after).toMatchObject({ judged: 1, pending: 0, through: '2026-01-05' });
+
+    // As built, the latest runs count: the same session fails layers B and C; no window, no hash.
+    const asBuilt = await spikeReport(db, { sessions, to: '2026-01-05', open: '2026-01-06' });
+    expect(asBuilt.days[0]).toMatchObject({ available: { s: true }, layerBPass: false });
+    expect(asBuilt.days[0]).toMatchObject({ layerCPass: false });
+    expect(asBuilt.window).toBeUndefined();
+    expect(asBuilt.configuration).toBeUndefined();
+    expect(spikeHash(asBuilt)).toBeUndefined();
+  });
+
+  it('a failed scheduled run followed by a successful retry reads the retry', async () => {
+    const { db, aaa, base } = await indexed();
+    // 20:20: a quota stop, primary short and the secondary missing; 21:20: everything.
+    await day(db, '2026-01-05', [missing(aaa)], { ok: false });
+    const retry = await day(db, '2026-01-05', base);
+    const r = await spikeReport(db, { sessions, to: '2026-01-05', firstRun: true });
+    expect(r.days[0]).toMatchObject({
+      runId: retry,
+      primaryOk: true,
+      available: { s: true },
+      layerBPass: true,
+    });
+  });
+
+  it('every run failed: the primary and availability from any of them, layer B from the last', async () => {
+    const { db, aaa } = await indexed();
+    const bar = { ...ok('A', 'bar_valid', 'p'), symbolId: aaa };
+    const close = { ...ok('B', 'close_match', 's'), symbolId: aaa };
+    // The primary complete only in the second run, the secondary only in the first.
+    await day(db, '2026-01-05', [{ ...bar, status: 'red' }, close], { ok: false });
+    await day(db, '2026-01-05', [bar, missing(aaa)], { ok: false });
+    const last = await day(db, '2026-01-05', [missing(aaa)], { ok: false });
+    const r = await spikeReport(db, { sessions, to: '2026-01-05', firstRun: true });
+    expect(r.days[0]).toMatchObject({
+      runId: last,
+      primaryOk: true,
+      available: { s: true },
+      layerBPass: false,
+    });
+    expect(r.days[0]!.reason).toBeUndefined();
+  });
+
+  it('a forced run after the day succeeded counts for availability only', async () => {
+    const { db, aaa } = await indexed();
+    const bar = { ...ok('A', 'bar_valid', 'p'), symbolId: aaa };
+    const decided = await day(db, '2026-01-05', [bar, missing(aaa)]);
+    // Started after the success: brings the secondary bar and a green layer B.
+    await day(db, '2026-01-05', [bar, { ...ok('B', 'close_match', 's'), symbolId: aaa }]);
+    const r = await spikeReport(db, { sessions, to: '2026-01-05', firstRun: true });
+    // Availability from any run that day; layer B from the run the day was decided on.
+    expect(r.days[0]).toMatchObject({ runId: decided, available: { s: true }, layerBPass: false });
+    // As built, the latest run and any run count.
+    const asBuilt = await spikeReport(db, { sessions, to: '2026-01-05' });
+    expect(asBuilt.days[0]).toMatchObject({ available: { s: true }, layerBPass: true });
+  });
+
+  it('the open target with only failed runs is pending (a retry can still come)', async () => {
+    const { db, base, index } = await indexed();
+    await day(db, '2026-01-05', [...base, index]);
+    await day(db, '2026-01-06', base, { ok: false });
+    const opts = { sessions, to: '2026-01-06', firstRun: true };
+    let r = await spikeReport(db, { ...opts, open: '2026-01-06' });
+    expect(r.days[1]).toMatchObject({ reason: 'pending' });
+    expect(windowVerdict(r)).toBe(
+      'not final: 1 session from 2026-01-06 on not counted yet (1 pending); not passed yet: 1 of 20 sessions judged',
+    );
+    // Once the target moved on, the failed runs are the day's runs: judged, not pending.
+    r = await spikeReport(db, { ...opts, open: '2026-01-07' });
+    expect(r.days[1]!.reason).toBeUndefined();
+    expect(r.days[1]).toMatchObject({ primaryOk: true, layerCPending: true });
+  });
+
+  it('takes the index result from the first run that graded it; pending until one can', async () => {
+    const { db, base, index } = await indexed();
+    // The day's own run has no index value yet; the next target's window still covers 01-05.
+    await day(db, '2026-01-05', base);
+    const opts = { sessions, to: '2026-01-05', firstRun: true };
+    let r = await spikeReport(db, { ...opts, open: '2026-01-06' });
+    expect(r.days[0]).toMatchObject({ layerCPass: false, layerCPending: true });
+    expect(windowVerdict(r)).toBe(
+      'not final: 1 session from 2026-01-05 on not counted yet (1 pending); not passed yet: 0 of 20 sessions judged',
+    );
+
+    // A covering run without the fund's index result does not end the wait.
+    await runFor(db, '2026-01-06', { '2026-01-05': base });
+    r = await spikeReport(db, { ...opts, open: '2026-01-07' });
+    expect(r.days[0]).toMatchObject({ layerCPass: false, layerCPending: true });
+    // As built, it does: layer C judged, the index result never arrived.
+    const asBuilt0 = await spikeReport(db, { sessions, to: '2026-01-05', open: '2026-01-07' });
+    expect(asBuilt0.days[0]).toMatchObject({ layerCReason: 'index_never_arrived' });
+
+    const graded = await runFor(db, '2026-01-07', { '2026-01-05': [...base, index] });
+    const later = await runFor(db, '2026-01-08', {
+      '2026-01-05': [...base, { ...index, status: 'red' }],
+    });
+    await runFor(db, '2026-01-09', {}, { finished: false });
+    r = await spikeReport(db, { ...opts, open: '2026-01-09' });
+    expect(r.days[0]).toMatchObject({ layerCRunIds: [graded], layerCPass: true, nonGreen: [] });
+    expect(r.days[0]!.layerCPending).toBeUndefined();
+    expect(windowVerdict(r)).toBe(
+      'final; not passed: the window holds 1 session, the gate needs 20',
+    );
+    // As built, the latest covering run (the red one) counts.
+    const asBuilt = await spikeReport(db, { sessions, to: '2026-01-05', open: '2026-01-09' });
+    expect(asBuilt.days[0]).toMatchObject({ layerCRunId: later, layerCPass: false });
+  });
+
+  it('an index result that never arrived is final; a later run changes neither verdict nor hash', async () => {
+    const { db, base, index } = await indexed();
+    await day(db, '2026-01-05', base);
+    await runFor(db, '2026-01-06', { '2026-01-05': base });
+    await runFor(db, '2026-01-20', {}, { finished: false });
+    // 01-20: its window (10 sessions before) starts 01-06, past 01-05.
+    const opts = { sessions, to: '2026-01-05', open: '2026-01-20', firstRun: true };
+    const r = await spikeReport(db, opts);
+    expect(r.days[0]).toMatchObject({ layerCPass: false, layerCReason: 'index_never_arrived' });
+    expect(windowVerdict(r)).toBe(
+      'final; not passed: the window holds 1 session, the gate needs 20',
+    );
+    // A later daily run (target 01-20) does not cover 01-05.
+    await runFor(db, '2026-01-20', { '2026-01-20': [...base, index] });
+    const again = await spikeReport(db, opts);
+    expect(again.days).toEqual(r.days);
+    expect(spikeHash(again)).toBe(spikeHash(r));
+  });
+
+  it('takes each fund’s index result from the first run that graded that fund', async () => {
+    const { db, aaa } = await setup({ indexed: true });
+    await upsertSymbols(db, [
+      {
+        ticker: 'BBB',
+        tier: 0,
+        assetClass: 'equity',
+        currency: 'USD',
+        leverageFactor: 1,
+        indexSeries: 'IDY',
+      },
+    ]);
+    const bbb = (await symbolId(db, 'BBB'))!;
+    const own = [aaa, bbb].flatMap((id) => [
+      { ...ok('A', 'bar_valid', 'p'), symbolId: id },
+      { ...ok('B', 'close_match', 's'), symbolId: id },
+    ]);
+    const idx = (symbolId: number, status: 'green' | 'red' = 'green') => ({
+      ...ok('C', 'index_match', 'idx'),
+      symbolId,
+      status,
+    });
+    await day(db, '2026-01-05', own);
+    // R1 grades only AAA; R2 grades BBB, and AAA again, red: ignored for AAA.
+    const r1 = await runFor(db, '2026-01-06', { '2026-01-05': [idx(aaa)] });
+    const r2 = await runFor(db, '2026-01-07', { '2026-01-05': [idx(bbb), idx(aaa, 'red')] });
+    const r = await spikeReport(db, {
+      sessions,
+      to: '2026-01-05',
+      open: '2026-01-08',
+      firstRun: true,
+    });
+    expect(r.days[0]).toMatchObject({
+      layerCRunIds: [r1, r2].sort(),
+      layerCPass: true,
+      nonGreen: [],
+    });
+    expect(r.days[0]!.layerCPending).toBeUndefined();
+  });
+
+  it('a yellow index_unavailable is the fund’s grading; a later green does not rescue the date', async () => {
+    const { db, aaa, base, index } = await indexed();
+    await day(db, '2026-01-05', base);
+    const unavailable = {
+      layer: 'C' as const,
+      checkName: 'index_unavailable',
+      source: 'idx',
+      status: 'yellow' as const,
+      message: 'no index value',
+      symbolId: aaa,
+    };
+    const r1 = await runFor(db, '2026-01-06', { '2026-01-05': [unavailable] });
+    await runFor(db, '2026-01-07', { '2026-01-05': [index] });
+    const r = await spikeReport(db, {
+      sessions,
+      to: '2026-01-05',
+      open: '2026-01-08',
+      firstRun: true,
+    });
+    expect(r.days[0]).toMatchObject({ layerCPass: false, layerCRunIds: [r1] });
+    expect(r.days[0]!.nonGreen).toEqual([
+      {
+        layer: 'C',
+        check: 'index_unavailable',
+        source: 'idx',
+        status: 'yellow',
+        message: 'no index value',
+        runId: r1,
+      },
+    ]);
+  });
+
+  it('leaves out a run for an older target started after a run for a later one', async () => {
+    const { db, base, index } = await indexed();
+    await day(db, '2026-01-05', base);
+    const r07 = await runFor(db, '2026-01-07', {
+      '2026-01-05': [index],
+      '2026-01-07': [...base, index],
+    });
+    // Started after the 01-07 run: neither a day run of 01-06 nor a grading run for 01-05.
+    await runFor(db, '2026-01-06', {
+      '2026-01-05': [{ ...index, status: 'red' }],
+      '2026-01-06': [...base, index],
+    });
+    const r = await spikeReport(db, {
+      sessions,
+      to: '2026-01-06',
+      open: '2026-01-07',
+      firstRun: true,
+    });
+    expect(r.days[0]).toMatchObject({ layerCRunIds: [r07], layerCPass: true, nonGreen: [] });
+    expect(r.days[1]).toMatchObject({ runId: null, reason: 'no_run' });
+  });
+
+  it('a fund waits while the latest started run’s window still covers the date', async () => {
+    const { db, base } = await indexed();
+    await day(db, '2026-01-05', base);
+    await runFor(db, '2026-01-06', { '2026-01-06': base });
+    // The daily target 01-20 is past 01-05's reach, but a run for 01-06 can still grade it.
+    const r = await spikeReport(db, {
+      sessions,
+      to: '2026-01-05',
+      open: '2026-01-20',
+      firstRun: true,
+    });
+    expect(r.days[0]).toMatchObject({ layerCPass: false, layerCPending: true });
+    expect(r.days[0]!.layerCReason).toBeUndefined();
+  });
+
+  it('not final while no daily run for the daily target has started', async () => {
+    const { db, base, index } = await indexed();
+    await day(db, '2026-01-05', [...base, index]);
+    const opts = { sessions, to: '2026-01-05', open: '2026-01-06', firstRun: true };
+    const r = await spikeReport(db, opts);
+    expect(r).toMatchObject({ pending: 0, awaiting: '2026-01-06' });
+    expect(windowVerdict(r)).toBe(
+      'not final: no daily run for the daily target 2026-01-06 has started yet, so a rerun for an earlier session can still come; not passed yet: 1 of 20 sessions judged',
+    );
+    await runFor(db, '2026-01-06', {}, { finished: false });
+    const started = await spikeReport(db, opts);
+    expect(started.awaiting).toBeUndefined();
+    expect(windowVerdict(started)).toBe(
+      'final; not passed: the window holds 1 session, the gate needs 20',
+    );
+    // As built, no `awaiting`.
+    expect(
+      (await spikeReport(db, { sessions, to: '2026-01-05', open: '2026-01-07' })).awaiting,
+    ).toBeUndefined();
+  });
+
+  it('grades the index only from the run each target was decided on', async () => {
+    const graded = async (open: string, all: boolean) => {
+      const { db, base, index } = await indexed();
+      await day(db, '2026-01-05', base);
+      const red = { ...index, status: 'red' as const };
+      // 20:20 failed with a red index check, the retry succeeded green, then a forced run red.
+      const r1a = await runFor(
+        db,
+        '2026-01-06',
+        { '2026-01-05': [red], '2026-01-06': base },
+        { ok: false },
+      );
+      if (!all) return { db, ids: { r1a } };
+      const r1b = await runFor(db, '2026-01-06', { '2026-01-05': [index], '2026-01-06': base });
+      await runFor(db, '2026-01-06', { '2026-01-05': [red], '2026-01-06': base });
+      await runFor(db, open, {}, { finished: false });
+      return { db, ids: { r1a, r1b } };
+    };
+    const a = await graded('2026-01-07', true);
+    const r = await spikeReport(a.db, {
+      sessions,
+      to: '2026-01-05',
+      open: '2026-01-07',
+      firstRun: true,
+    });
+    expect(r.days[0]).toMatchObject({ layerCRunIds: [a.ids.r1b], layerCPass: true, nonGreen: [] });
+    // The open target with only its failed run: it grades nothing yet, the fund waits.
+    const b = await graded('2026-01-06', false);
+    const p = await spikeReport(b.db, {
+      sessions,
+      to: '2026-01-05',
+      open: '2026-01-06',
+      firstRun: true,
+    });
+    expect(p.days[0]).toMatchObject({ layerCRunIds: [], layerCPending: true });
+  });
+
+  it('keeps the index grading of a fund deactivated since', async () => {
+    const { db, aaa } = await setup({ indexed: true });
+    await upsertSymbols(db, [
+      {
+        ticker: 'BBB',
+        tier: 0,
+        assetClass: 'equity',
+        currency: 'USD',
+        leverageFactor: 1,
+        indexSeries: 'IDY',
+      },
+    ]);
+    const bbb = (await symbolId(db, 'BBB'))!;
+    const own = [aaa, bbb].flatMap((id) => [
+      { ...ok('A', 'bar_valid', 'p'), symbolId: id },
+      { ...ok('B', 'close_match', 's'), symbolId: id },
+    ]);
+    const idx = (symbolId: number, status: 'green' | 'red') => ({
+      ...ok('C', 'index_match', 'idx'),
+      symbolId,
+      status,
+    });
+    await day(db, '2026-01-05', own);
+    const r1 = await runFor(db, '2026-01-06', {
+      '2026-01-05': [idx(aaa, 'green'), idx(bbb, 'red')],
+    });
+    await db.update(schema.symbols).set({ active: false }).where(eq(schema.symbols.ticker, 'BBB'));
+    const r = await spikeReport(db, {
+      sessions,
+      to: '2026-01-05',
+      open: '2026-01-07',
+      firstRun: true,
+    });
+    expect(r.days[0]).toMatchObject({ layerCRunIds: [r1], layerCPass: false });
+    expect(r.days[0]!.layerCReason).toBeUndefined();
+    expect(r.days[0]!.nonGreen).toEqual([
+      {
+        layer: 'C',
+        check: 'index_match',
+        source: 'idx',
+        status: 'red',
+        message: null,
+        runId: r1,
+      },
+    ]);
+  });
+
+  it('a pending daily target inside the window reads not final, not passed yet', async () => {
+    const { db, base, index } = await indexed();
+    await day(db, '2026-01-05', [...base, index]);
+    await runFor(db, '2026-01-06', { '2026-01-06': [...base, index] }, { finished: false });
+    const r = await spikeReport(db, {
+      sessions,
+      to: '2026-01-06',
+      open: '2026-01-06',
+      firstRun: true,
+    });
+    expect(r.days.map((d) => [d.date, d.reason ?? null])).toEqual([
+      ['2026-01-05', null],
+      ['2026-01-06', 'pending'],
+    ]);
+    expect(windowVerdict(r)).toBe(
+      'not final: 1 session from 2026-01-06 on not counted yet (1 pending); not passed yet: 1 of 20 sessions judged',
+    );
+  });
+
+  it('breaks a tie in start time by run id', async () => {
+    const { db } = await setup();
+    const at = new Date(Date.UTC(2026, 0, 1) + ++clock * 1000).toISOString();
+    // Inserted in reverse id order, so only the sort by id can put run-a first.
+    for (const [id, status] of [
+      ['run-b', 'red'],
+      ['run-a', 'green'],
+    ] as const) {
+      await db.insert(schema.jobRuns).values({
+        id,
+        jobType: 'daily',
+        startedAt: at,
+        finishedAt: at,
+        status: 'success',
+        datesProcessed: ['2026-01-05'],
+      });
+      await db.insert(schema.checkResults).values(
+        [ok('A', 'bar_valid', 'p'), { ...ok('B', 'close_match', 's'), status }].map((x) => ({
+          ...x,
+          runId: id,
+          date: '2026-01-05',
+        })),
+      );
+    }
+    const r = await spikeReport(db, { sessions, to: '2026-01-05', firstRun: true });
+    expect(r.days[0]).toMatchObject({ runId: 'run-a', layerBPass: true });
+  });
+
+  it('names symbols without a primary bar of their own; the verdict is unchanged', async () => {
+    const { db, aaa } = await setup();
+    await upsertSymbols(db, [
+      { ticker: 'BBB', tier: 0, assetClass: 'equity', currency: 'USD', leverageFactor: 1 },
+    ]);
+    // Two primary results for AAA, none for BBB: the as-built count passes.
+    const bar = { ...ok('A', 'bar_valid', 'p'), symbolId: aaa };
+    await day(db, '2026-01-05', [bar, bar, ok('B', 'close_match', 's'), ok('C', 'leverage_track')]);
+    const r = await spikeReport(db, { sessions, to: '2026-01-05', firstRun: true });
+    expect(r.days[0]).toMatchObject({ primaryOk: true, primaryUncovered: ['BBB'] });
+    expect(r.primaryOkDays).toBe(1);
+    const asBuilt = await spikeReport(db, { sessions, to: '2026-01-05' });
+    expect(asBuilt.days[0]!.primaryUncovered).toBeUndefined();
+  });
+
+  it('hashes the same stored data to the same SHA-256, whatever the stored result order', async () => {
+    const { db, base, index } = await indexed();
+    await day(db, '2026-01-05', [...base, { ...index, status: 'yellow', message: 'late' }]);
+    await day(db, '2026-01-06', [...base, index]);
+    const opts = { sessions, to: '2026-01-05', open: '2026-01-07', firstRun: true };
+    const a = await spikeReport(db, opts);
+    const h = spikeHash(a)!;
+    expect(h).toMatch(/^[0-9a-f]{64}$/);
+    expect(spikeHash(await spikeReport(db, opts))).toBe(h);
+    // Another window is other data.
+    expect(spikeHash(await spikeReport(db, { ...opts, to: '2026-01-06' }))).not.toBe(h);
+    // The non-green results' order is not part of the data.
+    const two: SpikeReport = {
+      ...a,
+      days: [
+        {
+          ...a.days[0]!,
+          nonGreen: [
+            ...a.days[0]!.nonGreen,
+            { layer: 'B', check: 'x', source: 's', status: 'red', message: null, runId: 'r' },
+          ],
+        },
+      ],
+    };
+    const reversed = {
+      ...two,
+      days: [{ ...two.days[0]!, nonGreen: [...two.days[0]!.nonGreen].reverse() }],
+    };
+    expect(spikeHash(reversed)).toBe(spikeHash(two));
+    expect(spikeHash(two)).not.toBe(h);
+  });
+
+  it('prints and hashes the configuration it was judged with', async () => {
+    const { db, base, index } = await indexed();
+    // BBB starts after the window: it changes no row, only the configuration.
+    await upsertSymbols(db, [
+      {
+        ticker: 'BBB',
+        tier: 0,
+        assetClass: 'equity',
+        currency: 'USD',
+        leverageFactor: 1,
+      },
+    ]);
+    await db
+      .update(schema.symbols)
+      .set({ inceptionDate: '2026-06-01' })
+      .where(eq(schema.symbols.ticker, 'BBB'));
+    await day(db, '2026-01-05', [...base, index]);
+    const opts = { sessions, to: '2026-01-05', open: '2026-01-06', firstRun: true };
+    const a = await spikeReport(db, opts);
+    expect(a.configuration).toEqual({
+      primary: 'p',
+      secondaries: ['s'],
+      symbols: [
+        { ticker: 'AAA', inceptionDate: null, indexSeries: 'IDX' },
+        { ticker: 'BBB', inceptionDate: '2026-06-01', indexSeries: null },
+      ],
+    });
+    const h = spikeHash(a);
+
+    await db.update(schema.symbols).set({ active: false }).where(eq(schema.symbols.ticker, 'BBB'));
+    const b = await spikeReport(db, opts);
+    expect(b.days).toEqual(a.days);
+    expect(spikeHash(b)).not.toBe(h);
+
+    await db
+      .update(schema.sourceRoles)
+      .set({ role: 'check' })
+      .where(eq(schema.sourceRoles.pluginKey, 's'));
+    const c = await spikeReport(db, opts);
+    expect(c.configuration!.secondaries).toEqual([]);
+    expect(spikeHash(c)).not.toBe(spikeHash(b));
+  });
+
+  it('words the window verdict: passed, final but short, not final with a pending tail', () => {
+    const n = GATE.sessions;
+    const row = (date: string, extra: Partial<SpikeDay> = {}): SpikeDay => ({
+      date,
+      runId: 'r',
+      layerCRunId: null,
+      primaryOk: true,
+      available: { s: true },
+      layerBPass: true,
+      layerCPass: true,
+      nonGreen: [],
+      ...extra,
+    });
+    const full = sessions.between('2026-01-05', '2026-01-30').map((d) => row(d));
+    expect(full).toHaveLength(n);
+    const judged = (k: number) => ({
+      judged: k,
+      passed: k >= n,
+      through: full[k - 1]!.date,
+      primaryOkDays: k,
+      availability: { s: 1 },
+      layerB: { days: k, passed: k },
+      layerC: { days: k, passed: k },
+    });
+    expect(windowVerdict({ ...judged(n), days: full, pending: 0 })).toBe(
+      'final; passed through 2026-01-30 (20 sessions judged, gate needs 20)',
+    );
+    expect(windowVerdict({ ...judged(3), passed: false, days: full.slice(0, 3), pending: 0 })).toBe(
+      'final; not passed: the window holds 3 sessions, the gate needs 20',
+    );
+    // Two sessions not counted yet, from the first pending one on; only one of them pending.
+    const days = [row('2026-01-05'), row('2026-01-06', { layerCPending: true }), row('2026-01-07')];
+    expect(windowVerdict({ ...judged(1), passed: false, days, pending: 2 })).toBe(
+      'not final: 2 sessions from 2026-01-06 on not counted yet (1 pending); not passed yet: 1 of 20 sessions judged',
+    );
+  });
+
+  it('--to takes a session from the start through the daily target; refuses anything else', async () => {
+    const o = { start: '2026-01-05', target: '2026-01-13' };
+    expect(spikeTo(sessions, '2026-01-05', o)).toEqual({ date: '2026-01-05' });
+    expect(spikeTo(sessions, '2026-01-13', o)).toEqual({ date: '2026-01-13' });
+    for (const [value, why] of [
+      ['2026-1-12', /needs a date/],
+      ['2026-02-30', /needs a date/],
+      ['2025-06-02', /outside the trading calendar/],
+      ['2026-01-10', /not a trading session/],
+      ['2026-01-14', /after the daily target/],
+      ['2026-01-02', /before the counted start/],
+    ] as const)
+      expect(spikeTo(sessions, value, o), value).toEqual({ error: expect.stringMatching(why) });
+    expect(spikeTo(sessions, '2026-01-05', { start: undefined, target: '2026-01-13' })).toEqual({
+      error: expect.stringMatching(/no daily run has started/),
+    });
+
+    // At most the 20th session from the start (01-30 here): previews before it are allowed.
+    const late = { start: '2026-01-05', target: '2026-02-10' };
+    expect(spikeTo(sessions, '2026-01-30', late)).toEqual({ date: '2026-01-30' });
+    expect(spikeTo(sessions, '2026-02-02', late)).toEqual({
+      error:
+        '--to 2026-02-02 is after the 20th session from the counted start 2026-01-05 (2026-01-30); the gate window is 20 sessions.',
+    });
+
+    // The default start: the earliest daily run's target, any status (as spikeReport).
+    const { db } = await setup();
+    expect(await spikeStart(db)).toBeUndefined();
+    await day(db, '2026-01-06', [ok('A', 'bar_valid', 'p')]);
+    await day(db, '2026-01-02', [], { finished: false });
+    expect(await spikeStart(db)).toBe('2026-01-02');
   });
 });

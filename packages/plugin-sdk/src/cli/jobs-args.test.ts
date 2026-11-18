@@ -64,4 +64,28 @@ describe('parseJobArgs', () => {
     );
     expect(parseJobArgs(['daily', '--force', '--force'])).toHaveProperty('error');
   });
+
+  it('reads spike --to with or without --from; refuses it elsewhere, empty or twice', () => {
+    expect(parseJobArgs(['spike', '--to', '2026-11-27', '--from', '2026-10-30'])).toEqual({
+      job: 'spike',
+      force: false,
+      from: '2026-10-30',
+      to: '2026-11-27',
+    });
+    expect(parseJobArgs(['spike', '--to', '2026-11-27'])).toEqual({
+      job: 'spike',
+      force: false,
+      to: '2026-11-27',
+    });
+    for (const argv of [
+      ['spike', '--to'],
+      ['spike', '--to', ''],
+      ['spike', '--to', '--from', '2026-10-30'],
+      ['spike', '--to', '2026-11-27', '--to', '2026-11-26'],
+      ['spike', '--to=2026-11-27'],
+      ['probe', '--report', '--to', '2026-11-27'],
+      ['daily', '--to', '2026-11-27'],
+    ])
+      expect(parseJobArgs(argv), argv.join(' ')).toHaveProperty('error');
+  });
 });

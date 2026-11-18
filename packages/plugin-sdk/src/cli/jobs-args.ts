@@ -19,7 +19,8 @@ export type Job = (typeof JOBS)[number];
 export const USAGE =
   'Usage: pnpm bootstrap | pnpm daily [--force] | pnpm weekly | pnpm monthly | pnpm verify | ' +
   'pnpm checks | ' +
-  'pnpm probe [--report [--from <YYYY-MM-DD>] [--file <path>]] | pnpm spike [--from <YYYY-MM-DD>]';
+  'pnpm probe [--report [--from <YYYY-MM-DD>] [--file <path>]] | ' +
+  'pnpm spike [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>]';
 
 export interface JobArgs {
   job: Job;
@@ -27,6 +28,8 @@ export interface JobArgs {
   force: boolean;
   /** `pnpm spike --from <value>`: as given (checked against the calendar by `spikeFrom`). */
   from?: string;
+  /** `pnpm spike --to <value>`: as given (checked against the calendar by `spikeTo`). */
+  to?: string;
   /** `pnpm probe --report`: print the table from the probe file, send nothing. */
   report?: boolean;
   /** `pnpm probe --report --file <path>`: a probe file other than the state dir's. */
@@ -42,6 +45,7 @@ export function parseJobArgs(argv: string[]): JobArgs | { error: string } {
   const job = name as Job;
   let force = false;
   let from: string | undefined;
+  let to: string | undefined;
   let report = false;
   let file: string | undefined;
   for (let i = 0; i < rest.length; i++) {
@@ -58,6 +62,16 @@ export function parseJobArgs(argv: string[]): JobArgs | { error: string } {
         return { error: 'Give a date for --from, like --from 2026-10-30.' };
       }
       from = value;
+      i++;
+      continue;
+    }
+    if (job === 'spike' && arg === '--to') {
+      if (to !== undefined) return { error: 'Give --to once.' };
+      const value = rest[i + 1];
+      if (value === undefined || value === '' || value.startsWith('--')) {
+        return { error: 'Give a date for --to, like --to 2026-11-27.' };
+      }
+      to = value;
       i++;
       continue;
     }
@@ -88,6 +102,7 @@ export function parseJobArgs(argv: string[]): JobArgs | { error: string } {
     job,
     force,
     ...(from !== undefined && { from }),
+    ...(to !== undefined && { to }),
     ...(report && { report }),
     ...(file !== undefined && { file }),
   };

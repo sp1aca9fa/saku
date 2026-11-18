@@ -27,9 +27,39 @@
 //     the later ones are listed, never counted as passed. Unknown never reads as passing.
 //   - Passed needs at least GATE.sessions judged sessions (stage-a A1: daily runs over 20 trading
 //     days); fewer is "not passed yet", whatever the ratios.
-import { type TradingDate, isTradingDate } from '@saku/core';
+// `firstRun` (`pnpm spike --to`, the owner's C79 (1a) reading offered as an option of the tool,
+// not a choice of reading): the window is judged once, exactly `from` through `to` (at most
+// GATE.sessions sessions, `spikeTo`), keeping the pre-registered rules (stage-a A1):
+//   1. A date's own runs are its finished daily runs that stored results for it (re-check runs
+//      left out), by start time, then id. Its day runs are its own runs up to and including the
+//      first that finished as success (the scheduled run and its hourly reruns), or all of them
+//      when none succeeded. A run started after that success is not one of the day's runs.
+//   2. The primary succeeded when any day run meets the per-run count ("after retries"); a
+//      secondary is available when any own run got its bars ("any run that day"), so a run started
+//      after the day's success counts for availability, and only for that.
+//   3. Layer B and the day's own layer C results come from the last day run (the run the day was
+//      decided on); `runId` is that run. The open date is pending while no day run succeeded.
+//   4. Only the run each target was decided on grades index results. For each target whose
+//      window covers the date, earliest first: the date itself, its `runId`; another target, its
+//      finished runs up to and including the first success, the last of them (the open target
+//      only once one of its runs succeeded). Each fund's index result for the date comes from the
+//      first of those runs that stored one for THAT fund, kept also for a fund no longer active. A
+//      yellow `index_unavailable` counts as that fund's grading (the check ran and could not
+//      compare): stricter, unknown never passes, so a later green `index_match` does not rescue
+//      the date. A counted fund with an index (active, live) waits while it has no index result
+//      and the window of the earlier of the open session and the latest started daily run's
+//      target still covers the date; after that, "index result never arrived".
+//   5. A daily run (any status) whose target is before that of a run started earlier is left out:
+//      targets only move forward, and such a run could change a date already judged. The verdict
+//      is "final" only once a daily run for the open session has started (`awaiting`).
+// So a later run never changes a final verdict while daily targets only move forward (older-target
+// runs are left out, rule 5) and a run for the daily target has started.
+// Pending is as above. The report also names, per session, the symbols without a primary bar of
+// their own (C79's per-symbol question; informational, no verdict changes), and carries its window
+// and the configuration it was judged with.
+import { type Json, type TradingDate, canonicalJson, isTradingDate } from '@saku/core';
 import { checkAsRead, type Sessions } from '@saku/data';
-import { type Db, activeSymbols, schema } from '@saku/db';
+import { type Db, activeSymbols, schema, sha256 } from '@saku/db';
 import { and, asc, eq } from 'drizzle-orm';
 import { DAILY_OVERLAP } from './ingest';
 
@@ -43,10 +73,19 @@ export const GATE = {
 
 export interface SpikeDay {
   date: string;
-  /** The run the primary and layer B are measured from; null: none finished with results. */
+  /**
+   * The run layer B and the day's own layer C are read from (as built, also the primary): the
+   * latest own run; `firstRun`: the run the day was decided on; null: none finished with results.
+   */
   runId: string | null;
-  /** The run layer C is measured from (the latest one covering the date). */
+  /**
+   * As built: the run the index results are read from (the latest finished run covering the date
+   * that stored results for it). `firstRun`: null; the index results come fund by fund from the
+   * runs in `layerCRunIds`.
+   */
   layerCRunId: string | null;
+  /** `firstRun` only: the runs each fund's index result was read from, sorted by id. */
+  layerCRunIds?: string[];
   /** `no_run`: failed without a run; `pending`: the open session, no run finished yet. */
   reason?: 'no_run' | 'pending';
   primaryOk: boolean;
@@ -58,6 +97,11 @@ export interface SpikeDay {
   layerCPending?: boolean;
   /** Why layer C failed without a non-green result: no future run can bring the index result. */
   layerCReason?: 'index_never_arrived';
+  /**
+   * `firstRun` only, when the primary passed as counted: the symbols active on the date with no
+   * non-red primary `bar_valid` result of their own (informational; C79's question).
+   */
+  primaryUncovered?: string[];
   nonGreen: {
     layer: string;
     check: string;
@@ -90,6 +134,24 @@ export interface SpikeReport {
    * nor counted, and how many of them failed some part of the gate (`dayFailed`).
    */
   leftOut?: { from: TradingDate; sessions: number; failed: number; notJudged: number };
+  /** `firstRun` only: the window judged once (sessions `from` through `to`). */
+  window?: { from: TradingDate; to: TradingDate };
+  /** `firstRun` only: what the window was judged with (as configured when the report runs). */
+  configuration?: SpikeConfiguration;
+  /**
+   * `firstRun` only: the daily target (`open`) when no daily run for it has started yet, so a
+   * rerun for an earlier session can still come (rule 5); the verdict is not final then.
+   */
+  awaiting?: TradingDate;
+}
+
+export interface SpikeConfiguration {
+  /** The bars primary (null: none configured). */
+  primary: string | null;
+  /** The bars secondaries, sorted. */
+  secondaries: string[];
+  /** The counted (active) symbols, by ticker. */
+  symbols: { ticker: string; inceptionDate: string | null; indexSeries: string | null }[];
 }
 
 type Result = typeof schema.checkResults.$inferSelect;
@@ -103,6 +165,8 @@ export async function spikeReport(
     to?: TradingDate;
     /** The session whose daily run window is still open (the current daily target). */
     open?: TradingDate;
+    /** The window judged once under C79 (1a) (`pnpm spike --to`); the rules in the header. */
+    firstRun?: boolean;
   },
 ): Promise<SpikeReport> {
   const roles = await db
@@ -116,32 +180,57 @@ export async function spikeReport(
   // Every daily run, oldest first; those that finished and stored results for their target. A red
   // re-check run (requirements 04, after the gate) is the daily job again for a day already
   // processed: left out, so the day's own runs stay what is counted.
-  const all = await db
-    .select()
-    .from(schema.jobRuns)
-    .where(and(eq(schema.jobRuns.jobType, 'daily'), eq(schema.jobRuns.recheck, false)))
-    .orderBy(asc(schema.jobRuns.startedAt));
+  const all = await dailyRuns(db);
+  // `firstRun`: ties in start time broken by id, so "first" is always the same run.
+  const ordered = o.firstRun
+    ? [...all].sort((a, b) =>
+        a.startedAt !== b.startedAt
+          ? a.startedAt < b.startedAt
+            ? -1
+            : 1
+          : a.id < b.id
+            ? -1
+            : a.id > b.id
+              ? 1
+              : 0,
+      )
+    : all;
   const resultsOf = async (runId: string, date: TradingDate): Promise<Result[]> =>
     db
       .select()
       .from(schema.checkResults)
       .where(and(eq(schema.checkResults.runId, runId), eq(schema.checkResults.date, date)));
-  const finished: { id: string; target: TradingDate; from: TradingDate | undefined }[] = [];
-  for (const r of all) {
+  const finished: {
+    id: string;
+    target: TradingDate;
+    from: TradingDate | undefined;
+    /** Finished as success (`firstRun`: ends the day runs). */
+    ok: boolean;
+  }[] = [];
+  // `firstRun` (rule 5): the latest target among the daily runs started so far (any status,
+  // unfinished included); a run targeting an earlier date is left out.
+  let latestTarget: TradingDate | undefined;
+  for (const r of ordered) {
     const target = r.datesProcessed?.[0];
-    if (!target || r.finishedAt === null) continue;
+    if (!target) continue;
+    if (o.firstRun) {
+      const older = latestTarget !== undefined && target < latestTarget;
+      if (!older) latestTarget = target;
+      if (older) continue;
+    }
+    if (r.finishedAt === null) continue;
     let from: TradingDate | undefined;
     try {
       from = o.sessions.before(target, DAILY_OVERLAP);
     } catch {
       from = undefined; // Outside the calendar: covers its target only.
     }
-    finished.push({ id: r.id, target, from });
+    finished.push({ id: r.id, target, from, ok: r.status === 'success' });
   }
 
   // The range: given, else from the earliest daily run's target (any status: a run that crashed
   // still marks the start) to the latest target of a finished run.
-  const targets = all.flatMap((r) => (r.datesProcessed?.[0] ? [r.datesProcessed[0]] : []));
+  const targets = runTargets(all);
   const from = o.from ?? targets.sort()[0];
   const to =
     o.to ??
@@ -152,23 +241,30 @@ export async function spikeReport(
   const dates = from && to && from <= to ? o.sessions.between(from, to) : [];
   // The earliest date a future daily run can still cover: the open session's window start (a
   // future run targets `open` or later). Outside the calendar a run covers its target only (as
-  // `finished` above). No `open`: no future run is known, nothing can still arrive.
+  // `finished` above). No `open`: no future run is known, nothing can still arrive. `firstRun`
+  // (rule 5): a future run counts only with a target at or after the latest started one, so the
+  // window of the earlier of `open` and that target.
   let reachable: TradingDate | undefined;
   if (o.open) {
+    const edge =
+      o.firstRun && latestTarget !== undefined && latestTarget < o.open ? latestTarget : o.open;
     try {
-      reachable = o.sessions.before(o.open, DAILY_OVERLAP);
+      reachable = o.sessions.before(edge, DAILY_OVERLAP);
     } catch {
-      reachable = o.open;
+      reachable = edge;
     }
   }
+  // `firstRun` (rule 5): no daily run for the daily target has started yet.
+  const awaiting =
+    o.firstRun && o.open !== undefined && !targets.includes(o.open) ? o.open : undefined;
 
   // One session, judged as the rules above say.
   const judge = async (date: TradingDate): Promise<SpikeDay> => {
     // Runs targeting the date that stored results for it, latest last.
-    const own: { id: string; rs: Result[] }[] = [];
+    const own: { id: string; ok: boolean; rs: Result[] }[] = [];
     for (const r of finished.filter((x) => x.target === date)) {
       const rs = await resultsOf(r.id, date);
-      if (rs.length > 0) own.push({ id: r.id, rs });
+      if (rs.length > 0) own.push({ id: r.id, ok: r.ok, rs });
     }
     const empty = Object.fromEntries(secondaries.map((s) => [s, false]));
     if (own.length === 0) {
@@ -185,15 +281,22 @@ export async function spikeReport(
         nonGreen: [],
       };
     }
-    const { id: runId, rs } = own.at(-1)!;
+    // `firstRun` (rule 1): the day runs, up to and including the first success (all of them when
+    // none succeeded). As built every own run is a day run.
+    const firstOk = own.findIndex((r) => r.ok);
+    const dayRuns = o.firstRun && firstOk >= 0 ? own.slice(0, firstOk + 1) : own;
+    // The run the primary (as built), layer B and the day's own layer C are read from: the latest
+    // day run (`firstRun`: the run the day was decided on, rule 3; as built: the latest own run).
+    const { id: runId, rs } = dayRuns.at(-1)!;
     const live = symbols.filter((s) => !s.inceptionDate || s.inceptionDate <= date);
-    const primaryBars = rs.filter(
-      (r) => r.checkName === 'bar_valid' && r.source === primary && r.status !== 'red',
-    );
+    const primaryBarsOf = (x: Result[]) =>
+      x.filter((r) => r.checkName === 'bar_valid' && r.source === primary && r.status !== 'red');
+    const countOk = (x: Result[]) => primaryBarsOf(x).length >= live.length;
     const available: Record<string, boolean> = {};
     // A secondary is available in a run when it was compared on the date (a close result) and
     // lacked no symbol's bar: `secondary_missing`, or, in results stored before that code
-    // existed, a `close_match` with the message 'no secondary bar' (`checkAsRead`).
+    // existed, a `close_match` with the message 'no secondary bar' (`checkAsRead`). In any own
+    // run (rule 2; as built every own run is a day run).
     for (const s of secondaries) {
       available[s] = own.some(({ rs: x }) => {
         const compared = x
@@ -203,22 +306,102 @@ export async function spikeReport(
         return compared.length > 0 && !compared.includes('secondary_missing');
       });
     }
+    const ownC = rs.filter((r) => r.layer === 'C');
+    const layerBPass = rs.filter((r) => r.layer === 'B').every((r) => r.status === 'green');
+    const nonGreenOf = (x: Result[]) =>
+      x
+        .filter((r) => r.status !== 'green')
+        .map((r) => ({
+          layer: r.layer,
+          // A missing secondary bar stored before `secondary_missing` reads as that check.
+          check: checkAsRead(r),
+          source: r.source,
+          status: r.status,
+          message: r.message,
+          runId: r.runId,
+        }));
+    const covers = (r: (typeof finished)[number]) =>
+      r.target === date || (r.target > date && r.from !== undefined && r.from <= date);
+    const resultsCovering = (r: (typeof finished)[number]) =>
+      r.target === date ? own.find((y) => y.id === r.id)?.rs : resultsOf(r.id, date);
 
-    // The index check for the date from the latest finished run covering it that stored results
-    // for it (the next run checks the date once the index is published).
+    if (o.firstRun) {
+      // Rule 2: the primary from any day run.
+      const passing = dayRuns.filter((r) => countOk(r.rs));
+      const primaryOk = passing.length > 0;
+      // Rule 4: each fund's index result from the decided-on run of the earliest covering target
+      // that stored one for it (`finished` is in start-time, then id, order). Every graded fund is
+      // kept, also one no longer active (its result is still the date's grading).
+      const funds = live.filter((s) => s.indexSeries);
+      const graded = new Map<number | null, Result[]>();
+      const coveringTargets = [...new Set(finished.filter(covers).map((r) => r.target))].sort();
+      for (const t of coveringTargets) {
+        let decided: string | undefined;
+        if (t === date) {
+          if (!(t === o.open && firstOk < 0)) decided = runId;
+        } else {
+          const runsOfT = finished.filter((x) => x.target === t);
+          const k = runsOfT.findIndex((x) => x.ok);
+          // The open target grades only once one of its runs succeeded (the fund waits).
+          if (t === o.open && k < 0) continue;
+          decided = (k >= 0 ? runsOfT[k] : runsOfT.at(-1))?.id;
+        }
+        if (decided === undefined) continue;
+        const x = t === date ? rs : await resultsOf(decided, date);
+        const byFund = new Map<number | null, Result[]>();
+        for (const y of x.filter(isIndexResult))
+          byFund.set(y.symbolId, [...(byFund.get(y.symbolId) ?? []), y]);
+        for (const [f, g] of byFund) if (!graded.has(f)) graded.set(f, g);
+      }
+      const index = [...graded.values()].flat();
+      const missingIndex = funds.some((f) => !graded.has(f.id));
+      // Waits only while a future daily run can still cover the date (rule 4).
+      const waits = missingIndex && reachable !== undefined && reachable <= date;
+      // Informational (C79): over the day runs that met the count, the live symbols none of them
+      // has a non-red primary bar of its own for.
+      const uncovered = primaryOk
+        ? live
+            .filter(
+              (s) => !passing.some((r) => primaryBarsOf(r.rs).some((b) => b.symbolId === s.id)),
+            )
+            .map((s) => s.ticker)
+        : [];
+      // Rule 3: the open date is pending while none of its day runs succeeded (a retry can come).
+      const dayPending = date === o.open && firstOk < 0;
+      return {
+        date,
+        runId,
+        layerCRunId: null,
+        layerCRunIds: [...new Set(index.map((r) => r.runId))].sort(),
+        ...(dayPending && { reason: 'pending' as const }),
+        primaryOk,
+        available,
+        layerBPass,
+        // The day's own layer C results (from the run decided on) and each fund's first index
+        // grading must all be green.
+        layerCPass:
+          !missingIndex &&
+          ownC.every((r) => r.status === 'green') &&
+          index.every((r) => r.status === 'green'),
+        ...(waits && { layerCPending: true }),
+        ...(missingIndex && !waits && { layerCReason: 'index_never_arrived' as const }),
+        ...(uncovered.length > 0 && { primaryUncovered: uncovered.sort() }),
+        // Index results from the run decided on are already in `rs`.
+        nonGreen: nonGreenOf([...rs, ...index.filter((r) => r.runId !== runId)]),
+      };
+    }
+
+    // As built: the index check for the date from the latest finished run covering it that stored
+    // results for it (the next run checks the date once the index is published).
     let cRun: { id: string; rs: Result[] } = { id: runId, rs };
     let laterCovering = false;
     for (const r of finished) {
-      const covers =
-        r.target === date || (r.target > date && r.from !== undefined && r.from <= date);
-      if (!covers) continue;
-      const x =
-        r.target === date ? own.find((y) => y.id === r.id)?.rs : await resultsOf(r.id, date);
+      if (!covers(r)) continue;
+      const x = await resultsCovering(r);
       if (!x || x.length === 0) continue;
       cRun = { id: r.id, rs: x };
       if (r.target > date) laterCovering = true;
     }
-    const ownC = rs.filter((r) => r.layer === 'C');
     const index = cRun.id === runId ? [] : cRun.rs.filter(isIndexResult);
     const indexNow = cRun.rs.filter(isIndexResult);
     // A fund with an index needs an index result for the date (index_match, or index_unavailable).
@@ -230,9 +413,9 @@ export async function spikeReport(
       date,
       runId,
       layerCRunId: cRun.id,
-      primaryOk: primaryBars.length >= live.length,
+      primaryOk: countOk(rs),
       available,
-      layerBPass: rs.filter((r) => r.layer === 'B').every((r) => r.status === 'green'),
+      layerBPass,
       // The day's own run (what was decided on) and the later index check must both be green: a
       // failure at decision time is never dropped by a later correction.
       layerCPass:
@@ -241,17 +424,7 @@ export async function spikeReport(
         indexNow.every((r) => r.status === 'green'),
       ...(waits && { layerCPending: true }),
       ...(missingIndex && !waits && { layerCReason: 'index_never_arrived' as const }),
-      nonGreen: [...rs, ...index]
-        .filter((r) => r.status !== 'green')
-        .map((r) => ({
-          layer: r.layer,
-          // A missing secondary bar stored before `secondary_missing` reads as that check.
-          check: checkAsRead(r),
-          source: r.source,
-          status: r.status,
-          message: r.message,
-          runId: r.runId,
-        })),
+      nonGreen: nonGreenOf([...rs, ...index]),
     };
   };
 
@@ -317,7 +490,43 @@ export async function spikeReport(
     ratiosMet,
     passed,
     ...(leftOut && { leftOut }),
+    ...(o.firstRun && from !== undefined && to !== undefined
+      ? {
+          ...(awaiting !== undefined && { awaiting }),
+          window: { from, to },
+          configuration: {
+            primary: primary ?? null,
+            secondaries: [...secondaries].sort(),
+            symbols: symbols
+              .map((s) => ({
+                ticker: s.ticker,
+                inceptionDate: s.inceptionDate ?? null,
+                indexSeries: s.indexSeries ?? null,
+              }))
+              .sort((a, b) => (a.ticker < b.ticker ? -1 : a.ticker > b.ticker ? 1 : 0)),
+          },
+        }
+      : {}),
   };
+}
+
+// Every daily run, oldest first, red re-check runs left out (see `spikeReport`).
+const dailyRuns = (db: Db) =>
+  db
+    .select()
+    .from(schema.jobRuns)
+    .where(and(eq(schema.jobRuns.jobType, 'daily'), eq(schema.jobRuns.recheck, false)))
+    .orderBy(asc(schema.jobRuns.startedAt));
+
+const runTargets = (runs: { datesProcessed: string[] | null }[]) =>
+  runs.flatMap((r) => (r.datesProcessed?.[0] ? [r.datesProcessed[0]] : []));
+
+/**
+ * The first session the gate counts without `--from`: the earliest daily run's target, any status
+ * (as `spikeReport`). Undefined: no daily run yet.
+ */
+export async function spikeStart(db: Db): Promise<TradingDate | undefined> {
+  return runTargets(await dailyRuns(db)).sort()[0];
 }
 
 /**
@@ -370,6 +579,95 @@ export function verdict(r: VerdictInput): string {
   if (r.passed && r.through) return `passed through ${r.through} (${count})`;
   const unmet = unmetRatios(r);
   return `not passed (${count}${unmet.length ? `; ${unmet.join(', ')}` : ''})`;
+}
+
+/**
+ * `pnpm spike --to`: the verdict of the window judged once. Not final while a session in it is
+ * pending: how many sessions from the first pending one on are not counted yet (and how many of
+ * those are pending themselves), with the verdict over the sessions before; nor while no daily
+ * run for the daily target has started (`awaiting`, rule 5). Final: the verdict,
+ * except a window under GATE.sessions sessions, which cannot pass whatever it holds.
+ */
+export function windowVerdict(
+  r: VerdictInput & Pick<SpikeReport, 'pending' | 'days' | 'awaiting'>,
+): string {
+  const s = (n: number) => `${n} session${n === 1 ? '' : 's'}`;
+  if (r.pending > 0) {
+    const tail = r.days.slice(r.days.length - r.pending);
+    const pendingNow = tail.filter((d) => d.reason === 'pending' || d.layerCPending).length;
+    return `not final: ${s(r.pending)} from ${tail[0]?.date} on not counted yet (${pendingNow} pending); ${verdict(r)}`;
+  }
+  // Rule 5: until a run for the daily target starts, a rerun for an earlier session can come.
+  if (r.awaiting !== undefined)
+    return `not final: no daily run for the daily target ${r.awaiting} has started yet, so a rerun for an earlier session can still come; ${verdict(r)}`;
+  if (r.days.length < GATE.sessions)
+    return `final; not passed: the window holds ${s(r.days.length)}, the gate needs ${GATE.sessions}`;
+  return `final; ${verdict(r)}`;
+}
+
+/**
+ * `pnpm spike --to`: the SHA-256 hex of the report's data, RFC 8785 canonical JSON of the window,
+ * the configuration, the per-session rows and the window verdict, so a gate report can cite it.
+ * Each row's non-green results are sorted (their stored order is not part of the data), so the
+ * same stored data and configuration always give the same hash. Undefined without a window (the
+ * as-built report has none).
+ */
+export function spikeHash(r: SpikeReport): string | undefined {
+  if (!r.window) return undefined;
+  const days = r.days.map((d) => ({
+    ...d,
+    nonGreen: d.nonGreen
+      .map((g) => canonicalJson(g))
+      .sort()
+      .map((t) => JSON.parse(t) as Json),
+  }));
+  return sha256(
+    canonicalJson({
+      window: r.window,
+      configuration: r.configuration ?? null,
+      days,
+      verdict: windowVerdict(r),
+    } as unknown as Json),
+  );
+}
+
+/**
+ * `pnpm spike --to <date>`: the last session of the window judged once. It must be a session from
+ * `start` (the counted start: `--from`, else the earliest daily run's target) through the daily
+ * target, and at most the GATE.sessions-th session from `start` (the gate window; earlier ones
+ * preview it); refused otherwise (not a date, outside the calendar, not a session, after the
+ * target, before the start, past the gate window, or no start because no daily run has started).
+ */
+export function spikeTo(
+  sessions: Sessions,
+  value: string,
+  o: { start: TradingDate | undefined; target: TradingDate },
+): { date: TradingDate } | { error: string } {
+  if (!isTradingDate(value))
+    return { error: `--to needs a date like 2026-11-27 (got "${value}").` };
+  let session: boolean;
+  try {
+    session = sessions.isSession(value);
+  } catch {
+    return { error: `--to ${value} is outside the trading calendar.` };
+  }
+  if (!session) return { error: `--to ${value} is not a trading session.` };
+  if (value > o.target) return { error: `--to ${value} is after the daily target ${o.target}.` };
+  if (o.start === undefined)
+    return { error: '--to: no daily run has started yet, so the count has no start.' };
+  if (value < o.start) return { error: `--to ${value} is before the counted start ${o.start}.` };
+  let window: TradingDate[];
+  try {
+    window = sessions.between(o.start, value);
+  } catch {
+    return { error: `--to: the counted start ${o.start} is outside the trading calendar.` };
+  }
+  const last = window[GATE.sessions - 1];
+  if (window.length > GATE.sessions && last !== undefined)
+    return {
+      error: `--to ${value} is after the ${GATE.sessions}th session from the counted start ${o.start} (${last}); the gate window is ${GATE.sessions} sessions.`,
+    };
+  return { date: value };
 }
 
 /**

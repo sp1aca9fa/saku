@@ -494,8 +494,9 @@ export async function runJob(db: Db, plugins: LoadedPlugins, o: RunOptions): Pro
             if (await getSetting(db, 'forward_records_from')) markIncomplete('alerts');
             else {
               // Before the A1 gate an undelivered operational alert is only logged: an
-              // incomplete run is rerun hourly, and the latest run of a day is the one the gate
-              // counting (spike) judges, so a broken admin channel must not fail a gate day.
+              // incomplete run is rerun hourly, and a later run of the day can change what the
+              // gate counting (spike) judges as built (with --to, layer B comes from the run the
+              // day was decided on), so a broken admin channel must not fail a gate day.
               // Not recorded as sent, so it is tried again at the next daily run.
               const line =
                 'Disk alert not delivered (before the A1 gate; the run is not held for it)';

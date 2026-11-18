@@ -25,6 +25,15 @@
 //                          the same, counted from the first NYSE session on or after the date
 //                          (earlier sessions are neither listed nor counted; the report says how
 //                          many sessions with daily runs it left out and how many of them failed)
+//   pnpm spike [--from <YYYY-MM-DD>] --to <YYYY-MM-DD>
+//                          the window judged once (C79 (1a) as an option): exactly the sessions
+//                          from the start through that session (on or before the daily target,
+//                          at most 20 sessions); the primary from the day's scheduled run and its
+//                          retries up to the first success, availability from any daily run of
+//                          the day, layer B from the run the day was decided on, each fund's index
+//                          check from the first run that graded it; prints the configuration, the
+//                          run ids per session, "final" only when nothing is pending, and a
+//                          SHA-256 of the data
 // Any other argument after the job name is refused (cli/jobs-args.ts).
 import { Sessions } from '@saku/data';
 import { tradingDateOf } from '@saku/core';
@@ -40,7 +49,17 @@ import { lock } from '../jobs/lock';
 import { jobLogger } from '../jobs/log';
 import { probe } from '../jobs/probe';
 import { runJob } from '../jobs/run';
-import { GATE, type SpikeReport, spikeFrom, spikeReport, verdict } from '../jobs/spike';
+import {
+  GATE,
+  type SpikeReport,
+  spikeFrom,
+  spikeHash,
+  spikeReport,
+  spikeStart,
+  spikeTo,
+  verdict,
+  windowVerdict,
+} from '../jobs/spike';
 import { dailyAfterOf, dailyTarget } from '../jobs/target';
 import {
   allInfos,
@@ -83,6 +102,8 @@ if (job === 'probe' && args.report) {
 }
 // `pnpm spike --from <date>`: the counted range starts at the first session on or after it.
 const spikeFromArg = args.from;
+// `pnpm spike --to <date>`: the window judged once (C79 (1a) as an option, `spikeReport` firstRun).
+const spikeToArg = args.to;
 const log = jobLogger(job);
 
 const held = lock('jobs');
@@ -115,13 +136,24 @@ if (job === 'spike') {
     held.release();
     process.exit(1);
   }
+  const to =
+    spikeToArg === undefined
+      ? undefined
+      : spikeTo(sessions, spikeToArg, { start: from?.date ?? (await spikeStart(db)), target });
+  if (to !== undefined && 'error' in to) {
+    console.error(to.error);
+    console.error(USAGE);
+    held.release();
+    process.exit(1);
+  }
   console.log(
     spikeMarkdown(
       await spikeReport(db, {
         sessions,
-        to: target,
+        to: to === undefined ? target : to.date,
         open: target,
         ...(from !== undefined && { from: from.date }),
+        ...(to !== undefined && { firstRun: true }),
       }),
     ),
   );
@@ -268,12 +300,14 @@ async function heartbeat(envName = 'HEALTHCHECK_URL'): Promise<boolean> {
 function spikeMarkdown(r: SpikeReport): string {
   const pct = (x: number) => `${(100 * x).toFixed(1)}%`;
   const sources = Object.keys(r.availability);
+  // `--to` (r.window): the runs each session was read from, as an extra column.
+  const w = r.window;
   const lines = [
-    `| Date | Primary | ${sources.join(' | ')} | Layer B | Layer C | Not green |`,
-    `|---|---|${sources.map(() => '---|').join('')}---|---|---|`,
+    `| Date | Primary | ${sources.join(' | ')} | Layer B | Layer C | Not green |${w ? ' Runs (decided on; index) |' : ''}`,
+    `|---|---|${sources.map(() => '---|').join('')}---|---|---|${w ? '---|' : ''}`,
     ...r.days.map(
       (d) =>
-        `| ${d.date} | ${d.reason === 'pending' ? 'pending' : d.primaryOk ? 'ok' : d.reason === 'no_run' ? 'FAILED (no run)' : 'FAILED'} | ${sources.map((s) => (d.available[s] ? 'yes' : 'no')).join(' | ')} | ${d.reason === 'pending' ? 'pending' : d.layerBPass ? 'pass' : 'fail'} | ${d.reason === 'pending' || d.layerCPending ? 'pending' : d.layerCPass ? 'pass' : d.layerCReason === 'index_never_arrived' ? 'fail (index result never arrived)' : 'fail'} | ${d.nonGreen.length} |`,
+        `| ${d.date} | ${d.reason === 'pending' ? 'pending' : d.primaryOk ? 'ok' : d.reason === 'no_run' ? 'FAILED (no run)' : 'FAILED'} | ${sources.map((s) => (d.available[s] ? 'yes' : 'no')).join(' | ')} | ${d.reason === 'pending' ? 'pending' : d.layerBPass ? 'pass' : 'fail'} | ${d.reason === 'pending' || d.layerCPending ? 'pending' : d.layerCPass ? 'pass' : d.layerCReason === 'index_never_arrived' ? 'fail (index result never arrived)' : 'fail'} | ${d.nonGreen.length} |${w ? ` ${d.runId ?? '-'}; ${d.layerCRunIds?.length ? d.layerCRunIds.join(', ') : '-'} |` : ''}`,
     ),
     '',
     `Judged: ${r.days.length - r.pending} sessions${r.through ? ` through ${r.through}` : ''}. Primary ok: ${r.primaryOkDays}. Without a finished daily run: ${r.days.filter((d) => d.reason === 'no_run' && (!r.through || d.date <= r.through)).length}. Not judged yet (from the first pending session on): ${r.pending}.`,
@@ -284,7 +318,24 @@ function spikeMarkdown(r: SpikeReport): string {
           `Counted from ${r.leftOut.from} (--from; ${r.leftOut.sessions} earlier sessions with daily runs left out, ${r.leftOut.failed} of them failed${r.leftOut.notJudged ? `, ${r.leftOut.notJudged} not judged yet` : ''})`,
         ]
       : []),
-    `Numeric gate: ${verdict(r)} (every failure must still be explained).`,
+    ...(w
+      ? [
+          `Window: ${w.from} through ${w.to} (--to), judged once (C79 (1a)): the primary from the day's scheduled run and its retries up to the first success, availability from any daily run of the day, layer B from the run the day was decided on, each fund's index check from the first run that graded it, at most ${GATE.sessions} sessions.`,
+          ...(r.configuration
+            ? [
+                `Configuration: bars primary ${r.configuration.primary ?? 'none'}; secondaries ${r.configuration.secondaries.join(', ') || 'none'}; symbols ${r.configuration.symbols.map((s) => `${s.ticker} (from ${s.inceptionDate ?? 'unknown'}, index ${s.indexSeries ?? 'none'})`).join(', ') || 'none'} (as configured now).`,
+              ]
+            : []),
+          ...r.days
+            .filter((d) => d.primaryUncovered)
+            .map(
+              (d) =>
+                `Info ${d.date}: primary counted ok, but without a primary bar of their own: ${d.primaryUncovered!.join(', ')} (C79; no verdict changes).`,
+            ),
+          `Numeric gate: ${windowVerdict(r)} (every failure must still be explained).`,
+          `Report hash (SHA-256 of the RFC 8785 canonical JSON of the window, configuration, rows and verdict): ${spikeHash(r)}`,
+        ]
+      : [`Numeric gate: ${verdict(r)} (every failure must still be explained).`]),
   ];
   return lines.join('\n');
 }
