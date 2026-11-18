@@ -16,6 +16,7 @@ import {
 import {
   type CashReturn,
   type CurrencySeries,
+  type DateSpan,
   checkCashReturn,
   checkSameCurrency,
 } from './overfitting';
@@ -37,12 +38,14 @@ export interface Fold {
   beat: boolean | undefined;
 }
 
-export interface WalkForward {
+export interface WalkForward extends DateSpan {
   folds: Fold[];
   /** Folds the strategy beat. */
   won: number;
   /** Folds where both have a value. */
   measured: number;
+  // firstDate, lastDate: the common range's first and last dates (t_0, t_(n-1)), shown with the
+  // result as in "Trials".
 }
 
 /** The default number of walk-forward folds (each at least a year). */
@@ -50,8 +53,8 @@ export const WALK_FORWARD_FOLDS = 10;
 
 /**
  * Fold q's series: the last point before `from` (q > 0), then the points in [from, to), the last
- * fold's also those dated `to` (t_(n-1)). A benchmark point after the strategy's last date is in
- * no fold: the benchmark is cut by the same boundaries, so both cover the same period.
+ * fold's also those dated `to` (t_(n-1)). Both series are already cut to their common range, so
+ * both cover the same period.
  */
 function foldSeries(
   series: readonly EquitySample[],
@@ -91,8 +94,36 @@ function foldSharpe(
 }
 
 /**
- * Walk-forward folds of a fixed strategy: K equal calendar spans of at least a year (at most
- * `folds`), the strategy's and the benchmark's Sharpe ratio per fold.
+ * The strategy and the benchmark cut to their common range (docs/analytics.md "Walk-forward
+ * folds", Dates): from the later first date to the earlier last date, both included. An empty or
+ * one-date range is `notCovered`. Within it, every date of either series must be a date of the
+ * other, else `datesDiffer` (stricter than "Trials", which only cuts dates outside the first ..
+ * last common date: here t_0 and t_(n-1) must be dates of both, and both fold series step on the
+ * same dates so one cash return per step serves both).
+ */
+function commonRange(
+  points: readonly EquitySample[],
+  benchmark: readonly EquitySample[],
+): Statistic<{ points: EquitySample[]; benchmark: EquitySample[] } & DateSpan> {
+  if (points.length === 0 || benchmark.length === 0) return noValue('notCovered');
+  const firstDate = points[0]!.date > benchmark[0]!.date ? points[0]!.date : benchmark[0]!.date;
+  const lastDate =
+    points.at(-1)!.date < benchmark.at(-1)!.date ? points.at(-1)!.date : benchmark.at(-1)!.date;
+  if (firstDate >= lastDate) return noValue('notCovered');
+  const inRange = (p: EquitySample) => p.date >= firstDate && p.date <= lastDate;
+  const s = points.filter(inRange);
+  const b = benchmark.filter(inRange);
+  if (s.length !== b.length || s.some((p, i) => p.date !== b[i]!.date)) {
+    return noValue('datesDiffer');
+  }
+  return ok({ points: s, benchmark: b, firstDate, lastDate });
+}
+
+/**
+ * Walk-forward folds of a fixed strategy: both series cut to their common range, then K equal
+ * calendar spans of at least a year (at most `folds`), the strategy's and the benchmark's Sharpe
+ * ratio per fold. Reasons in order: caller errors (throw), `notCovered`, `datesDiffer`,
+ * `tooShort`, then the folds' own.
  */
 export function walkForward(input: {
   /** The strategy's equity, in `currency`. */
@@ -119,17 +150,17 @@ export function walkForward(input: {
     checkSameCurrency(s.currency, input.currency, what, 'walkForward');
   }
   checkCashReturn(input.cashReturn, input.currency, 'walkForward');
-  const points = input.points.equity;
-  const benchmark = input.benchmark.equity;
-  checkSeries(points, 'points');
-  checkSeries(benchmark, 'benchmark');
+  checkSeries(input.points.equity, 'points');
+  checkSeries(input.benchmark.equity, 'benchmark');
   const wanted = input.folds ?? WALK_FORWARD_FOLDS;
   if (!Number.isInteger(wanted) || wanted < 2) {
     throw new Error('walkForward: folds is an integer >= 2.');
   }
-  if (points.length < 2) return noValue('tooShort');
-  const t0 = points[0]!.date;
-  const D = calendarDays(t0, points.at(-1)!.date);
+  const range = commonRange(input.points.equity, input.benchmark.equity);
+  if (!range.ok) return noValue(range.reason);
+  const { points, benchmark, firstDate, lastDate } = range.value;
+  const t0 = firstDate;
+  const D = calendarDays(t0, lastDate);
   const K = Math.min(wanted, Math.floor(D / MIN_SPAN_DAYS));
   if (K < 2) return noValue('tooShort');
   const bounds = Array.from({ length: K + 1 }, (_, q) => addDays(t0, Math.floor((q * D) / K)));
@@ -158,7 +189,13 @@ export function walkForward(input: {
     const m = !first.strategy.ok ? first.strategy : first.benchmark;
     return noValue(m.ok ? 'tooShort' : m.reason);
   }
-  return ok({ folds, won: folds.filter((f) => f.beat === true).length, measured });
+  return ok({
+    folds,
+    won: folds.filter((f) => f.beat === true).length,
+    measured,
+    firstDate,
+    lastDate,
+  });
 }
 
 export interface CrisisWindow {
@@ -226,12 +263,28 @@ function inWindow(series: readonly EquitySample[], w: CrisisWindow): Statistic<C
  * `templates/crises/`).
  */
 export function crisisReplays(input: {
-  points: readonly EquitySample[];
-  benchmark: readonly EquitySample[];
+  /** The strategy's equity, in `currency`. */
+  points: CurrencySeries;
+  /** The benchmark's equity, in `currency`. */
+  benchmark: CurrencySeries;
+  /**
+   * ISO 4217 code of both series; missing, malformed or another currency throws (docs/analytics.md
+   * "Crisis replays", Input; pillar 1: drawdowns in different currencies are never compared).
+   */
+  currency: string;
   windows: readonly CrisisWindow[];
 }): Statistic<CrisisReplays> {
-  checkSeries(input.points, 'points');
-  checkSeries(input.benchmark, 'benchmark');
+  checkCurrency(input.currency, 'crisisReplays');
+  for (const [what, s] of [
+    ['points', input.points],
+    ['benchmark', input.benchmark],
+  ] as const) {
+    if (typeof s !== 'object' || s === null) {
+      throw new Error(`crisisReplays: ${what} is { currency, equity }.`);
+    }
+    checkSameCurrency(s.currency, input.currency, what, 'crisisReplays');
+    checkSeries(s.equity, what);
+  }
   const { windows } = input;
   if (!Array.isArray(windows)) throw new Error('crisisReplays: the windows are required.');
   const ids = new Set<string>();
@@ -246,8 +299,8 @@ export function crisisReplays(input: {
     ids.add(w.id);
   }
   const out = windows.map((w): CrisisReplay => {
-    const strategy = inWindow(input.points, w);
-    const benchmark = inWindow(input.benchmark, w);
+    const strategy = inWindow(input.points.equity, w);
+    const benchmark = inWindow(input.benchmark.equity, w);
     return {
       id: w.id,
       source: w.source,

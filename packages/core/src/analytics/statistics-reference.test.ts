@@ -813,7 +813,12 @@ describe('overfitting statistics: core vs reference', () => {
 // ---- Walk-forward folds ----
 
 /** A strategy series, a benchmark on partly other dates (some before and after), and the cash. */
-function buildPeriods(seed: number) {
+/**
+ * A random strategy and benchmark. `sameDates` (walk-forward): the benchmark has the strategy's
+ * dates (session-like, with gaps), sometimes extended before or after (only cut), and in about
+ * one case in five one date dropped or one added inside (datesDiffer).
+ */
+function buildPeriods(seed: number, sameDates = false) {
   const rnd = random(seed);
   const n = pick(rnd, [0, 1, 2, 30, 300, 600, 900, 1500, 2600]);
   const dates = sessions(rnd, addDays('1999-06-01', Math.floor(rnd() * 4000)), n, rnd() < 0.3);
@@ -829,9 +834,22 @@ function buildPeriods(seed: number) {
   const extendBefore = rnd() < 0.3 && n > 0;
   const extendAfter = rnd() < 0.3 && n > 0;
   if (extendBefore) for (let k = 1; k <= 40; k++) set.add(addDays(dates[0]!, -2 * k));
-  for (const d of dates) {
-    if (rnd() < keep) set.add(d);
-    if (rnd() < 0.05) set.add(addDays(d, 1));
+  if (sameDates) {
+    for (const d of dates) set.add(d);
+    // The benchmark may also start later or end earlier, so the strategy is cut too.
+    if (n > 80 && !extendBefore && rnd() < 0.3) for (const d of dates.slice(0, 40)) set.delete(d);
+    if (n > 80 && !extendAfter && rnd() < 0.3) for (const d of dates.slice(-40)) set.delete(d);
+    const u = rnd();
+    const inside = dates[1 + Math.floor(rnd() * Math.max(1, n - 2))];
+    if (u < 0.1 && inside !== undefined && n > 2) set.delete(inside);
+    else if (u < 0.2 && inside !== undefined && !set.has(addDays(inside, 1))) {
+      set.add(addDays(inside, 1));
+    }
+  } else {
+    for (const d of dates) {
+      if (rnd() < keep) set.add(d);
+      if (rnd() < 0.05) set.add(addDays(d, 1));
+    }
   }
   if (extendAfter) for (let k = 1; k <= 400; k++) set.add(addDays(dates.at(-1)!, 2 * k));
   const benchDates = [...set].sort();
@@ -942,10 +960,13 @@ describe('walk-forward folds: core vs reference', () => {
     );
   });
 
-  it('agree on random series (folds, reasons, Sharpe ratios within 1e-9)', () => {
+  it('agree on random series with gaps and cut ends (folds, reasons, Sharpe ratios within 1e-9)', () => {
     let measured = 0;
+    let differ = 0;
+    let cut = 0;
+    let strategyCut = 0;
     for (let seed = 1; seed <= 300; seed++) {
-      const c = buildPeriods(1000 + seed);
+      const c = buildPeriods(1000 + seed, true);
       const input = {
         currency: 'XYZ',
         points: cs(c.points),
@@ -961,8 +982,42 @@ describe('walk-forward folds: core vs reference', () => {
       if (d) throw new Error(d);
       const r = walkForward(input);
       if (r.ok) measured++;
+      if (!r.ok && r.reason === 'datesDiffer') differ++;
+      if (r.ok && r.value.lastDate < c.benchmark.at(-1)!.date) cut++;
+      if (
+        r.ok &&
+        (r.value.firstDate > c.points[0]!.date || r.value.lastDate < c.points.at(-1)!.date)
+      )
+        strategyCut++;
     }
     expect(measured).toBeGreaterThan(30);
+    expect(differ).toBeGreaterThan(5);
+    expect(cut).toBeGreaterThan(5);
+    expect(strategyCut).toBeGreaterThan(5);
+  });
+
+  it('agree on series whose dates differ anywhere (mostly datesDiffer, never a guess)', () => {
+    const reasons = new Set<string>();
+    for (let seed = 1; seed <= 150; seed++) {
+      const c = buildPeriods(1500 + seed);
+      const input = {
+        currency: 'XYZ',
+        points: cs(c.points),
+        benchmark: cs(c.benchmark),
+        cashReturn: cr(c.cashReturn),
+        folds: c.folds,
+      };
+      const d = compare(
+        () => walkForward(input),
+        () => refWalkForward(input),
+        `seed ${1500 + seed}`,
+      );
+      if (d) throw new Error(d);
+      const r = walkForward(input);
+      reasons.add(r.ok ? 'value' : r.reason);
+    }
+    expect(reasons).toContain('datesDiffer');
+    expect(reasons).toContain('notCovered');
   });
 
   it("agree on the cash per step: unknown or not finite at a fold's first step is no value", () => {
@@ -1070,10 +1125,10 @@ describe('crisis replays: core vs reference', () => {
           c.rnd() < 0.8 ? addDays(start, 1 + Math.floor(c.rnd() * 300)) : pick(c.rnd, all);
         if (start < end) windows.push({ id: `w${k}`, start, end, source: 'made up' });
       }
-      const input = { points: c.points, benchmark: c.benchmark, windows };
+      const input = { currency: 'XYZ', points: cs(c.points), benchmark: cs(c.benchmark), windows };
       const d = compare(
         () => crisisReplays(input),
-        () => refCrisisReplays({ strategy: c.points, benchmark: c.benchmark, windows }),
+        () => refCrisisReplays({ ...input, strategy: input.points }),
         `seed ${2000 + seed}`,
       );
       if (d) throw new Error(d);
@@ -1088,9 +1143,10 @@ describe('crisis replays: core vs reference', () => {
     const flat = dates.map((date) => ({ date, equity: 10 }));
     const flat2 = dates.map((date) => ({ date, equity: 99 }));
     for (const windows of [TEMPLATE, []]) {
+      const input = { currency: 'XYZ', benchmark: cs(flat2), windows };
       agree(
-        () => crisisReplays({ points: flat, benchmark: flat2, windows }),
-        () => refCrisisReplays({ strategy: flat, benchmark: flat2, windows }),
+        () => crisisReplays({ ...input, points: cs(flat) }),
+        () => refCrisisReplays({ ...input, strategy: cs(flat) }),
         `flat, ${windows.length} windows`,
       );
     }
@@ -1108,12 +1164,40 @@ describe('crisis replays: core vs reference', () => {
       [{ ...w, source: undefined as unknown as string }],
       undefined as unknown as CrisisWindow[],
     ]) {
+      const input = { currency: 'XYZ', benchmark: cs(c.benchmark), windows };
       bothThrow(
-        () => crisisReplays({ points: c.points, benchmark: c.benchmark, windows }),
-        () => refCrisisReplays({ strategy: c.points, benchmark: c.benchmark, windows }),
+        () => crisisReplays({ ...input, points: cs(c.points) }),
+        () => refCrisisReplays({ ...input, strategy: cs(c.points) }),
         JSON.stringify(windows),
       );
     }
+  });
+
+  it('refuse the same currencies: another, malformed or missing (even with nothing covered)', () => {
+    const c = buildPeriods(2600);
+    const cases: [string, unknown, unknown, unknown, readonly CrisisWindow[]][] = [
+      ['strategy in ABC', 'XYZ', cs(c.points, 'ABC'), cs(c.benchmark), TEMPLATE],
+      ['benchmark in ABC', 'XYZ', cs(c.points), cs(c.benchmark, 'ABC'), TEMPLATE],
+      ['malformed benchmark currency', 'XYZ', cs(c.points), cs(c.benchmark, 'abc'), TEMPLATE],
+      ['bare strategy series', 'XYZ', c.points, cs(c.benchmark), TEMPLATE],
+      ['no input currency', undefined, cs(c.points), cs(c.benchmark), TEMPLATE],
+      ['malformed input currency', 'XYZW', cs(c.points), cs(c.benchmark), TEMPLATE],
+      ['empty list, benchmark in ABC', 'XYZ', cs(c.points), cs([], 'ABC'), []],
+    ];
+    for (const [label, currency, points, benchmark, windows] of cases) {
+      bothThrow(
+        () => crisisReplays({ currency, points, benchmark, windows } as never),
+        () => refCrisisReplays({ currency, strategy: points, benchmark, windows } as never),
+        label,
+      );
+    }
+    // The same currency computes the same as before the check (core vs reference agree).
+    const ok = { currency: 'XYZ', benchmark: cs(c.benchmark), windows: TEMPLATE };
+    agree(
+      () => crisisReplays({ ...ok, points: cs(c.points) }),
+      () => refCrisisReplays({ ...ok, strategy: cs(c.points) }),
+      'same currency',
+    );
   });
 });
 
@@ -2296,11 +2380,12 @@ describe('caller errors and the order of reasons: core vs reference', () => {
   it("8. each crisis result repeats its window's source", () => {
     const points = walk();
     const windows = [{ id: 'w', start: dates[10]!, end: dates[30]!, source: 'made up' }];
-    const r = crisisReplays({ points, benchmark: points, windows });
+    const input = { currency: 'XYZ', benchmark: cs(points), windows };
+    const r = crisisReplays({ ...input, points: cs(points) });
     expect(r.ok && r.value.windows[0]!.source).toBe('made up');
     agree(
-      () => crisisReplays({ points, benchmark: points, windows }),
-      () => refCrisisReplays({ strategy: points, benchmark: points, windows }),
+      () => crisisReplays({ ...input, points: cs(points) }),
+      () => refCrisisReplays({ ...input, strategy: cs(points) }),
       'source',
     );
   });

@@ -57,6 +57,10 @@ export interface RefWalkForward {
   folds: RefWalkForwardFold[];
   won: number;
   measured: number;
+  /** The common range's first date (t_0). */
+  firstDate: string;
+  /** The common range's last date (t_(n-1)). */
+  lastDate: string;
 }
 
 /** The fold's series: the last point dated before `from` (q > 0), then `from <= t < to` (or `<= to`). */
@@ -127,10 +131,25 @@ export function refWalkForward(input: {
   if (!Number.isInteger(wanted) || wanted < 2) {
     throw new Error('reference walk-forward: folds is not an integer >= 2');
   }
-  const pts = input.points.equity;
-  if (pts.length === 0) return not('tooShort');
-  const t0 = pts[0]!.date;
-  const D = refDays(t0, pts[pts.length - 1]!.date);
+  // Dates: both cut to the common range, the later first date to the earlier last date, both
+  // included; nothing or one date there is notCovered.
+  const allPts = input.points.equity;
+  const allBench = input.benchmark.equity;
+  if (allPts.length === 0 || allBench.length === 0) return not('notCovered');
+  const from = [allPts[0]!.date, allBench[0]!.date].sort()[1]!;
+  const to = [allPts[allPts.length - 1]!.date, allBench[allBench.length - 1]!.date].sort()[0]!;
+  if (!(from < to)) return not('notCovered');
+  const pts = allPts.filter((p) => from <= p.date && p.date <= to);
+  const bench = allBench.filter((p) => from <= p.date && p.date <= to);
+  // Within the range, every date of either series must be a date of the other (datesDiffer;
+  // stricter than "Trials", which only cuts dates outside the first .. last common date, since
+  // t_0 and t_(n-1) must be dates of both).
+  const ptsDates = new Set(pts.map((p) => p.date));
+  const benchDates = new Set(bench.map((p) => p.date));
+  for (const p of pts) if (!benchDates.has(p.date)) return not('datesDiffer');
+  for (const p of bench) if (!ptsDates.has(p.date)) return not('datesDiffer');
+  const t0 = from;
+  const D = refDays(t0, to);
   const K = Math.min(wanted, Math.floor(D / 365));
   if (K < 2) return not('tooShort');
   const B: string[] = [];
@@ -143,7 +162,7 @@ export function refWalkForward(input: {
     const first = q === 0;
     const last = q === K - 1;
     const mine = cutFold(pts, B[q]!, B[q + 1]!, first, last);
-    const theirs = cutFold(input.benchmark.equity, B[q]!, B[q + 1]!, first, last);
+    const theirs = cutFold(bench, B[q]!, B[q + 1]!, first, last);
     // The reader is called on its object: a class-based reader keeps its `this`.
     const strategy = foldSharpe(mine.series, input.currency, (d) => input.cashReturn.at(d));
     const benchmark = foldSharpe(theirs.series, input.currency, (d) => input.cashReturn.at(d));
@@ -163,7 +182,7 @@ export function refWalkForward(input: {
     if (!f.strategy.ok) return not(f.strategy.reason);
     if (!f.benchmark.ok) return not(f.benchmark.reason);
   }
-  return yes({ folds, won, measured });
+  return yes({ folds, won, measured, firstDate: from, lastDate: to });
 }
 
 // ---- Parameter sweep ----
@@ -362,13 +381,26 @@ function replay(list: readonly RefEquitySample[], w: RefCrisisWindow): RefStatis
 
 /** Each crisis window replayed on the strategy and the benchmark. */
 export function refCrisisReplays(input: {
-  strategy: readonly RefEquitySample[];
-  benchmark: readonly RefEquitySample[];
+  /** The strategy, in `currency`. */
+  strategy: RefCurrencySeries;
+  /** The benchmark, in `currency`. */
+  benchmark: RefCurrencySeries;
+  /** The one currency of both series (ISO 4217); required, another one throws. */
+  currency: string;
   /** Required input data; there is no built-in list. */
   windows: readonly RefCrisisWindow[];
 }): RefStatistic<RefCrisisResult> {
-  refCheckEquity('strategy', input.strategy);
-  refCheckEquity('benchmark', input.benchmark);
+  refCheckCurrency(input.currency, 'crisis');
+  for (const [what, s] of [
+    ['strategy', input.strategy],
+    ['benchmark', input.benchmark],
+  ] as const) {
+    if (s === null || typeof s !== 'object') {
+      throw new Error(`reference crisis: ${what} must be { currency, equity }`);
+    }
+    refCheckSameCurrency(what, s.currency, input.currency);
+    refCheckEquity(what, s.equity);
+  }
   const windows = input.windows;
   if (!Array.isArray(windows)) throw new Error('reference crisis: windows are required');
   const ids = new Set<string>();
@@ -388,8 +420,8 @@ export function refCrisisReplays(input: {
   let shallowerCount = 0;
   const out: RefCrisisResult['windows'] = [];
   for (const w of windows) {
-    const s = replay(input.strategy, w);
-    const b = replay(input.benchmark, w);
+    const s = replay(input.strategy.equity, w);
+    const b = replay(input.benchmark.equity, w);
     let shallower: boolean | undefined;
     if (s.ok && b.ok) {
       covered++;

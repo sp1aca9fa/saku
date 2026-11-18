@@ -1165,8 +1165,9 @@ describe('reference walk-forward folds', () => {
     );
     expect([w.won, w.measured]).toEqual([3, 3]);
   });
-  it('a benchmark without data in a fold: no value there, beat undefined', () => {
-    const bench = pts.filter((p) => p.date < '2020-12-31' || p.date >= '2022-01-01');
+  it('a benchmark without a value in a fold: no value there, beat undefined', () => {
+    // Equity 0 on 2021-06-01 (fold 1: 2020-12-31 .. 2021-12-30).
+    const bench = pts.map((p) => (p.date === '2021-06-01' ? { date: p.date, equity: 0 } : p));
     const w = value(
       refWalkForward({
         currency: 'XYZ',
@@ -1175,9 +1176,83 @@ describe('reference walk-forward folds', () => {
         cashReturn: cr(cash),
       }),
     );
-    expect(reason(w.folds[1]!.benchmark)).toBe('tooShort');
+    expect(reason(w.folds[1]!.benchmark)).toBe('equityNotPositive');
     expect(w.folds[1]!.beat).toBeUndefined();
     expect(w.measured).toBe(2);
+  });
+
+  describe('dates: both cut to the common range', () => {
+    const run = (
+      a: RefEquitySample[],
+      b: RefEquitySample[],
+      at: (d: string) => number | undefined = cash,
+    ) => refWalkForward({ currency: 'XYZ', points: cs(a), benchmark: cs(b), cashReturn: cr(at) });
+    const from = (d: string) => (p: RefEquitySample) => p.date >= d;
+    const upTo = (d: string) => (p: RefEquitySample) => p.date <= d;
+
+    it('a benchmark from 2021-01-01: t_0 = 2021-01-01, D = 729, K = 1, tooShort', () => {
+      // Without the cut, D = 1095 and K = 3.
+      expect(reason(run(pts, pts.filter(from('2021-01-01'))))).toBe('tooShort');
+    });
+    it('a benchmark from 2020-07-01: D = 913, K = 2, boundaries 2020-07-01, 2021-09-30', () => {
+      // floor(913 / 2) = 456 days after 2020-07-01 is 2021-09-30.
+      const late = pts.filter(from('2020-07-01'));
+      const w = value(run(pts, late));
+      expect([w.firstDate, w.lastDate]).toEqual(['2020-07-01', '2022-12-31']);
+      expect(w.folds.map((f) => [f.start, f.end])).toEqual([
+        ['2020-07-01', '2021-09-29'],
+        ['2021-09-30', '2022-12-31'],
+      ]);
+      // The strategy's fold 0 starts at 2020-07-01 (index 182), nothing earlier.
+      const sharpe = (x: RefEquitySample[]) =>
+        refMetrics({ currency: 'XYZ', points: x, cashReturn: cash }).sharpe;
+      expect(w.folds[0]!.strategy).toEqual(sharpe(pts.slice(182, 638)));
+      expect(w.folds[0]!.beat).toBe(false);
+      // Points after the other's last date are cut the same way.
+      const w2 = value(run(pts.filter(upTo('2022-06-30')), pts));
+      expect([w2.firstDate, w2.lastDate]).toEqual(['2020-01-01', '2022-06-30']);
+    });
+    it('a date one series lacks inside the range is datesDiffer; outside it only cut', () => {
+      const hole = pts.filter((p) => p.date !== '2021-03-03');
+      expect(reason(run(pts, hole))).toBe('datesDiffer');
+      expect(reason(run(hole, pts))).toBe('datesDiffer');
+      // The strategy's first date 2020-01-02 is in the range, the benchmark lacks it.
+      const noSecond = pts.filter((p) => p.date !== '2020-01-02');
+      expect(reason(run(pts.filter(from('2020-01-02')), noSecond))).toBe('datesDiffer');
+      // Extra benchmark dates before and after the strategy's range: only cut.
+      const inner = pts.filter((p) => p.date >= '2020-02-01' && p.date <= '2022-11-30');
+      const w = value(run(inner, pts));
+      expect([w.firstDate, w.lastDate]).toEqual(['2020-02-01', '2022-11-30']);
+      expect(run(inner, pts)).toEqual(run(inner, inner));
+    });
+    it('no overlap, or one date, is notCovered, before datesDiffer and tooShort', () => {
+      const a = pts.filter(upTo('2021-01-01'));
+      expect(reason(run(a, pts.filter(from('2021-01-02'))))).toBe('notCovered');
+      expect(reason(run(a, pts.filter(from('2021-01-01'))))).toBe('notCovered');
+      expect(reason(run([], pts))).toBe('notCovered');
+      expect(reason(run(pts, []))).toBe('notCovered');
+      // A short overlap with a hole: datesDiffer, not tooShort.
+      const brief = pts.slice(0, 50);
+      expect(reason(run(brief, brief))).toBe('tooShort');
+      expect(
+        reason(
+          run(
+            brief,
+            brief.filter((_, i) => i !== 20),
+          ),
+        ),
+      ).toBe('datesDiffer');
+      // Before a fold reason too.
+      expect(
+        reason(
+          run(
+            pts,
+            pts.filter((_, i) => i !== 20),
+            () => undefined,
+          ),
+        ),
+      ).toBe('datesDiffer');
+    });
   });
   it('folds caps K; fewer than 2 folds of a year is tooShort', () => {
     expect(
@@ -1210,7 +1285,7 @@ describe('reference walk-forward folds', () => {
           cashReturn: cr(cash),
         }),
       ),
-    ).toBe('tooShort');
+    ).toBe('notCovered');
     expect(() =>
       refWalkForward({
         currency: 'XYZ',
@@ -1220,7 +1295,7 @@ describe('reference walk-forward folds', () => {
         folds: 0,
       }),
     ).toThrow();
-    // folds below 2 throws, before the tooShort of an empty series.
+    // folds below 2 throws, before the notCovered of an empty series.
     expect(() =>
       refWalkForward({
         currency: 'XYZ',
@@ -1276,17 +1351,17 @@ describe('reference walk-forward folds', () => {
         }),
       ),
     ).toBe('cashRateMissing');
-    // A benchmark with no point at all: the strategy has values, the benchmark is tooShort.
+    // A benchmark never positive: the strategy has values, the benchmark is equityNotPositive.
     expect(
       reason(
         refWalkForward({
           currency: 'XYZ',
           points: cs(pts),
-          benchmark: cs([]),
+          benchmark: cs(pts.map((p) => ({ date: p.date, equity: -1 }))),
           cashReturn: cr(cash),
         }),
       ),
-    ).toBe('tooShort');
+    ).toBe('equityNotPositive');
   });
 });
 
@@ -1387,9 +1462,12 @@ describe('reference crisis replays', () => {
     readFileSync(new URL('../../../templates/crises/us-equity.json', import.meta.url), 'utf8'),
   ) as RefCrisisWindow[];
   const covidOnly = windows.filter((w) => w.id === 'covid');
+  /** Both series and the input in XYZ. */
+  const replays = (a: RefEquitySample[], b: RefEquitySample[], w: RefCrisisWindow[]) =>
+    refCrisisReplays({ currency: 'XYZ', strategy: cs(a), benchmark: cs(b), windows: w });
 
   it('from the last point <= start to the last <= end; covered needs points on both sides', () => {
-    const r = value(refCrisisReplays({ strategy, benchmark, windows }));
+    const r = value(replays(strategy, benchmark, windows));
     expect(r.windows.map((w) => w.id)).toEqual(['dotCom', 'financialCrisis', 'covid', 'rates2022']);
     expect(r.windows[2]!.source).toBe(windows[2]!.source);
     const covid = r.windows[2]!;
@@ -1405,17 +1483,39 @@ describe('reference crisis replays', () => {
     expect([r.covered, r.shallower]).toEqual([1, 1]);
   });
   it('a tie is not shallower; an equity <= 0 in the window is equityNotPositive', () => {
-    const same = value(refCrisisReplays({ strategy, benchmark: strategy, windows }));
+    const same = value(replays(strategy, strategy, windows));
     expect(same.windows[2]!.shallower).toBe(false);
     // A series ending on the trough date is covered (a point dated >= end).
-    const short = value(refCrisisReplays({ strategy: benchmark, benchmark, windows }));
+    const short = value(replays(benchmark, benchmark, windows));
     expect(short.windows[2]!.strategy.ok).toBe(true);
     // Nothing covered: the first window's reason, the strategy's before the benchmark's.
     const wiped = benchmark.map((p, i) => (i === 1 ? { ...p, equity: 0 } : p));
-    const r = refCrisisReplays({ strategy, benchmark: wiped, windows: covidOnly });
+    const r = replays(strategy, wiped, covidOnly);
     expect(reason(r)).toBe('equityNotPositive');
-    expect(reason(refCrisisReplays({ strategy, benchmark: wiped, windows }))).toBe('notCovered');
-    expect(reason(refCrisisReplays({ strategy, benchmark, windows: [] }))).toBe('notCovered');
+    expect(reason(replays(strategy, wiped, windows))).toBe('notCovered');
+    expect(reason(replays(strategy, benchmark, []))).toBe('notCovered');
+  });
+  it('one currency: another, malformed or missing throws; the same computes as before', () => {
+    const bad: [string, unknown, unknown, unknown][] = [
+      ['strategy in ABC', 'XYZ', cs(strategy, 'ABC'), cs(benchmark)],
+      ['benchmark in ABC', 'XYZ', cs(strategy), cs(benchmark, 'ABC')],
+      ['bare benchmark', 'XYZ', cs(strategy), benchmark],
+      ['no currency', undefined, cs(strategy), cs(benchmark)],
+      ['malformed currency', 'xyz', cs(strategy), cs(benchmark)],
+    ];
+    for (const [label, currency, a, b] of bad) {
+      expect(
+        () => refCrisisReplays({ currency, strategy: a, benchmark: b, windows } as never),
+        label,
+      ).toThrow();
+    }
+    const abc = refCrisisReplays({
+      currency: 'ABC',
+      strategy: cs(strategy, 'ABC'),
+      benchmark: cs(benchmark, 'ABC'),
+      windows,
+    });
+    expect(abc).toEqual(replays(strategy, benchmark, windows));
   });
   it('windows are required input: real dates, start before end, unique ids, a source', () => {
     const w = covidOnly[0]!;
@@ -1427,9 +1527,7 @@ describe('reference crisis replays', () => {
       [{ ...w, source: undefined }],
     ];
     for (const b of bad) {
-      expect(() =>
-        refCrisisReplays({ strategy, benchmark, windows: b as RefCrisisWindow[] }),
-      ).toThrow();
+      expect(() => replays(strategy, benchmark, b as RefCrisisWindow[])).toThrow();
     }
   });
 });
