@@ -72,6 +72,6 @@ pnpm health            # the last graded days are there
 sudo systemctl start saku-daily.timer saku-weekly.timer
 ```
 
-Days after the backup are fetched again by the next runs (the daily run covers 10 sessions; run
+Days after the backup are fetched again by the next runs (the daily run covers the latest final session and the 10 before it; run
 `pnpm bootstrap` to refill a longer gap). Forward records are append-only and hash-chained:
 `pnpm strategy verify` recomputes every chain after a restore.

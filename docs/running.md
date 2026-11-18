@@ -16,8 +16,10 @@ is set. Commands run from the repository folder. Setup is in `docs/setup.md`.
 | `pnpm spike [--from <YYYY-MM-DD>]` | The A1 gate, session by session; `--from` counts from the first session on or after the date |
 
 `pnpm daily` does, in order: fetch (every source, every active symbol), verify, record the
-forward results, recompute, send alerts, back up, then stamp the day and ping the heartbeat, the
-last two only when every source answered for every item. Details: `docs/data-pipeline.md`.
+forward results, send the re-check and day alerts, recompute (with the stand-in annotations and
+their alerts), timestamp the chain heads, the data-health admin alert and disk check, back up,
+then stamp the day and ping the heartbeat. The last two happen only when every step succeeded
+(every source answered for every item), and never in a re-check run. Details: `docs/data-pipeline.md`.
 
 ## Other commands
 
@@ -64,11 +66,12 @@ happens at the next start. Services run at lower priority with a CPU cap.
 - Only one job runs at a time (a lock file in the state folder, `locks/`). A second one logs
   "Another job is running" and exits with code 0. A lock left by a process that is gone is taken
   over.
-- A successful daily run writes a stamp for its trading day (`stamps/`). The hourly check does
-  nothing more once the day is stamped.
+- A successful daily run writes a stamp for its trading day (`stamps/`). Once the day is stamped,
+  the hourly check only retries a failed session ping, runs an open red re-check (see "Red
+  re-check runs") and sends the keep-alive (see "Heartbeat").
 - A run that fails, or where a source or an alert failed, writes no stamp, so the next hourly
-  check tries again. A day or several days missed (machine off) are caught up from the 10-session
-  window of the next run, and by the weekly full-history run.
+  check tries again. A day or several days missed (machine off) are caught up from the next run's
+  window (the latest final session and the 10 before it), and by the weekly full-history run.
 - Jobs are safe to repeat: stored data is never overwritten, a changed value is a new revision.
 
 ## Turning the server off
@@ -96,7 +99,7 @@ followed) less `red_recheck_minutes_before_open` (default 60; `docs/setup.md`), 
 install's time zone.
 
 - While a re-check is open, the hourly check runs the daily job again for that day although it is
-  stamped: fetch of the 10-session window, checks, the forward step for the waiting day only,
+  stamped: fetch of the window (the day and the 10 sessions before), checks, the forward step for the waiting day only,
   alerts, backup. These runs are recorded as daily runs marked `recheck` (`job_runs.recheck`); they
   write no stamp and send no session ping (that stays the day's own run); a failed one withholds the
   keep-alive and the retry of a failed session ping (see "Heartbeat"). A re-check run that
@@ -129,7 +132,7 @@ install's time zone.
   (after its deadline that counts as the daily job being stuck); `pnpm spike` leaves re-check runs
   out.
 - Over a weekend the re-check runs hourly from Friday evening to Monday morning: about 60 runs,
-  each asking every source for the 10-session window (within the quota guard).
+  each asking every source for the window (11 sessions) (within the quota guard).
 
 ## Heartbeat
 
