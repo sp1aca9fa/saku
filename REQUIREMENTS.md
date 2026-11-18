@@ -919,6 +919,27 @@ Market data and testfol daily equity curves are never committed to the public re
   CLI output, with pages in D1; built parts are marked. Stage E is developed alongside C and D and
   goes live only after stage A's gates and stage review. Stage labels are written "stage C1" and
   "stage C2" to keep them apart from owner item numbers.
+- 2026-11-18 (review): stage files and `docs/ai-maintained.md` checked, no approved number changed.
+  Exploratory registration and the library's daily evaluation and forward records go live only after
+  stage A's gates and stage review (2026-11-01). A failed A1 gate means stop and report to the owner
+  (requirements 01); what follows is the owner's decision (fixes, a source dropped or replaced, or a
+  repeat run of the same gate pre-registered in this log before its first session, with the fix for
+  each failure cause), never a re-reading of the failed run. A2's acceptance means 10 consecutive
+  New York trading days, each run (automatic retries included) finishing with full success before
+  the 04 deadline and with no manual step. An engine change that alters a recorded signal on the data
+  as each day read it is refused unless it is a documented bug fix (then annotated); that replay is
+  not built yet. C50's orange is named as the exception in A3's acceptance. Aligned: stage B's read
+  list, stage D's items set in the area files (yellow warnings on every screen, per-user alert
+  channels in Settings included), and stage F's optional tiers (4 and 5 only, 03); a broker name
+  removed. AI-maintained: every test, by hand or by job, counts as a trial, once per distinct variant;
+  only job tests of ideas logged under an earlier timestamped chain head can be registered; deflated
+  Sharpe uses `docs/analytics.md`'s effective number of trials and the robustness score its N_eff
+  (Bailey and López de Prado 2014); sweep variation kinds logged before the first sweep, and a
+  variant registered under its kind's reason with statistics at the whole exploration set as of that
+  day; the retirement rule, the contract fields and how Claude's ideas reach the log left open until
+  built; two invariant examples qualified; SR 26-2 named as replacing SR 11-7. Open with the owner:
+  C113 (TR1's tax estimate and yen period), C114 (which users' strategies the sweep varies), C115
+  (trial set of a strategy moved into the library; which recomputed score is shown).
 <!-- split: docs/requirements/15-plugins.md -->
 # 15. Plug-ins
 
@@ -978,7 +999,7 @@ Read for this stage: 04-data-pipeline.md, 15-plugins.md, 03-assets.md, 05-strate
 - Server setup on the owner's machine: systemd units, state folders, backups, healthchecks.io, self-update script (12; the app's build and restart steps join with the app).
 - Daily runs from the server over **20 trading days**; record each secondary source's availability per day (a day counts if any run that day got data; a library break counts as unavailable).
 - Deliverables: `docs/data-spike.md`, first `docs/data-pipeline.md`, the chosen secondary sources and their roles.
-- **Gate** (pre-registered, not changed after data is seen): the primary succeeds on every trading day (after retries); at least one secondary available on ≥ 95% of days; layer B passes on ≥ 99% of days where a secondary was available; layer C passes on ≥ 99% of days; every failure explained.
+- **Gate** (pre-registered, not changed after data is seen): the primary succeeds on every trading day (after retries); at least one secondary available on ≥ 95% of days; layer B passes on ≥ 99% of days where a secondary was available; layer C passes on ≥ 99% of days; every failure explained. If the gate does not pass: stop and report to the owner (requirements 01); the failed run's record is kept as it is. What follows is the owner's decision: fixes, a source dropped or replaced, or a repeat run of 20 trading days under the same gate, pre-registered in the decisions log before its first session (start date, sessions, commit, the fix or source change for each failure cause). The gate is never read again on the failed run's data.
 
 ## A2. Thin slice (forward records start)
 - Development may start during A1's observation window on synthetic or stored data, with no registration, no forward records and no production alerts, except admin-only operational alerts (failed run, failed self-update, disk space), which may go live as soon as an admin channel exists. It goes live only after the A1 gate passes.
@@ -986,20 +1007,20 @@ Read for this stage: 04-data-pipeline.md, 15-plugins.md, 03-assets.md, 05-strate
 - Minimal engine for the indicators this strategy needs; layers A-C; severity rules including the stand-in rule (04); safe state; alerts to admins and per-user channels (state change, data health, job failure; texts through the content package).
 - Registration, append-only forward record, hash chain over RFC 8785 canonical JSON (the hashed text stored as is), daily RFC 3161 timestamps.
 - CLI journal entry (done / skipped / delayed).
-- Acceptance: runs unattended on every trading day for 2 weeks; a simulated red day produces the safe-state alert; chain verification passes.
-- Later engine changes must reproduce this strategy's recorded signals or annotate differences; recorded entries are never edited.
+- Acceptance: runs unattended on 10 consecutive New York trading days, each day's scheduled run (its automatic retries included) finishing with full success (heartbeat sent) before the deadline of 04 "Red re-check before execution" (by default one hour before the next regular US open) and with no manual step; a simulated red day produces the safe-state alert; chain verification passes.
+- Later engine changes must reproduce this strategy's recorded signals on unchanged inputs. A difference there blocks the change unless it is a documented bug fix (the code did not match the rule documented at registration, shown by a test that fails before the fix), and is then annotated. Unchanged inputs means the data as each day read it (from the revision log). This replay is not built yet: `strategy recompute` reads today's data, so its differences mix engine and data changes. Differences from revised data are annotated (recomputations are annotations). Recorded entries are never edited.
 
 ## A3. Hardened pipeline
 - Full Tier 0; revision log; weekly refetch and diff; quota guard; CSV fallback; layer D best effort (`IssuerSource`); data-health CLI report; red re-check before execution (04: provisional message, hourly re-grading until the deadline, one final instruction; the record stores the final one); monthly audit report (on the 1st: the month's days by grade with reasons, revisions and re-adjustments, quota use per provider, chain verification, failed runs; to admin channels once alerts are live); `pnpm verify` on the server.
 - Fault-injection suite (material faults) in CI.
-- Acceptance: injected faults produce yellow/red as specified and never a normal signal on red; a broken run triggers the heartbeat alert.
+- Acceptance: injected faults produce yellow/red as specified and never a normal signal on red (one exception, decided and not built yet: C50's orange, stage A, requirements 04); a broken run triggers the heartbeat alert.
 
 > **Completion check:** when Stage A is believed done, read the full `REQUIREMENTS.md`, confirm every Stage A item and relevant requirement is met and consistent, list gaps, then run the stage review (02).
 
 <!-- split: docs/requirements/stages/stage-b.md -->
 # Stage B: Evidence engine (Evidence)
 
-Read for this stage: 05-strategy-model.md, 06-indicators.md, 09-analytics.md, 13-testing.md, 07-accounts-tax.md (tax hooks), 04-data-pipeline.md (layer E, fail-closed), `docs/evidence/backtests.md`.
+Read for this stage: 05-strategy-model.md, 06-indicators.md, 09-analytics.md, 13-testing.md, 07-accounts-tax.md (tax hooks), 04-data-pipeline.md (layer E, fail-closed), `docs/evidence/backtests.md`, 01-vision-targets.md (TR1), 02-process.md (AI-maintained components), `docs/analytics.md`, `docs/robustness-score.md`, `docs/strategy-library.md`, `docs/ai-maintained.md`.
 
 ## B1. Engine, backtester, reference implementation
 - Full strategy model: indicators v1, signals (tolerance, delay, ensembles), chains, ranked blocks, exposure scaling, circuit breaker, synthetic leverage, USD and base-currency cash, costs, execution models, whole-share option, tax hooks (`TaxRegime` contract drafted).
@@ -1009,13 +1030,13 @@ Read for this stage: 05-strategy-model.md, 06-indicators.md, 09-analytics.md, 13
 
 ## B2. Daily evaluation, library, forward records
 - Evaluate all registered strategies daily (fail-closed, safe state); hash-chained forward records.
-- Seed the library (10-15 families, owner approves `docs/strategy-library.md` first).
+- Seed the library (10-15 families, owner approves `docs/strategy-library.md` first; families approved 2026-11-17). Daily evaluation, registration and forward records go live only after stage A's gates have passed and its stage review is done (decisions log 2026-11-01); until then on synthetic or stored data.
 
 ## B3. Robustness lab and statistics
 - Parameter sweeps, walk-forward, block bootstrap, crisis replays; robustness score (formula approved first, pre-registered validation; machine checks and monthly monitoring, `docs/ai-maintained.md` component 2); deflated Sharpe and probability of backtest overfitting; Monte Carlo goal projection; regime history for the context pack.
 
 ## B4. Exploratory library
-- Weekly variation sweep job, idea and trial log, exploratory registration and labels, round summaries (`docs/ai-maintained.md`, component 1). The `/maintain <component>` command that runs one round of any contract, and its schedule (how Claude reads the server's report before E1 is decided here). Registration of exploratory strategies starts after stage A's gate, like any forward record.
+- Weekly variation sweep job, idea and trial log, exploratory registration and labels, round summaries (`docs/ai-maintained.md`, component 1). The `/maintain <component>` command that runs one round of any contract, and its schedule (how Claude reads the server's report before E1 is decided here). Registration of exploratory strategies starts only after stage A's gates have passed and its stage review is done, like any forward record (decisions log 2026-11-01).
 
 > **Completion check:** when Stage B is believed done, read the full `REQUIREMENTS.md`, confirm every Stage B item and relevant requirement, list gaps, then run the stage review.
 
@@ -1045,6 +1066,7 @@ Read for this stage: 08-ux-language.md, 05-strategy-model.md, 11-alerts.md, 12-a
 - Backtest and robustness views with decision cards; charts with indicators, switch markers, bar replay.
 - Positions (trade log), rebalance calculator (whole shares, residual cash), tax-advantaged quota view, discipline journal UI, download my data.
 - Dashboard, data-health page (status, checks, revisions), chain verification status.
+- Also D1, as set in the area files: the position-mismatch alert (11); value warnings (stand-in, behind, single-source, FX) on every page that shows the value, and a yellow day's warning and reason on every screen (04); Settings for the primary and secondary language (08) and for each user's alert channels (11); the Lightweight Charts attribution notice and link (12); every stored password hash at the current scrypt cost before sign-in goes public (12); clock offset on the admin page (12). Stage D also turns the deposit rate from an admin setting into a public series (01, 04).
 
 ## D2. Paper trading and health
 - Paper portfolios with costs, tax and DCA contribution plans (つみたて-style periodic plans).
@@ -1075,10 +1097,10 @@ Stages A-E1 complete, usability acceptance (08) passed, TR2 recorded.
 - **F5. Whole-portfolio view:** core holdings plus strategies; effective exposure; stress tests in the base currency; time vs money-weighted returns; CVaR sizing; dividend log; behavior-gap analysis from the journal; whole-portfolio targets. **TR4.**
 - **F6. MCP level 2**, **F7. MCP level 3:** 10-mcp.md.
 - **F8. Sharing:** strategy config plus verifiable forward record (hash chain), never market data.
-- **F9-F11 (optional):** Tier 3 stocks, Tier 4 local-market assets, Tier 5 crypto, each with its own data gate.
+- **F9-F11:** Tier 3 stocks; Tier 4 local-market assets and Tier 5 crypto (both optional, 03); each with its own data gate.
 
 ## Backlog
-Email/LINE; summary digests; SBI CSV trade import; watchlist; screener (very low); auto-execution (optional, separate risk review; reopens intraday); factor regression (low value).
+Email/LINE; summary digests; broker CSV trade import (a plug-in); watchlist; screener (very low); auto-execution (optional, separate risk review; reopens intraday); factor regression (low value).
 
 > **Completion check:** at the end of each F item, read the full `REQUIREMENTS.md`, confirm consistency, list gaps, then run the stage review.
 

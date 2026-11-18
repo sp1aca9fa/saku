@@ -8,6 +8,7 @@ Read for this stage: 08-ux-language.md, 05-strategy-model.md, 11-alerts.md, 12-a
 - Backtest and robustness views with decision cards; charts with indicators, switch markers, bar replay.
 - Positions (trade log), rebalance calculator (whole shares, residual cash), tax-advantaged quota view, discipline journal UI, download my data.
 - Dashboard, data-health page (status, checks, revisions), chain verification status.
+- Also D1, as set in the area files: the position-mismatch alert (11); value warnings (stand-in, behind, single-source, FX) on every page that shows the value, and a yellow day's warning and reason on every screen (04); Settings for the primary and secondary language (08) and for each user's alert channels (11); the Lightweight Charts attribution notice and link (12); every stored password hash at the current scrypt cost before sign-in goes public (12); clock offset on the admin page (12). Stage D also turns the deposit rate from an admin setting into a public series (01, 04).
 
 ## D2. Paper trading and health
 - Paper portfolios with costs, tax and DCA contribution plans (つみたて-style periodic plans).

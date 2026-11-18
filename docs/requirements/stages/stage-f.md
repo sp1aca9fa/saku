@@ -7,10 +7,10 @@
 - **F5. Whole-portfolio view:** core holdings plus strategies; effective exposure; stress tests in the base currency; time vs money-weighted returns; CVaR sizing; dividend log; behavior-gap analysis from the journal; whole-portfolio targets. **TR4.**
 - **F6. MCP level 2**, **F7. MCP level 3:** 10-mcp.md.
 - **F8. Sharing:** strategy config plus verifiable forward record (hash chain), never market data.
-- **F9-F11 (optional):** Tier 3 stocks, Tier 4 local-market assets, Tier 5 crypto, each with its own data gate.
+- **F9-F11:** Tier 3 stocks; Tier 4 local-market assets and Tier 5 crypto (both optional, 03); each with its own data gate.
 
 ## Backlog
-Email/LINE; summary digests; SBI CSV trade import; watchlist; screener (very low); auto-execution (optional, separate risk review; reopens intraday); factor regression (low value).
+Email/LINE; summary digests; broker CSV trade import (a plug-in); watchlist; screener (very low); auto-execution (optional, separate risk review; reopens intraday); factor regression (low value).
 
 > **Completion check:** at the end of each F item, read the full `REQUIREMENTS.md`, confirm consistency, list gaps, then run the stage review.
 

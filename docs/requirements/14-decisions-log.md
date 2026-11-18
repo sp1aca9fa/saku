@@ -166,3 +166,24 @@
   CLI output, with pages in D1; built parts are marked. Stage E is developed alongside C and D and
   goes live only after stage A's gates and stage review. Stage labels are written "stage C1" and
   "stage C2" to keep them apart from owner item numbers.
+- 2026-11-18 (review): stage files and `docs/ai-maintained.md` checked, no approved number changed.
+  Exploratory registration and the library's daily evaluation and forward records go live only after
+  stage A's gates and stage review (2026-11-01). A failed A1 gate means stop and report to the owner
+  (requirements 01); what follows is the owner's decision (fixes, a source dropped or replaced, or a
+  repeat run of the same gate pre-registered in this log before its first session, with the fix for
+  each failure cause), never a re-reading of the failed run. A2's acceptance means 10 consecutive
+  New York trading days, each run (automatic retries included) finishing with full success before
+  the 04 deadline and with no manual step. An engine change that alters a recorded signal on the data
+  as each day read it is refused unless it is a documented bug fix (then annotated); that replay is
+  not built yet. C50's orange is named as the exception in A3's acceptance. Aligned: stage B's read
+  list, stage D's items set in the area files (yellow warnings on every screen, per-user alert
+  channels in Settings included), and stage F's optional tiers (4 and 5 only, 03); a broker name
+  removed. AI-maintained: every test, by hand or by job, counts as a trial, once per distinct variant;
+  only job tests of ideas logged under an earlier timestamped chain head can be registered; deflated
+  Sharpe uses `docs/analytics.md`'s effective number of trials and the robustness score its N_eff
+  (Bailey and López de Prado 2014); sweep variation kinds logged before the first sweep, and a
+  variant registered under its kind's reason with statistics at the whole exploration set as of that
+  day; the retirement rule, the contract fields and how Claude's ideas reach the log left open until
+  built; two invariant examples qualified; SR 26-2 named as replacing SR 11-7. Open with the owner:
+  C113 (TR1's tax estimate and yen period), C114 (which users' strategies the sweep varies), C115
+  (trial set of a strategy moved into the library; which recomputed score is shown).
