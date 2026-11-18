@@ -32,7 +32,7 @@ Paths (a changed file here makes the change Tier 2):
 - `packages/core/`, `packages/reference/`, `packages/data/`, `packages/db/`, `packages/auth/`
 - `packages/plugin-sdk/src/` except `cli/` files that only change wording or argument parsing
 - `plugins-public/src/`, `private/` code (not `private/ops/`)
-- `ops/update-server.sh`, `ops/ci-status.sh`, `ops/systemd/`
+- `ops/update-server.sh`, `ops/ci-status.sh`, `ops/copy-backups.sh`, `ops/systemd/`, `.github/workflows/`, the root `package.json`, `vitest.config.ts`, `.nvmrc`
 - any app page or server route (from D1)
 
 ## Domain checklist
@@ -44,7 +44,7 @@ Paths (a changed file here makes the change Tier 2):
 - Stored data never overwritten without the revision log; forward records append-only and
   hash-chained; checks never loosened, tolerances never tuned.
 - float64 for analytics, decimal.js for money, tax and quotas; money carries its currency.
-- Near-ties (within 1e-9 relative; within 1e-9 absolute against a bound of 0, requirements 06) keep the previous state.
+- Near-ties as requirements 06 sets them: within 1e-9 relative of the bound keeps the previous state. Against a bound of exactly 0, |value| <= 1e-9 in the percent indicators' unit (percentage points) is a tie; this is not built yet, only the relative rule runs today. On a comparison's first valid day a tie with the reference is false (`docs/indicators.md`). Metric comparisons follow their own docs.
 - Fault cases for every new data path.
 
 ## Owner decides
@@ -72,7 +72,7 @@ raises a level.
   `messages/**/*.json`) has no headings, so a change brings it whole into scope (`/ship` section 9),
   with the same keys in the other language files. Its parts are groups of whole top-level keys, filled in file order (slug: the key), of
   at most 4,000 words. A key counts as its `en.json` words (string values split on
-  whitespace; key names and JSON syntax not counted) times the language files that hold it. A key
+  whitespace; key names and JSON syntax not counted) times the language files that hold it (a file holds a key when it has any string under it). A key
   over the limit splits into groups of its whole next-level keys (slug: `key.subkey`), not mixed
   with other keys. A part runs at the level of its
   highest key or hunk, and `Doc-Level` and the `doc-reviews.csv` row take the highest level any
@@ -143,7 +143,7 @@ Confirmed by the owner 2026-11-04; later entries carry the date of the owner's a
 ## Texts and time
 
 - User-facing text: `packages/content` (`en.json` base, `ja.json` for the owner's install).
-- Trading dates in America/New_York as `YYYY-MM-DD`; display in the install's time zone.
+- Trading dates in America/New_York as `YYYY-MM-DD`, shown as they are (never converted); times display in the install's time zone (requirements 12, admin settings).
 
 ## CHECKS
 

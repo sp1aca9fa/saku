@@ -8,7 +8,7 @@ never in code, including in plug-ins.
   missing text falls back to English.
 - Languages are found from the files in that folder, so installed languages are the files there.
 - Texts use ICU placeholders (`{name}`), so the files work unchanged with the web app's i18n
-  (next-intl) when it arrives.
+  (next-intl) when it arrives; there a partial language file is merged over `en.json` key by key (a deep merge, so a namespace with some texts missing keeps the English ones), since next-intl alone renders `namespace.key` for a missing message (read: https://next-intl.dev/docs/usage/configuration "In this case `${namespace}.${key}` will be rendered instead to keep your app running."; "If you expect missing messages for certain locales, you can consider merging messages e.g. from the default locale").
 - Set the default for users who chose none: `pnpm settings set primary_language <code>`.
   Alerts and `pnpm health --lang <code>` use the language given or the user's.
 

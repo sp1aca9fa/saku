@@ -9,7 +9,7 @@ Who the reviewer is: a new user who has never seen this app and does not know th
 
 ## What the reviewer is given
 
-- Screenshots of each changed page: phone, wide and dark, in the install's languages when the page
+- Screenshots of each changed page: phone, wide, half-widescreen 1920 px, full widescreen 3840 px, dark, in the install's languages when the page
   is translated (taken by the page crawler on a test copy, never the real app).
 - Per page, one line: what it is for and who opens it ("see whether today's signal asks for a trade;
   an investor, once a day").
