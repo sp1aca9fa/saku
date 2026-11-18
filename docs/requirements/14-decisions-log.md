@@ -74,3 +74,12 @@
   - a run is incomplete only when a source failed or was stopped, or a step failed; a bar that an answering source did not deliver is graded and asked for again by the next runs' window;
   - `docs/data-pipeline.md` gap fills, not built: the daily run's final time is 16:00 New York or later (the time itself is C81); ECB rates known from 17:00 Frankfurt; a plug-in's declared limit is a whole number of at least 1; the gate's per-symbol primary rule is stated as built, its reading is C79;
   Open with the owner: C79-C88.
+- 2026-11-18 (review): assets docs gaps filled, no approved number changed (requirements 03):
+  - a leveraged fund's twin restated from 05 "Synthetic leverage" and `docs/strategy-library.md` Q1 (financed as Q1 for every strategy, SW 1 and SP 0 until C64 is answered, C64 now covering every twin, as decisions log 2026-11-17 does for every strategy holding a real fund; E = the fund's expense ratio; the switch at the fund's first stored bar as in Q1, and whole-share runs from the real fund); only leveraged funds have one; an unleveraged fund starts at its first bar;
+  - the full-history data check applies to every ticker, as built for registration; not built yet for drafts and backtests;
+  - C38 (symbol fields through the revision log) written into 03;
+  - asset classes listed; XLRE set to `real_estate` like VNQ;
+  - an asset's own crisis coverage counted from its stored bars; a strategy's coverage from its first evaluated date, a leveraged fund on its twin counting from its `underlying`, and a window covered through a twin counted as covered and labeled synthetic;
+  - short histories: Tier 0 listed, the three Tier 1 funds that miss the 2008 window named, issuer dates read; Tier 2 read through `asOf` as known at the deciding close; FRED history limits; `SP500` (no vintages) known only from its fetch, so its use in backtests is due by F2, as are Tier 2's gate and the publication times; `SP500` already used as the index check;
+  - registration leaves cash out and checks a synthetic ticker as its base, as built; the "explained" mark (decisions log 2026-11-01) noted as not built.
+  Open with the owner: C89 (tier data gate), C90 (`T10Y2Y`).

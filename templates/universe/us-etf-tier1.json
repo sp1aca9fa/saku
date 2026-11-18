@@ -155,7 +155,7 @@
   {
     "ticker": "XLRE",
     "tier": 1,
-    "assetClass": "equity",
+    "assetClass": "real_estate",
     "currency": "USD",
     "leverageFactor": 1,
     "domicile": "US",
