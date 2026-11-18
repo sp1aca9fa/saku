@@ -3,14 +3,17 @@
 Instructions for a fresh reviewer (a Claude subagent, or a person) who looks at pages the way a
 new user would, before the owner does. The reviewer gets screenshots and one line per page on what
 it is for, nothing else: no code, no spec, no history. Knowing how a page was built makes it
-easier to forgive.
+easier to forgive. These reviews, and the trust review, start at D1 with the first pages.
 
 Who the reviewer is: a new user who has never seen this app and does not know the math behind it.
 
 ## What the reviewer is given
 
-- Screenshots of each changed page: phone, wide, half-widescreen 1920 px, full widescreen 3840 px, dark, in the install's languages when the page
-  is translated (taken by the page crawler on a test copy, never the real app).
+- Screenshots of each changed page, the one set both reviews use (as `docs/agents.md` "Reviews
+  used" lists it): phone, wide, half-widescreen 1920 px, full widescreen 3840 px, dark, and each
+  install language when the page is translated. The phone and wide widths, and which views are
+  taken in dark, are set when the crawler is built. They are taken by the page crawler on a test
+  copy, never the real app; the crawler is built with the first pages (D1, not built yet).
 - Per page, one line: what it is for and who opens it ("see whether today's signal asks for a trade;
   an investor, once a day").
 - Nothing else. If a page cannot be understood without more, that is a finding.

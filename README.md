@@ -12,8 +12,10 @@ Source-available under PolyForm Noncommercial 1.0.0 (`LICENSE.md`). Requirements
 
 ## Status
 
-Stage A: the data pipeline and a command-line interface, server only. Saku fetches and checks
-daily data, records forward results, sends alerts and runs on a schedule. There is no web app yet,
+Stage A (the A1 data gate is still open): the data pipeline and a command-line interface, server
+only. Saku fetches and checks daily data on a schedule. Forward records and signal alerts start
+only after stage A's gates pass; until then only alerts about a failed run, a failed self-update
+and disk space go out. There is no web app yet,
 so everything below is done with `pnpm` commands on the server. The demo seed (sample strategies
 and a demo account) comes with the web app.
 

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { benchmarkLabel, benchmarkName, languages, missingKeys, translator } from './index';
 
@@ -12,6 +13,30 @@ describe('content', () => {
   it('has every base text in the owner install languages', () => {
     expect(languages()).toEqual(expect.arrayContaining(['en', 'ja']));
     expect(missingKeys('ja')).toEqual([]);
+  });
+
+  it('parses every message file, has no key en.json lacks, and keeps the base placeholders', () => {
+    type Tree = { [key: string]: unknown };
+    const dir = new URL('../messages/', import.meta.url);
+    const read = (code: string) =>
+      JSON.parse(readFileSync(new URL(`${code}.json`, dir), 'utf8')) as Tree;
+    const leaves = (tree: Tree, prefix = ''): [string, unknown][] =>
+      Object.entries(tree).flatMap(([k, v]) =>
+        v !== null && typeof v === 'object'
+          ? leaves(v as Tree, `${prefix}${k}.`)
+          : [[`${prefix}${k}`, v] as [string, unknown]],
+      );
+    const names = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+    const base = new Map(leaves(read('en')));
+    for (const code of languages()) {
+      for (const [key, text] of leaves(read(code))) {
+        expect(typeof text, `${code}: ${key}`).toBe('string');
+        expect(base.has(key), `${code}: ${key} is not in en.json`).toBe(true);
+        expect(names(text as string), `${code}: ${key} placeholders`).toEqual(
+          names(base.get(key) as string),
+        );
+      }
+    }
   });
 });
 

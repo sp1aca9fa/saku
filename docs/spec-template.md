@@ -15,11 +15,14 @@
 ## Out of scope
 - <what not to do; later-stage details>
 
-## Data and signal rules (Tier 2)
+## Data and signal rules (Tier 2 and 3)
 - <unknown and stale data, safe state, asOf, units and currency, what must never happen>
 
 ## Assumed
-<filled in when the spec was ambiguous>
+<unclear current-stage details: the conservative reading taken, each with its basis (source:, reference tool:, owner: <date> or choice: <reason>); a number, rule or reading that the doc it points to does not hold is written into that doc in this task. Unclear later-stage details are left out and go to the owner (/ship section 5 step 3).>
+
+## Expected gain and size limit
+<a new feature or one-off: its expected gain, in numbers, and a size limit in lines; otherwise "not a new feature">
 
 ## Tier
-<0, 1 or 2, with a one-line reason>
+<1, 2 or 3, with a one-line reason (Tier 0 work has no spec)>
