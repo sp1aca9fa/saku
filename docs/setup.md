@@ -282,8 +282,8 @@ Moving to a new machine: on the old one, run `sudo ops/safe-shutdown.sh --no-pow
 for a running job), then turn its timers off for good (`sudo systemctl disable saku-daily.timer
 saku-weekly.timer saku-monthly.timer saku-update.timer`, leaving out any you never installed, such as the weekly before the gate): two machines running would write two
 forward records. Then run `pnpm backup` there and copy its whole backups folder (that backup included) and the old
-`.env` (the same `AUTH_SECRET`) to the same places on the new machine: the PC's copy mirrors the
-server's folder and deletes what the new server does not hold. There, after section 1 only, put the old `.env` in `~/code/saku` (`chmod 600 .env`) and restore it: before `pnpm
+`.env` (the same `AUTH_SECRET`) to the same places on the new machine, so the new server holds the
+whole history (the PC's copy holds the same backups, by the same rule). There, after section 1 only, put the old `.env` in `~/code/saku` (`chmod 600 .env`) and restore it: before `pnpm
 db:migrate` or any other step of section 2, because those steps create a new database, which the
 restore then refuses, and `pnpm restore <file> <target>` would leave every later command reading
 that new database. Then run the checks in `docs/backups.md`, "Restore", except their last line (the timers are installed below). Skip the rest of

@@ -940,6 +940,22 @@ Market data and testfol daily equity curves are never committed to the public re
   built; two invariant examples qualified; SR 26-2 named as replacing SR 11-7. Open with the owner:
   C113 (TR1's tax estimate and yen period), C114 (which users' strategies the sweep varies), C115
   (trial set of a strategy moved into the library; which recomputed score is shown).
+- 2026-11-18 (copy-backups-prune): the PC's backup copy (`ops/copy-backups.sh`) no longer mirrors
+  the server's deletions; this replaces the mirror and the "not built yet" in the 2026-11-18 entry
+  on the troubleshooting and backup docs above. It copies only the server's non-empty backups: an
+  empty server file never replaces a PC copy, but a damaged non-empty one still does. It then
+  deletes a PC backup only when the server's retention rule (requirements 12: the newest 30 backups,
+  one per date, plus the first backup of each of the 12 newest months; months with no backup do not
+  count, as the built pruning reads it) does not keep its date, applied to the PC's and the server's
+  dates together, and the server does not hold the file. Backups dated after the PC's next day, on
+  either side, are left out of the rule, the age check and the analysis copy, never deleted, and
+  named in the log, and the run fails. The analysis copy follows the newest dated backup on or
+  before that day. A run fails (exit 1, shown in the copy log; the Windows task's last result not
+  checked yet) when the server's listing fails or is cut off, when it holds no backup dated on or
+  before the PC's next day, or when copying fails. It also fails after copying and pruning when the
+  server's newest such backup is more than 5 days before the PC's date (5 days covers a server
+  behind the PC's time zone after a Monday holiday). Renaming the PC's copy folder after a server
+  disk loss is now optional safety. No requirement number changed.
 <!-- split: docs/requirements/15-plugins.md -->
 # 15. Plug-ins
 

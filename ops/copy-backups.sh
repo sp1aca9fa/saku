@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # Copies the daily database backups of a Saku server (the machine running the app and the daily
 # run) to this machine, so a dead server disk does not take them along, and refreshes this
-# machine's analysis copy (the newest backup, unpacked) for read-only tools. Mirrors the server's
-# backup folder: what the server prunes is pruned here too, unless the server suddenly holds fewer
-# than 3 backups (a new or wiped disk): then nothing is deleted.
+# machine's analysis copy (the newest dated backup, unpacked) for read-only tools. Copies only the
+# server's non-empty backups, without mirroring deletions, then prunes here by the server's
+# retention rule (packages/db/src/backup.ts `toKeep`: the newest 30 backups, one per date, plus the
+# first backup of each of the 12 newest months that hold a backup) applied to the dates held here
+# and on the server together; a file the server still holds is never deleted. So a wiped server
+# disk or a new backups folder does not take this machine's history along. Fails (exit 1) when the
+# server's listing or the copying fails, when the server holds no backup, or when its newest backup
+# is more than 5 days old. Backups dated after tomorrow (this machine's date) are left out of
+# retention, the age check and the analysis copy, never deleted, and named in the log, and the run
+# fails. The analysis copy uses only dated names.
 #
 #   ops/copy-backups.sh <ssh host> [folder]            copy now
 #   ops/copy-backups.sh install <ssh host> [folder]    Windows (from WSL): a task `saku-backup-copy`
@@ -71,30 +78,151 @@ exec >>"$LOG" 2>&1
 echo "=== $(date -Iseconds) from $HOST"
 
 SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=15"
-# A failed count (ssh error, not a number) aborts: nothing is copied or deleted on a guess.
-held="$(ssh $SSH_OPTS "$HOST" "find $REMOTE_DIR -maxdepth 1 -name 'saku-*.db.gz' -size +0c 2>/dev/null | wc -l")" || {
-  echo "could not count the server's backups (ssh failed): nothing copied or deleted"
+export LC_ALL=C # byte order for sort, as the string sort of toKeep
+DATED='^saku-([0-9]{4}-[0-9]{2}-[0-9]{2})\.db\.gz$' # backup.ts NAME
+END_MARK='end of listing'
+
+# "Today" is this machine's local date. A backup dated after tomorrow (one day of slack: the
+# server's and this machine's time zones can differ by one date) comes from a wrong server clock:
+# it is "future", left out of retention, the age check and the analysis copy, and never deleted.
+today="$(date +%F)"
+tomorrow="$(date -u -d "$today 1 day" +%F)"
+cutoff="$(date -u -d "$today 5 days ago" +%F)"
+
+# The retention rule of packages/db/src/backup.ts `toKeep`, on a set of YYYY-MM-DD dates (stdin,
+# one per line, unique): the newest 30, plus the first date of each of the 12 newest months that
+# have a date. Prints the kept dates. awk, not head, so no SIGPIPE under pipefail.
+keep_days() {
+  local all
+  all="$(sort -u)"
+  [ -n "$all" ] || return 0
+  {
+    printf '%s\n' "$all" | sort -r | awk 'NR <= 30'
+    printf '%s\n' "$all" | sort | awk '!seen[substr($0, 1, 7)]++' | sort -r | awk 'NR <= 12'
+  } | sort -u
+}
+
+# Logs each future backup once, saying where it is (server names: the arguments; here: the copy
+# folder). Returns 1 when there is none.
+name_future() {
+  local -A where=()
+  local n f
+  for n in "$@"; do where[$n]='on the server'; done
+  for f in "$LOCAL_DIR"/saku-*.db.gz; do
+    [ -e "$f" ] || continue
+    n="$(basename "$f")"
+    if [[ $n =~ $DATED ]] && [[ ${BASH_REMATCH[1]} > $tomorrow ]]; then
+      if [ -n "${where[$n]:-}" ]; then where[$n]='on both'; else where[$n]='here'; fi
+    fi
+  done
+  [ ${#where[@]} -gt 0 ] || return 1
+  while IFS= read -r n; do
+    echo "$n (${where[$n]}) is dated after tomorrow ($tomorrow): not used, not deleted; delete it on the server and here once the server's clock is right"
+  done < <(printf '%s\n' "${!where[@]}" | sort)
+}
+
+# One listing of the server's non-empty backups, ended by a marker so a cut-off listing is caught.
+# A failed or malformed listing aborts: nothing is copied or deleted on a guess. The trailing slash
+# makes find follow a symlinked folder, as the rsync source does.
+listing="$(ssh $SSH_OPTS "$HOST" "find $REMOTE_DIR/ -maxdepth 1 -name 'saku-*.db.gz' -size +0c -printf '%f\\n' && echo '$END_MARK'")" || {
+  echo "could not list the server's backups (ssh or find failed): nothing copied or deleted"
   exit 1
 }
-held="${held//[[:space:]]/}"
-case "$held" in
-  '' | *[!0-9]*)
-    echo "the server's backup count is not a number ('$held'): nothing copied or deleted"
-    exit 1
-    ;;
-esac
-delete=()
-if [ "$held" -ge 3 ]; then
-  delete=(--delete)
-else
-  echo "the server holds $held non-empty backup(s): copying without deleting anything here"
+server_names=() # every name listed (a file the server holds is never deleted here)
+server_days=()  # dates of the dated names, future ones left out
+server_future=()
+ended=0
+line=''
+if [ -n "$listing" ]; then
+  while IFS= read -r line; do
+    if [ "$ended" = 1 ]; then ended=bad; break; fi
+    if [ "$line" = "$END_MARK" ]; then ended=1; continue; fi
+    case "$line" in
+      */*) ended=bad; break ;;
+      saku-*.db.gz) server_names+=("$line") ;;
+      *) ended=bad; break ;;
+    esac
+    if [[ $line =~ $DATED ]]; then
+      if [[ ${BASH_REMATCH[1]} > $tomorrow ]]; then
+        server_future+=("$line")
+      else
+        server_days+=("${BASH_REMATCH[1]}")
+      fi
+    fi
+  done <<<"$listing"
 fi
-rsync -a ${delete[@]+"${delete[@]}"} --include='saku-*.db.gz' --exclude='*' -e "ssh $SSH_OPTS" \
-  "$HOST:$REMOTE_DIR/" "$LOCAL_DIR/"
-newest="$(ls "$LOCAL_DIR"/saku-*.db.gz 2>/dev/null | sort | tail -1 || true)"
+if [ "$ended" = 0 ]; then
+  echo "the server's backup listing is cut off (no end marker): nothing copied or deleted"
+  exit 1
+fi
+if [ "$ended" != 1 ]; then
+  echo "the server's backup listing is malformed ('${line:-}'): nothing copied or deleted"
+  exit 1
+fi
+if [ ${#server_days[@]} -eq 0 ]; then
+  if [ ${#server_future[@]} -eq 0 ]; then
+    echo "the server holds no backup: nothing copied or deleted, analysis copy left as it was"
+  else
+    echo "the server holds no backup dated on or before $tomorrow: nothing copied or deleted, analysis copy left as it was"
+    name_future "${server_future[@]}" || true
+  fi
+  exit 1
+fi
+server_newest="$(printf '%s\n' "${server_days[@]}" | sort | tail -n 1)"
+
+# --min-size=1 matches the listing (-size +0c): an empty server file never replaces a PC copy.
+rsync -a --min-size=1 --include='saku-*.db.gz' --exclude='*' -e "ssh $SSH_OPTS" \
+  "$HOST:$REMOTE_DIR/" "$LOCAL_DIR/" || {
+  echo "copying failed (rsync): nothing deleted, analysis copy left as it was"
+  exit 1
+}
+
+# Prune here: delete a file only when the rule over the union of both sides' dates does not keep
+# its date and the server does not hold it. Files whose names are not dated, and future ones, are
+# left out of the union and left alone.
+declare -A on_server=()
+for n in "${server_names[@]}"; do on_server[$n]=1; done
+local_days=()
+for f in "$LOCAL_DIR"/saku-*.db.gz; do
+  [ -e "$f" ] || continue
+  n="$(basename "$f")"
+  if [[ $n =~ $DATED ]] && ! [[ ${BASH_REMATCH[1]} > $tomorrow ]]; then
+    local_days+=("${BASH_REMATCH[1]}")
+  fi
+done
+declare -A kept=()
+while IFS= read -r d; do
+  [ -n "$d" ] && kept[$d]=1
+done < <(printf '%s\n' ${local_days[@]+"${local_days[@]}"} "${server_days[@]}" | keep_days)
+for d in ${local_days[@]+"${local_days[@]}"}; do
+  n="saku-$d.db.gz"
+  if [ -z "${kept[$d]:-}" ] && [ -z "${on_server[$n]:-}" ]; then
+    rm -- "$LOCAL_DIR/$n"
+    echo "deleted $n (not kept by the retention rule, not on the server)"
+  fi
+done
+
+# The newest dated backup here on or before tomorrow (never an undated name such as
+# saku-latest.db.gz, which sorts after every dated one).
+newest=''
+for f in "$LOCAL_DIR"/saku-*.db.gz; do
+  [ -e "$f" ] || continue
+  n="$(basename "$f")"
+  if [[ $n =~ $DATED ]] && ! [[ ${BASH_REMATCH[1]} > $tomorrow ]]; then
+    if [ -z "$newest" ] || [[ $n > $(basename "$newest") ]]; then newest="$f"; fi
+  fi
+done
 echo "$(ls "$LOCAL_DIR"/saku-*.db.gz 2>/dev/null | wc -l) backup(s) here, newest $(basename "${newest:-none}")"
 
-# The analysis copy follows the newest backup.
+# The server's backups must keep arriving: its newest backup on or before tomorrow is at most 5
+# days before today (5 days covers a server behind this machine's time zone after a Monday holiday).
+stale=''
+if [[ $server_newest < $cutoff ]]; then
+  stale=1
+  echo "the server's newest backup is $server_newest, more than 5 days old"
+fi
+
+# The analysis copy follows the newest dated backup.
 if [ -n "$newest" ] && [ "$newest" -nt "$ANALYSIS" ]; then
   mkdir -p "$(dirname "$ANALYSIS")"
   part="$ANALYSIS.part"
@@ -119,3 +247,6 @@ if [ -n "$newest" ] && [ "$newest" -nt "$ANALYSIS" ]; then
   touch -r "$newest" "$ANALYSIS"
   echo "analysis copy refreshed"
 fi
+
+if name_future ${server_future[@]+"${server_future[@]}"}; then stale=1; fi
+if [ -n "$stale" ]; then exit 1; fi
