@@ -1,0 +1,2 @@
+# Migrations are hashed (packages/db/migrations.sha256): keep LF line endings.
+*.sql text eol=lf

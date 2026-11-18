@@ -115,7 +115,7 @@ describe('ops/safe-shutdown.sh', () => {
     writeFileSync(join(dir, 'count/saku-daily.service'), '999999');
     const r = run(['--wait', '0']);
     expect(r.status).toBe(1);
-    expect(r.out).toContain('Still running: saku-daily.service. Stop them now?');
+    expect(r.out).toContain('Stop them now?');
     expect(r.out).toContain('Nothing was shut down.');
     expect(mutating(r.calls)).toEqual(['stop saku-daily.timer', 'start saku-daily.timer']);
   });
@@ -187,7 +187,7 @@ describe('ops/safe-shutdown.sh', () => {
     writeFileSync(join(dir, 'after/saku-daily.service'), '1');
     const r = run(['--wait', '0']);
     expect(r.status).toBe(1);
-    expect(r.out).toContain('Still running: saku-daily.service');
+    expect(r.out).toContain('Still running after the wait: saku-daily.service');
     expect(mutating(r.calls)).toEqual(['stop saku-daily.timer', 'start saku-daily.timer']);
   });
 
@@ -195,7 +195,7 @@ describe('ops/safe-shutdown.sh', () => {
     writeFileSync(join(dir, 'fixed/saku-daily.service'), 'deactivating');
     const r = run(['--wait', '0']);
     expect(r.status).toBe(1);
-    expect(r.out).toContain('Still running: saku-daily.service');
+    expect(r.out).toContain('Still running after the wait: saku-daily.service');
   });
 
   it('waits for the unit a timer triggers through Unit=', () => {

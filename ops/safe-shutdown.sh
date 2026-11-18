@@ -138,12 +138,12 @@ check_running() {
 
 if [ "$DRY" = 1 ]; then
   echo "Dry run: nothing is changed."
-  echo "1. Would stop the timers (they return at the next boot): $(list "${TIMERS[@]+"${TIMERS[@]}"}")"
+  echo "1. Would stop the timers, so no new job starts (they are only stopped, not disabled: they return at the next boot): $(list "${TIMERS[@]+"${TIMERS[@]}"}")"
   check_running
-  echo "2. Would wait up to $WAIT_MIN min for the jobs: $(list "${JOBS[@]+"${JOBS[@]}"}") (running now: $(list "${running[@]+"${running[@]}"}"))"
-  echo "3. Would ask before stopping any job still running after the wait."
-  echo "4. Would stop the services: $(list "${SERVICES[@]+"${SERVICES[@]}"}")"
-  echo "5. Would sync, then $([ "$POWEROFF" = 1 ] && echo "power off." || echo "not power off (--no-poweroff).")"
+  echo "2. Would wait up to $WAIT_MIN min for the jobs the timers trigger to finish: $(list "${JOBS[@]+"${JOBS[@]}"}") (running now: $(list "${running[@]+"${running[@]}"}"))"
+  echo "3. Would ask before stopping a job still running after the wait; with no answer (no terminal) it would start the timers again and shut nothing down."
+  echo "4. Would stop the other matching services: $(list "${SERVICES[@]+"${SERVICES[@]}"}")"
+  echo "5. Would sync, then $([ "$POWEROFF" = 1 ] && echo "power off the machine." || echo "not power off the machine (--no-poweroff); the timers would stay stopped until the next boot.")"
   exit 0
 fi
 
@@ -163,7 +163,7 @@ for t in "${TIMERS[@]+"${TIMERS[@]}"}"; do
     STOPPED+=("$t")
   fi
 done
-echo "Stopped the timers (they return at the next boot): $(list "${STOPPED[@]+"${STOPPED[@]}"}")"
+echo "Stopped the timers, so no new job starts (they return at the next boot): $(list "${STOPPED[@]+"${STOPPED[@]}"}")"
 
 # Wait while any job service runs.
 start=$SECONDS
@@ -186,7 +186,10 @@ ask_stop() {
   local now="${running[*]}" answer=""
   [ ${#running[@]} -gt 0 ] || return 0
   [ "$now" != "$ASKED" ] || return 0
-  echo "Still running: $now. Stop them now? Their work is redone after the restart. [y/N]"
+  echo "Still running after the wait: $now."
+  echo "y: stop them and carry on (power off unless --no-poweroff). Only a stopped daily run is redone, at the next hourly check; any other stopped job is not: run it again by hand."
+  echo "N or no answer: leave them running, start the timers again and shut nothing down."
+  echo "Stop them now? [y/N]"
   # No terminal means no.
   if [ -t 0 ]; then read -r answer || answer=""; fi
   case "$answer" in
@@ -215,7 +218,7 @@ done
 sync
 
 if [ "$POWEROFF" = 1 ]; then
-  echo "Powering off."
+  echo "Powering off the machine now."
   if "$SYSTEMCTL" poweroff; then
     STOPPED=()
   else

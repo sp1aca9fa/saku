@@ -34,7 +34,7 @@ plug-in's texts live in its own `messages/` files (a tax regime's in
 
 CI fails when a language the owner's install uses (English and Japanese) lacks a text: today a
 content test checks `ja.json`; from the web app (stage D1) the coverage check does it.
-`pnpm languages`, listing what each language lacks, does not exist yet. Other installs run the
+`pnpm languages` lists, for each language file, the texts it lacks against `en.json`, and exits 1 when English or Japanese lacks one. Other installs run the
 same check for their own languages; how an install names its languages to the check is designed
 with D1 (not designed yet). A feature is done only when its texts
 exist in `en.json` and the install's languages.

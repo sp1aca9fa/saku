@@ -536,5 +536,9 @@
     "belowFloor": "a {indicator} (always above -100) is compared with a level of {level}, at -100 or below: it never goes below that level, so the comparison never changes, or changes at most once. Use a level above -100.",
     "pointsBandNotBuilt": "a tolerance of {tolerance} is set on a comparison of a percentage (return, volatility or drawdown). Such a tolerance is to be in percentage points, which is not built yet: today every band is relative to the reference, so the strategy would be read differently once points bands are built. Refused until then; use a tolerance of 0 on this comparison.",
     "band100": "a tolerance of {tolerance}% is relative to the reference: at 100% or more one edge of the band is at 0 or beyond and can never be crossed, so the comparison never changes, or changes at most once. Use a tolerance below 100."
+  },
+  "languagesCli": {
+    "complete": "{code}: complete",
+    "missing": "{code}: {count} missing text(s)"
   }
 }
