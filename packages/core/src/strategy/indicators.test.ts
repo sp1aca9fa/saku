@@ -455,7 +455,8 @@ describe('B1 operands: schema', () => {
   it('the method is not added when left out (stored versions re-parse to themselves)', () => {
     const once = Strategy.parse(withLeft(x({ indicator: 'volatility', length: 20 })));
     const left = (once.signals[0] as { left: object }).left;
-    expect(left).toEqual({ indicator: 'volatility', ticker: 'X', length: 20, totalReturn: false });
+    // Neither is an omitted totalReturn (strategy check refuses it, `strategyRefusals`).
+    expect(left).toEqual({ indicator: 'volatility', ticker: 'X', length: 20 });
     expect(Strategy.parse(JSON.parse(JSON.stringify(once)))).toEqual(once);
   });
 

@@ -53,7 +53,16 @@ export const VOLATILITY_METHODS = ['close', 'parkinson', 'garman_klass', 'yang_z
 const TWO_DAY_METHODS: readonly string[] = ['close', 'yang_zhang'];
 
 const length = z.number().int().min(1);
-const totalReturn = z.boolean().default(false);
+/**
+ * Optional with no default: an omitted value stays omitted in the parsed strategy, so strategy
+ * check and registration can refuse it (`strategyRefusals`, requirements 05 "Signals": the default
+ * is to become true, as testfol, so until that is built an omitted value would change meaning).
+ * Until then every reader takes an omitted value as the plain price (`=== true` for total return),
+ * as the former `default(false)` did, so a draft, backtest or parity case reads as before. Every
+ * registered version stored the parsed output with the value written out, so it re-parses
+ * unchanged.
+ */
+const totalReturn = z.boolean().optional();
 
 export const IndicatorOperand = z.discriminatedUnion('indicator', [
   z.strictObject({ indicator: z.literal('price'), ticker: operandTicker, totalReturn }),
@@ -111,7 +120,8 @@ const plainLevel = (o: Operand) =>
  * percentages, so they may be compared with a level. A total-return series against a level is
  * not rescaled by a split but depends on where the stored history starts, so the message does not
  * suggest it. C26 decided (adjusted everywhere, not built); until built these stay refused, and
- * docs/indicators.md "Series" lists the refusals still to add.
+ * strategy check and registration refuse the rest of C26's interim list (`strategyRefusals`,
+ * refusals.ts; docs/indicators.md "Series").
  */
 export function plainPriceAgainstLevel(c: { left: Operand; right: Operand }): boolean {
   const level = (o: Operand) => 'threshold' in o;

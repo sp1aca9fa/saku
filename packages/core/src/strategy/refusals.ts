@@ -1,0 +1,339 @@
+// What `pnpm strategy check` and registration refuse in a strategy that parses: meanings not
+// settled or not built yet, and comparisons that can never change. Refused there and not at parse,
+// so a stored version (registered versions are immutable, `StoredStrategy`) and a library strategy
+// still parse and run as registered (docs/indicators.md "Version freeze": a refusal added later
+// applies to new strategies only). Nothing here reads data: each rule is on the definition alone.
+//
+// The rules, each with its source:
+// - totalReturnOmitted: an indicator operand without an explicit `totalReturn` (requirements 05
+//   "Signals": the default is to be true, as testfol; the schema reads an omitted value as the
+//   plain price until that is built, so it would change meaning; decisions log 2026-11-18, Saku
+//   choices). A threshold takes none.
+// - C26 interim (decisions log 2026-11-11, C26; docs/indicators.md "Series" and "Fixed levels"):
+//   until adjusted series and level factors are built, a total-return price-type value against a
+//   fixed level or a percentage (`trPriceAgainstLevel`; the plain one is refused at parse, C18),
+//   two different funds' price-type values (`twoFunds`), and a plain price-type value against a
+//   total-return one (`plainAgainstTotalReturn`).
+// - cashBase: a strategy that may hold CASH_BASE, until the deposit rate it earns before stage D
+//   is decided (requirements 05 "Cash", C111; the default there is to refuse, the safe side).
+// - account: only `taxable` until account types are checked against the install's tax regime
+//   (requirements 05 "YAML"; decisions log 2026-11-18, Saku choices: until built, any account
+//   other than `taxable` is refused).
+// - The never-change rules (docs/indicators.md "Fixed levels"; requirements 06): the two sides are
+//   equal or ordered on every day under today's engine (strict ops, a tie keeps the state, a
+//   relative band): the state never changes, or changes at most once. A closed list; other such
+//   comparisons are not refused yet (docs/backlog.md). With the upper side U and the lower side D
+//   of an ordered pair: `U > D` is true only when strictly above and can turn true at most once (it
+//   is never strictly below, and an equal day is a tie); `D > U` (and `U < D`) is never true:
+//   false from the first valid day, where a tie is false (requirements 06 "Near-ties").
+// - twoLevels: a fixed level on both sides, any values: neither side ever moves. Checked first,
+//   then identicalOperands; a comparison refused by either gets none of the rules below.
+// - identicalOperands: the same value on both sides (the same indicator, fund, series, length and
+//   method): every day is a tie, so the state never changes.
+// - ownHighLow (C33, requirements 06; docs/indicators.md `high`, `low`): a fund's price compared
+//   with its own N-day high or low. Both include today, so price <= high and price >= low on
+//   every day. Delays are not built yet, so there is never a delay between them.
+// - smaAgainstHighLow: a fund's N-day SMA against its own high (or low) of length >= N, no delay:
+//   the mean of the last N values is never above the maximum of the last M >= N values (never
+//   below the minimum).
+// - highLowPair: one series' N-day high or low against its own M-day high or low (high against
+//   low at any lengths, high against high or low against low at different lengths). A high is
+//   never below a low (both include today), and the longer window's high is never below the
+//   shorter's (its low never above).
+// - drawdownPair: two drawdowns of one series at different lengths (no length counts as the
+//   longest). The longer window's maximum is never below the shorter's, so the longer drawdown is
+//   never above the shorter.
+// - drawdownAgainstReturn: one series' drawdown of length M >= N + 1, or of no length, against its
+//   return of length N. The drawdown's window holds v(t-N), the value the return starts from, so
+//   the drawdown is never above the return (docs/indicators.md formulas).
+// - returnTotalAgainstPlain: one fund's return(N) with totalReturn true against its own return(N)
+//   with totalReturn false. Dividends are never negative (docs/data-pipeline.md index formula
+//   r(t) = (close + dividend) x split / close(t-1) - 1, against the split-adjusted plain close), so
+//   the total return is never below the plain one.
+// - volatilityAgainstDrawdown: any volatility against any drawdown (any funds, series, lengths and
+//   methods): drawdown <= 0 <= volatility on every day.
+// - lengthOne: for these rules an `sma`, `ema`, `high` or `low` of length 1 is read as the price
+//   (same fund and series), and a `drawdown` of length 1 as the level 0 (docs/indicators.md
+//   formulas, exact in float: sma(1) = v / 1, ema(1) has alpha 2 / (1 + 1) = 1, high(1) = low(1)
+//   = v, drawdown(1) = v / v - 1 = 0). When the comparison as written fires none of these rules but
+//   the read one does, it is refused as lengthOne (naming each length-1 operand) instead of the
+//   rule's own code, whose reason would not match what is written. The other rules (the omitted
+//   totalReturn, C26, points bands, band100) read the operands as written: a drawdown(1) is still a
+//   percent-unit operand.
+// - drawdownEdge, volatilityEdge: a drawdown is <= 0 and a volatility >= 0, so a drawdown against
+//   a level of 0 or above, or a volatility against a level of 0 or below, is never crossed. Either
+//   side may hold the level. Only the tolerance 0 parts of the doc's rules: a tolerance on these is
+//   refused below until points bands are built, when the points parts (level + t >= 0, level - t
+//   <= 0) are to be added.
+// - belowFloor: a drawdown or a return is above -100 (each gives no value when a value it reads is
+//   not positive), so against a level of -100 or below it never changes.
+// - pointsBandNotBuilt (requirements 05 "Tolerance semantics", decisions log 2026-11-18 C39, C57):
+//   a tolerance on a comparison where either side is a percent-unit indicator is in percentage
+//   points, but the engine builds every band relative to the reference (engine.ts `compareStep`),
+//   so such a strategy would read differently once points bands are built. Refused until then.
+// - band100 (docs/indicators.md "compare"): a relative band of 100% or more has an edge at 0 or
+//   beyond (ref x (1 - t/100) <= 0 for a positive reference), which a price-type value never
+//   crosses. Only on comparisons with no percent-unit operand (the others have points bands,
+//   refused above while not built).
+//
+// Not here: the drawdown breaker (C69) and delays have no field in the schema yet, so a strategy
+// writing one is refused at parse as an unknown key. C57's buffer limits were settled as no
+// refusal (decisions log 2026-11-18, C39 and C57: no tolerance is refused for its reference's
+// sign).
+import { mayHoldCashBase } from './backtest';
+import {
+  type Comparison,
+  type Operand,
+  PERCENTAGES,
+  PRICE_LEVELS,
+  type Strategy,
+  comparisonsOf,
+} from './schema';
+
+/** The account type every tax regime defines (requirements 05 "Account type"). */
+export const DEFAULT_ACCOUNT = 'taxable';
+
+export type RefusalCode =
+  | 'totalReturnOmitted'
+  | 'trPriceAgainstLevel'
+  | 'twoFunds'
+  | 'plainAgainstTotalReturn'
+  | 'cashBase'
+  | 'account'
+  | 'twoLevels'
+  | 'identicalOperands'
+  | 'ownHighLow'
+  | 'smaAgainstHighLow'
+  | 'highLowPair'
+  | 'drawdownPair'
+  | 'drawdownAgainstReturn'
+  | 'returnTotalAgainstPlain'
+  | 'volatilityAgainstDrawdown'
+  | 'lengthOne'
+  | 'drawdownEdge'
+  | 'volatilityEdge'
+  | 'belowFloor'
+  | 'pointsBandNotBuilt'
+  | 'band100';
+
+/** One refusal: its code (the content key under `strategyCheck`), where it is, and its values. */
+export interface Refusal {
+  code: RefusalCode;
+  /** Where in the strategy (as the schema's paths: `signals.0.members.1.left`); [] for the whole. */
+  path: (string | number)[];
+  values: Record<string, string | number>;
+}
+
+type Indicator = Extract<Operand, { indicator: string }>;
+
+const isIndicator = (o: Operand): o is Indicator => 'indicator' in o;
+const isLevel = (o: Operand): o is { threshold: number } => 'threshold' in o;
+const isPriceType = (o: Operand): o is Indicator =>
+  isIndicator(o) && PRICE_LEVELS.includes(o.indicator);
+const isPercent = (o: Operand): o is Indicator =>
+  isIndicator(o) && PERCENTAGES.includes(o.indicator);
+/** Total return only when written as true; an omitted value reads the plain price (schema). */
+const readsTotalReturn = (o: Indicator) => o.totalReturn === true;
+const lengthOf = (o: Indicator): number | undefined => ('length' in o ? o.length : undefined);
+
+/**
+ * What an operand reads, as one key: two operands with the same key have the same value on every
+ * day. An omitted `totalReturn` reads the plain price and an omitted volatility method `close`
+ * (schema), so they key as written out.
+ */
+function valueKey(o: Operand): string {
+  if (isLevel(o)) return JSON.stringify(['level', o.threshold]);
+  const method = o.indicator === 'volatility' ? ('method' in o && o.method) || 'close' : null;
+  return JSON.stringify([o.indicator, o.ticker, readsTotalReturn(o), lengthOf(o) ?? null, method]);
+}
+
+/** Each comparison of the strategy with its path (a compare signal, or an ensemble's members). */
+function comparisonsWithPaths(s: Strategy): { c: Comparison; path: (string | number)[] }[] {
+  return s.signals.flatMap((x, i) =>
+    x.type === 'compare'
+      ? [{ c: x as Comparison, path: ['signals', i] }]
+      : comparisonsOf(x).map((c, j) => ({ c, path: ['signals', i, 'members', j] })),
+  );
+}
+
+/** A never-change rule that fired: its code and values (where it is: the comparison). */
+type Found = { code: RefusalCode; values: Refusal['values'] };
+
+/** Indicators that equal the price on every day at length 1 (sma, ema, high, low). */
+const PRICE_AT_ONE: readonly string[] = ['sma', 'ema', 'high', 'low'];
+
+/**
+ * An operand as the never-change rules read it (header, lengthOne): a length-1 `sma`, `ema`,
+ * `high` or `low` is the price of the same fund and series, a length-1 `drawdown` the level 0.
+ * Any other operand is returned as it is (the same object).
+ */
+function readAtLengthOne(o: Operand): Operand {
+  if (!isIndicator(o) || lengthOf(o) !== 1) return o;
+  if (PRICE_AT_ONE.includes(o.indicator)) {
+    return o.totalReturn === undefined
+      ? { indicator: 'price', ticker: o.ticker }
+      : { indicator: 'price', ticker: o.ticker, totalReturn: o.totalReturn };
+  }
+  if (o.indicator === 'drawdown') return { threshold: 0 };
+  return o;
+}
+
+/**
+ * The never-change rules (header) on one pair of operands, in rule order. `twoLevels` and
+ * `identicalOperands` come alone.
+ */
+function neverChanges(left: Operand, right: Operand): Found[] {
+  if (isLevel(left) && isLevel(right)) {
+    return [{ code: 'twoLevels', values: { left: left.threshold, right: right.threshold } }];
+  }
+  if (valueKey(left) === valueKey(right)) return [{ code: 'identicalOperands', values: {} }];
+  const out: Found[] = [];
+  const add = (code: RefusalCode, values: Refusal['values'] = {}) => out.push({ code, values });
+  // Same series: one fund, and both on its price or both on its total return. A mixed pair is
+  // refused above (C26 interim); its values are not bounded today, since the stored index starts
+  // at 1.0; once C26 is built the total-return series, ending at today's price, is never above the
+  // price, so the pair is to stay refused as ordered (docs/backlog.md).
+  const sameSeries = (a: Indicator, b: Indicator) =>
+    a.ticker === b.ticker && readsTotalReturn(a) === readsTotalReturn(b);
+  const is = (o: Operand, indicator: string): o is Indicator =>
+    isIndicator(o) && o.indicator === indicator;
+  const isBound = (o: Operand): o is Indicator => is(o, 'high') || is(o, 'low');
+  /** The pair with `first` on one side and a `second` on the other, in that order. */
+  const pair = (
+    first: string,
+    second: (o: Operand) => o is Indicator,
+    series = sameSeries,
+  ): [Indicator, Indicator] | undefined => {
+    if (is(left, first) && second(right) && series(left, right)) return [left, right];
+    if (is(right, first) && second(left) && series(right, left)) return [right, left];
+    return undefined;
+  };
+
+  const priceBound = pair('price', isBound);
+  if (priceBound) {
+    const [, b] = priceBound;
+    add('ownHighLow', { ticker: b.ticker, bound: b.indicator, length: lengthOf(b) ?? '' });
+  }
+  const smaBound = pair('sma', isBound);
+  if (smaBound && (lengthOf(smaBound[1]) ?? 0) >= (lengthOf(smaBound[0]) ?? Infinity)) {
+    const [a, b] = smaBound;
+    add('smaAgainstHighLow', {
+      ticker: a.ticker,
+      length: lengthOf(a) ?? '',
+      bound: b.indicator,
+      boundLength: lengthOf(b) ?? '',
+    });
+  }
+  if (isBound(left) && isBound(right) && sameSeries(left, right)) {
+    add('highLowPair', {
+      ticker: left.ticker,
+      left: left.indicator,
+      leftLength: lengthOf(left) ?? '',
+      right: right.indicator,
+      rightLength: lengthOf(right) ?? '',
+    });
+  }
+  // Two drawdowns of one series: not identical (above), so their lengths differ.
+  if (is(left, 'drawdown') && is(right, 'drawdown') && sameSeries(left, right)) {
+    add('drawdownPair', { ticker: left.ticker });
+  }
+  const isReturn = (o: Operand): o is Indicator => is(o, 'return');
+  const ddReturn = pair('drawdown', isReturn);
+  if (ddReturn) {
+    const [d, r] = ddReturn;
+    const n = lengthOf(r) ?? Infinity;
+    const m = lengthOf(d);
+    if (m === undefined || m >= n + 1) {
+      add('drawdownAgainstReturn', { ticker: d.ticker, returnLength: lengthOf(r) ?? '' });
+    }
+  }
+  // One fund's total return against its own plain return of the same length (not identical, so
+  // the series differ).
+  const sameFundAndLength = (a: Indicator, b: Indicator) =>
+    a.ticker === b.ticker && lengthOf(a) === lengthOf(b);
+  const returns = pair('return', isReturn, sameFundAndLength);
+  if (returns && readsTotalReturn(returns[0]) !== readsTotalReturn(returns[1])) {
+    add('returnTotalAgainstPlain', {
+      ticker: returns[0].ticker,
+      length: lengthOf(returns[0]) ?? '',
+    });
+  }
+  const isDrawdown = (o: Operand): o is Indicator => is(o, 'drawdown');
+  const volDd = pair('volatility', isDrawdown, () => true);
+  if (volDd) {
+    add('volatilityAgainstDrawdown', { volatility: volDd[0].ticker, drawdown: volDd[1].ticker });
+  }
+
+  const against = (indicator: string): number | undefined => {
+    if (is(left, indicator) && isLevel(right)) return right.threshold;
+    if (is(right, indicator) && isLevel(left)) return left.threshold;
+    return undefined;
+  };
+  const dd = against('drawdown');
+  if (dd !== undefined && dd >= 0) add('drawdownEdge', { level: dd });
+  const vol = against('volatility');
+  if (vol !== undefined && vol <= 0) add('volatilityEdge', { level: vol });
+  for (const indicator of ['drawdown', 'return']) {
+    const floor = against(indicator);
+    if (floor !== undefined && floor <= -100) add('belowFloor', { indicator, level: floor });
+  }
+  return out;
+}
+
+/** The refusals of one comparison, in rule order. */
+function comparisonRefusals(c: Comparison, path: (string | number)[]): Refusal[] {
+  const out: Refusal[] = [];
+  const add = (code: RefusalCode, values: Refusal['values'] = {}, at = path) =>
+    out.push({ code, path: at, values });
+  const sides = [
+    ['left', c.left],
+    ['right', c.right],
+  ] as const;
+  for (const [side, o] of sides) {
+    if (isIndicator(o) && o.totalReturn === undefined)
+      add('totalReturnOmitted', {}, [...path, side]);
+  }
+  const { left, right } = c;
+  const either = (f: (a: Operand, b: Operand) => boolean) => f(left, right) || f(right, left);
+
+  // C26 interim.
+  if (either((a, b) => isPriceType(a) && readsTotalReturn(a) && (isLevel(b) || isPercent(b)))) {
+    add('trPriceAgainstLevel');
+  }
+  if (isPriceType(left) && isPriceType(right)) {
+    if (left.ticker !== right.ticker) add('twoFunds', { left: left.ticker, right: right.ticker });
+    if (readsTotalReturn(left) !== readsTotalReturn(right)) add('plainAgainstTotalReturn');
+  }
+
+  // Comparisons that never change: as written, else as read at length 1 (lengthOne).
+  const written = neverChanges(left, right);
+  for (const f of written) add(f.code, f.values);
+  if (written.some((f) => f.code === 'twoLevels' || f.code === 'identicalOperands')) return out;
+  if (written.length === 0 && neverChanges(readAtLengthOne(left), readAtLengthOne(right)).length) {
+    for (const [side, o] of sides) {
+      if (readAtLengthOne(o) !== o && isIndicator(o)) {
+        add('lengthOne', { ticker: o.ticker, indicator: o.indicator }, [...path, side]);
+      }
+    }
+  }
+
+  const t = c.tolerancePct;
+  const percentOperand = isPercent(left) || isPercent(right);
+  if (percentOperand && t > 0) add('pointsBandNotBuilt', { tolerance: t });
+  if (!percentOperand && t >= 100) add('band100', { tolerance: t });
+  return out;
+}
+
+/**
+ * Every refusal of a parsed strategy (none: check and registration may go on to their other
+ * rules). Pure: the same definition always gives the same list, in file order.
+ */
+export function strategyRefusals(s: Strategy): Refusal[] {
+  const out: Refusal[] = [];
+  if (s.account !== DEFAULT_ACCOUNT) {
+    out.push({ code: 'account', path: ['account'], values: { account: s.account } });
+  }
+  if (mayHoldCashBase(s)) out.push({ code: 'cashBase', path: [], values: {} });
+  for (const { c, path } of comparisonsWithPaths(s)) out.push(...comparisonRefusals(c, path));
+  return out;
+}

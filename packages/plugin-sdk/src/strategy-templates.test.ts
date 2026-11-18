@@ -3,7 +3,7 @@
 // return, the volatility one included (spec 2026-11-01 lookback-health, C2). The YAML templates
 // replaced JSON ones (spec 2026-11-01 yaml-strategies); their content is unchanged: the former
 // JSON text is kept here and must read to the same value.
-import { Strategy, comparisonsOf, dependencies } from '@saku/core';
+import { Strategy, comparisonsOf, dependencies, strategyRefusals } from '@saku/core';
 import { findRepoRoot } from '@saku/db/env';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -96,6 +96,12 @@ describe('strategy templates', () => {
     }
   });
 
+  it('no template is refused by strategy check (core `strategyRefusals`)', () => {
+    const files = readdirSync(dir);
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) expect(strategyRefusals(strategy(file)), file).toEqual([]);
+  });
+
   it.each([
     ['setup-1.yaml', SETUP_1_JSON],
     ['spy-buy-and-hold.yaml', BUY_AND_HOLD_JSON],
@@ -123,5 +129,36 @@ describe('strategy templates', () => {
       ['sma', true],
       ['volatility', true],
     ]);
+  });
+});
+
+/**
+ * The YAML sketches of docs/strategy-library.md: each ```yaml block, read as `pnpm strategy check`
+ * reads a file, parses and is not refused by strategy check (core `strategyRefusals`), so no
+ * library strategy is written in a form a new registration would refuse.
+ */
+describe('strategy library sketches', () => {
+  const library = readFileSync(join(findRepoRoot(), 'docs', 'strategy-library.md'), 'utf8');
+  const blocks = [...library.matchAll(/^```yaml\n([\s\S]*?)^```$/gm)].map((m) => m[1]!);
+  /** Blocks that are not a whole strategy, by their first line, each with why (none today). */
+  const NOT_A_STRATEGY: Record<string, string> = {};
+  const sketches = blocks.filter((b) => !(b.split('\n')[0]! in NOT_A_STRATEGY));
+
+  it('finds the sketches, and every exclusion is still in the document', () => {
+    // Every ```yaml fence is read (none missed by the pattern), and there are some.
+    expect(blocks).toHaveLength(library.split('```yaml').length - 1);
+    expect(sketches.length).toBeGreaterThan(0);
+    const firstLines = blocks.map((b) => b.split('\n')[0]);
+    for (const line of Object.keys(NOT_A_STRATEGY)) expect(firstLines).toContain(line);
+  });
+
+  it('every sketch parses and is not refused by strategy check', () => {
+    for (const block of sketches) {
+      const read = parseStrategyFile('sketch.yaml', block);
+      const name = block.split('\n')[0];
+      expect(read, name).not.toHaveProperty('error');
+      if ('error' in read) continue;
+      expect(strategyRefusals(read.strategy), name).toEqual([]);
+    }
   });
 });

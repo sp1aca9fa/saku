@@ -139,7 +139,7 @@ export function signalLookbacks(s: Strategy): Map<string, { bars: number; totalR
       const prev = out.get(o.ticker);
       out.set(o.ticker, {
         bars: Math.max(prev?.bars ?? 0, bars),
-        totalReturn: (prev?.totalReturn ?? false) || o.totalReturn,
+        totalReturn: (prev?.totalReturn ?? false) || o.totalReturn === true,
       });
     }
   }
@@ -251,7 +251,7 @@ function context(bars: Record<string, RawBar[]>) {
     const key = operandKey(o);
     let byDate = values.get(key);
     if (!byDate) {
-      const v = indicatorValues(o, bars[o.ticker]!, series(o.ticker, o.totalReturn));
+      const v = indicatorValues(o, bars[o.ticker]!, series(o.ticker, o.totalReturn === true));
       byDate = new Map(bars[o.ticker]!.map((b, i) => [b.date, v[i]]));
       values.set(key, byDate);
     }
@@ -301,7 +301,7 @@ export function whyUndecided(
         add(`${t}warm_up(${name})`);
         continue;
       }
-      const s = series(o.ticker, o.totalReturn);
+      const s = series(o.ticker, o.totalReturn === true);
       let found = false;
       const fault = (code: string) => {
         found = true;

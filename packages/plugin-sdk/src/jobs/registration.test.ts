@@ -21,6 +21,7 @@ import { describe, expect, it } from 'vitest';
 import {
   RANGE_VOLATILITY_REFUSAL,
   SAME_CLOSE_REFUSAL,
+  refusalLines,
   registrationProblems,
   registrationReport,
   registrationTickers,
@@ -168,13 +169,21 @@ describe('registrationProblems', () => {
     expect(await check(db)).toEqual([]);
     const s = strategy({ safe: 'CASH_BASE' });
     expect(registrationTickers(s)).toEqual(['AAA']);
+    // Refused until the deposit rate before stage D is decided (C111), whatever else holds; the
+    // inputs below are still checked and listed.
+    const c111 = refusalLines(translator('en'), s);
+    expect(c111).toEqual([
+      expect.stringMatching(/^The strategy may hold cash in the base currency/),
+    ]);
     expect(await check(db, s)).toEqual([
       'The strategy may hold CASH_BASE (base-currency cash) and base_currency is not set: pnpm settings set base_currency <code> first.',
+      ...c111,
     ]);
     await setSetting(db, 'base_currency', 'XXX');
     expect(await check(db, s)).toEqual([
       `The strategy may hold CASH_BASE and no XXX deposit rate is in force on ${LAST} (never read as 0): pnpm settings deposit-rate add <ratePct> <from> XXX first.`,
       'The strategy may hold CASH_BASE and no primary FX source is set: its value in USD needs the valuation rate USDXXX.',
+      ...c111,
     ]);
     // A rate in force only after `through` is not in force on it.
     await addDepositRate(db, { ratePct: '0.1', from: '2026-01-09', currency: 'XXX' });
@@ -186,6 +195,7 @@ describe('registrationProblems', () => {
     // The role is there but no rate is known before through's open (09:30 New York).
     const noRate = [
       `The strategy may hold CASH_BASE and no valuation rate USDXXX from fp is known before the open of ${LAST}: run pnpm jobs daily (or check the FX source) first.`,
+      ...c111,
     ];
     expect(await check(db, s)).toEqual(noRate);
     // Published after that open: still not known then.
@@ -202,7 +212,7 @@ describe('registrationProblems', () => {
       rates: [{ pair: 'USDXXX', date: D[2], rate: 149, publishedAt: `${D[2]}T15:00:00Z` }],
       fetchedAt: `${D[2]}T16:00:00Z`,
     });
-    expect(await check(db, s)).toEqual([]);
+    expect(await check(db, s)).toEqual(c111);
     // Said in the install's language whether refused or not: tax on conversion, FX spread scope.
     const report = await registrationReport(db, s, { through: LAST, sessions });
     expect(report.notes).toEqual([translator('en')('registration.cashBaseNote')]);
@@ -260,6 +270,7 @@ describe('registrationProblems', () => {
     });
     expect(await check(db, s)).toEqual([
       `The strategy may hold CASH_BASE and USDXXX of ${D[2]} disagrees with fs1 (fx_match red): run pnpm jobs daily (or check the FX source) first.`,
+      ...refusalLines(translator('en'), s),
     ]);
   });
 
@@ -280,7 +291,7 @@ describe('registrationProblems', () => {
     async (method) => {
       const { db, pass } = await setup();
       await pass();
-      const vol = { indicator: 'volatility', ticker: 'AAA', length: 5, method };
+      const vol = { indicator: 'volatility', ticker: 'AAA', length: 5, method, totalReturn: true };
       const base = strategy();
       const withSignals = (signals: unknown[]) =>
         Strategy.parse({

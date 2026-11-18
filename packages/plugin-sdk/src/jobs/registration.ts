@@ -16,6 +16,9 @@
 //   stale by more than MAX_STALE_DAYS sessions, or disputed by a current secondary). Each missing one refuses. Such a strategy also gets a note (content
 //   `registration.cashBaseNote`): tax on currency conversion is not applied yet, and the FX
 //   spread applies to conversions only.
+// - The strategy check's refusals (core `strategyRefusals`: meanings not settled or not built
+//   yet, comparisons that never change), the same list `pnpm strategy check` gives, in the
+//   install's primary language (content `strategyCheck`).
 // - `same_close` execution is refused: it trades at a close not yet known when the signal is
 //   computed; it exists only for testfol parity tests (05 "Execution model").
 // - A range volatility (parkinson, garman_klass, yang_zhang) is refused: it reads opens, highs
@@ -64,8 +67,9 @@ import {
   isTradingDate,
   mayHoldCashBase,
   parseTicker,
+  strategyRefusals,
 } from '@saku/core';
-import { translator } from '@saku/content';
+import { type Translate, translator } from '@saku/content';
 import { CLOSED_DAY_EVENT, NOT_A_SESSION, type Sessions } from '@saku/data';
 import {
   type Db,
@@ -111,6 +115,17 @@ export function readsRangeVolatility(strategy: Strategy): boolean {
     );
 }
 
+/**
+ * The strategy check's refusals (core `strategyRefusals`), each with where it is in the file, in
+ * `t`'s language; shared by `pnpm strategy check` and registration so both say the same.
+ */
+export function refusalLines(t: Translate, strategy: Strategy): string[] {
+  return strategyRefusals(strategy).map((r) => {
+    const text = t(`strategyCheck.${r.code}`, r.values);
+    return r.path.length ? `${r.path.join('.')}: ${text}` : capitalized(text);
+  });
+}
+
 /** The tickers registration checks: what the strategy reads or holds, its safe state included. */
 export function registrationTickers(strategy: Strategy): string[] {
   const safe = strategy.safeState.holdings
@@ -149,6 +164,8 @@ export async function registrationReport(
 ): Promise<RegistrationReport> {
   const problems: string[] = [];
   const notes: string[] = [];
+  // Said in the install's primary language (content).
+  const t = translator((await getSetting(db, 'primary_language')) ?? 'en');
   if (!(await getSetting(db, 'forward_records_from'))) {
     problems.push(
       'Registration starts a forward record, which opens after the A1 gate: ' +
@@ -159,12 +176,12 @@ export async function registrationReport(
   if ('problem' in costs) problems.push(costs.problem);
   if (mayHoldCashBase(strategy)) {
     problems.push(...(await cashBaseProblems(db, o.through, o.sessions)));
-    // Said in the install's primary language (content), refused or not.
-    const t = translator((await getSetting(db, 'primary_language')) ?? 'en');
+    // Refused or not.
     notes.push(t('registration.cashBaseNote'));
   }
   if (strategy.execution === 'same_close') problems.push(SAME_CLOSE_REFUSAL);
   if (readsRangeVolatility(strategy)) problems.push(RANGE_VOLATILITY_REFUSAL);
+  problems.push(...refusalLines(t, strategy));
 
   const known = new Map((await activeSymbols(db)).map((s) => [s.ticker, s.id]));
   const tickers = registrationTickers(strategy);

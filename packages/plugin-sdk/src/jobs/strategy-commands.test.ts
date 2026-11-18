@@ -1,7 +1,18 @@
-import { Strategy } from '@saku/core';
+import { type Json, Strategy, strategyRefusals } from '@saku/core';
+import { translator } from '@saku/content';
 import { Sessions } from '@saku/data';
-import { finishRun, schema, setSetting, startRun, symbolId, upsertSymbols } from '@saku/db';
+import {
+  finishRun,
+  registerVersion,
+  schema,
+  setSetting,
+  startRun,
+  symbolId,
+  upsertSymbols,
+} from '@saku/db';
+import { refusalNote } from '../cli/version-refusal';
 import { parseVersion } from './forward';
+import { refusalLines } from './registration';
 import { testDb } from '@saku/db/testing';
 import { eq } from 'drizzle-orm';
 import { existsSync, mkdtempSync } from 'node:fs';
@@ -324,5 +335,278 @@ describe('recomputeRecords', () => {
       stderr: [],
     });
     expect(existsSync(join(dir, 'jobs.lock'))).toBe(false);
+  });
+});
+
+// Strategy check refusals (core `strategyRefusals`): refused by `pnpm strategy check` and by
+// registration, never at parse, and never applied to a stored version when it is read.
+describe('strategy check refusals, at check and at registration', () => {
+  const tr = (o: Record<string, unknown>) => ({ ticker: 'AAA', totalReturn: true, ...o });
+  /** The test strategy with one compare signal (AAA while it is true), or other fields. */
+  const written = (o: { compare?: Record<string, unknown>; account?: string; cash?: string }) => ({
+    name: 'Test',
+    account: o.account ?? 'taxable',
+    safeState: { holdings: [{ ticker: 'AAA', weight: 100 }] },
+    evaluation: { frequency: 'daily' },
+    signals: o.compare ? [{ id: 'A', type: 'compare', op: '>', ...o.compare }] : [],
+    allocations: [
+      ...(o.compare
+        ? [{ name: 'In', when: { all: ['A'] }, holdings: [{ ticker: 'AAA', weight: 100 }] }]
+        : []),
+      { name: 'Out', holdings: [{ ticker: o.cash ?? 'CASH_USD', weight: 100 }] },
+    ],
+  });
+  const CASES: [string, ReturnType<typeof written>][] = [
+    [
+      'totalReturnOmitted',
+      written({
+        compare: {
+          left: { indicator: 'volatility', ticker: 'AAA', length: 20 },
+          op: '<',
+          right: { threshold: 25 },
+        },
+      }),
+    ],
+    [
+      'trPriceAgainstLevel',
+      written({ compare: { left: tr({ indicator: 'price' }), right: { threshold: 100 } } }),
+    ],
+    [
+      'twoFunds',
+      written({
+        compare: {
+          left: tr({ indicator: 'price' }),
+          right: tr({ indicator: 'sma', ticker: 'BBB', length: 5 }),
+        },
+      }),
+    ],
+    [
+      'plainAgainstTotalReturn',
+      written({
+        compare: {
+          left: { indicator: 'price', ticker: 'AAA', totalReturn: false },
+          right: tr({ indicator: 'sma', length: 5 }),
+        },
+      }),
+    ],
+    ['cashBase', written({ cash: 'CASH_BASE' })],
+    ['account', written({ account: 'tax_free' })],
+    [
+      'ownHighLow',
+      written({
+        compare: { left: tr({ indicator: 'price' }), right: tr({ indicator: 'high', length: 20 }) },
+      }),
+    ],
+    [
+      'smaAgainstHighLow',
+      written({
+        compare: {
+          left: tr({ indicator: 'sma', length: 20 }),
+          right: tr({ indicator: 'high', length: 50 }),
+        },
+      }),
+    ],
+    [
+      'drawdownEdge',
+      written({ compare: { left: tr({ indicator: 'drawdown' }), right: { threshold: 0 } } }),
+    ],
+    [
+      'volatilityEdge',
+      written({
+        compare: {
+          left: tr({ indicator: 'volatility', length: 20 }),
+          op: '<',
+          right: { threshold: 0 },
+        },
+      }),
+    ],
+    [
+      'belowFloor',
+      written({
+        compare: { left: tr({ indicator: 'return', length: 5 }), right: { threshold: -100 } },
+      }),
+    ],
+    [
+      'pointsBandNotBuilt',
+      written({
+        compare: {
+          left: tr({ indicator: 'volatility', length: 20 }),
+          op: '<',
+          right: { threshold: 20 },
+          tolerancePct: 25,
+        },
+      }),
+    ],
+    [
+      'highLowPair',
+      written({
+        compare: {
+          left: tr({ indicator: 'high', length: 50 }),
+          right: tr({ indicator: 'low', length: 20 }),
+        },
+      }),
+    ],
+    [
+      'identicalOperands',
+      written({
+        compare: {
+          left: tr({ indicator: 'sma', length: 5 }),
+          right: tr({ indicator: 'sma', length: 5 }),
+        },
+      }),
+    ],
+    ['twoLevels', written({ compare: { left: { threshold: 5 }, right: { threshold: 3 } } })],
+    [
+      'volatilityAgainstDrawdown',
+      written({
+        compare: {
+          left: tr({ indicator: 'volatility', length: 20 }),
+          right: tr({ indicator: 'drawdown', ticker: 'BBB' }),
+        },
+      }),
+    ],
+    [
+      'drawdownPair',
+      written({
+        compare: {
+          left: tr({ indicator: 'drawdown', length: 20 }),
+          right: tr({ indicator: 'drawdown', length: 50 }),
+        },
+      }),
+    ],
+    [
+      'drawdownAgainstReturn',
+      written({
+        compare: {
+          left: tr({ indicator: 'drawdown', length: 21 }),
+          op: '<',
+          right: tr({ indicator: 'return', length: 20 }),
+        },
+      }),
+    ],
+    [
+      'returnTotalAgainstPlain',
+      written({
+        compare: {
+          left: tr({ indicator: 'return', length: 20 }),
+          right: { indicator: 'return', ticker: 'AAA', length: 20, totalReturn: false },
+        },
+      }),
+    ],
+    [
+      'lengthOne',
+      written({
+        compare: { left: tr({ indicator: 'sma', length: 1 }), right: tr({ indicator: 'price' }) },
+      }),
+    ],
+    [
+      'band100',
+      written({
+        compare: {
+          left: tr({ indicator: 'price' }),
+          right: tr({ indicator: 'sma', length: 5 }),
+          tolerancePct: 150,
+        },
+      }),
+    ],
+  ];
+  const en = translator('en');
+
+  it.each(CASES)('%s: refused at check and registration, still parses', async (code, w) => {
+    const s = Strategy.parse(w);
+    const refusals = strategyRefusals(s);
+    expect(refusals.map((r) => r.code)).toEqual([code]);
+    const lines = refusalLines(en, s);
+    // The reason in the content, with its values, after where it is (none: the whole strategy).
+    const text = en(`strategyCheck.${code}`, refusals[0]!.values);
+    expect(lines).toEqual([
+      refusals[0]!.path.length
+        ? `${refusals[0]!.path.join('.')}: ${text}`
+        : text.replace(/^./, (c) => c.toUpperCase()),
+    ]);
+    expect(lines[0]).not.toMatch(/[{}]/);
+    const db = await passed();
+    const checked = await checkStrategy(db, s);
+    expect(checked.exitCode).toBe(1);
+    // Not called valid while refused.
+    expect(checked.stdout).toContainEqual(expect.stringMatching(/^Test: depends on /));
+    expect(checked.stderr).toEqual([`${en('strategyCheck.refused')}\n- ${lines[0]}`]);
+    // With --registration: among the reasons register would give.
+    const preview = await checkStrategy(db, s, { through: D[3], sessions, lockDir: lockDir() });
+    expect(preview.exitCode).toBe(1);
+    expect(preview.stderr[0]).toContain(`\n- ${lines[0]}`);
+    const out = await registerStrategy(db, {
+      strategy: s,
+      ownerId: null,
+      through: D[3],
+      sessions,
+      lockDir: lockDir(),
+    });
+    expect(out.exitCode).toBe(1);
+    expect(out.stderr[0]).toMatch(/^Not registered:\n/);
+    expect(out.stderr[0]).toContain(`\n- ${lines[0]}`);
+    expect(await db.select().from(schema.strategyVersions)).toHaveLength(0);
+  });
+
+  it('names where it is and says it in the install language', async () => {
+    const s = Strategy.parse(CASES[0]![1]);
+    expect(refusalLines(en, s)).toEqual([
+      `signals.0.left: ${en('strategyCheck.totalReturnOmitted')}`,
+    ]);
+    // A refusal of the whole strategy has no path and starts with a capital.
+    expect(refusalLines(en, Strategy.parse(written({ cash: 'CASH_BASE' })))).toEqual([
+      expect.stringMatching(/^The strategy may hold cash in the base currency \(CASH_BASE\)/),
+    ]);
+    const db = await passed();
+    await setSetting(db, 'primary_language', 'ja');
+    const ja = translator('ja');
+    expect((await checkStrategy(db, s)).stderr).toEqual([
+      `${ja('strategyCheck.refused')}\n- signals.0.left: ${ja('strategyCheck.totalReturnOmitted')}`,
+    ]);
+    expect(ja('strategyCheck.totalReturnOmitted')).not.toBe(en('strategyCheck.totalReturnOmitted'));
+  });
+
+  it('a tolerance on a percentage: refused with why (points bands not built), in en and ja', () => {
+    const s = Strategy.parse(CASES.find(([c]) => c === 'pointsBandNotBuilt')![1]);
+    expect(refusalLines(en, s)).toEqual([
+      'signals.0: a tolerance of 25 is set on a comparison of a percentage (return, volatility ' +
+        'or drawdown). Such a tolerance is to be in percentage points, which is not built yet: ' +
+        'today every band is relative to the reference, so the strategy would be read ' +
+        'differently once points bands are built. Refused until then; use a tolerance of 0 on ' +
+        'this comparison.',
+    ]);
+    const ja = translator('ja');
+    expect(refusalLines(ja, s)).toEqual([
+      `signals.0: ${ja('strategyCheck.pointsBandNotBuilt', { tolerance: 25 })}`,
+    ]);
+    expect(refusalLines(ja, s)[0]).toContain('許容幅 25');
+    expect(refusalLines(ja, s)[0]).toContain('まだ実装されていません');
+  });
+
+  it('lists every refusal at once, with the unknown costs', async () => {
+    const db = await passed();
+    await db.delete(schema.appSettings).where(eq(schema.appSettings.key, 'broker_costs'));
+    const s = Strategy.parse({ ...CASES[1]![1], account: 'other' });
+    const out = await checkStrategy(db, s);
+    expect(out.exitCode).toBe(1);
+    expect(out.stderr).toEqual([
+      expect.stringMatching(/^Costs not known: /),
+      `${en('strategyCheck.refused')}\n${refusalLines(en, s)
+        .map((l) => `- ${l}`)
+        .join('\n')}`,
+    ]);
+    expect(refusalLines(en, s)).toHaveLength(2);
+  });
+
+  it('a stored version is never refused when it is read', async () => {
+    const db = await passed();
+    // Registered before these rules (or written to the table directly): each still parses as
+    // stored, with no refusal note in `pnpm strategy list`.
+    for (const [, w] of CASES) {
+      const v = await registerVersion(db, { ownerId: null, name: 'Old', strategy: w as Json });
+      const read = parseVersion(v);
+      expect(read).toHaveProperty('strategy');
+      expect(refusalNote(v)).toBeUndefined();
+    }
   });
 });

@@ -5,11 +5,12 @@
 // and exits with the code.
 import { type Strategy, type TradingDate, dependencies } from '@saku/core';
 import type { Sessions } from '@saku/data';
-import { type Db, registerVersion } from '@saku/db';
+import { translator } from '@saku/content';
+import { type Db, getSetting, registerVersion } from '@saku/db';
 import { annotateStandInCorrections, recompute } from './forward';
 import { costsLine, effectiveCosts } from './costs';
 import { lock } from './lock';
-import { registrationReport } from './registration';
+import { refusalLines, registrationReport } from './registration';
 
 export interface CommandOutput {
   exitCode: 0 | 1;
@@ -81,9 +82,11 @@ export function previewRegistration(db: Db, o: RegistrationInput): Promise<Comma
 
 /**
  * `pnpm strategy check` after the file's summary: the costs it would run with and whether it is
- * valid. Unknown costs (a cost omitted with no usable `broker_costs`) exit 1, never read as 0.
- * With `registration`, every reason register would refuse is listed (`previewRegistration`), the
- * unknown costs among them, and the exit is 1 when there is any.
+ * valid. Unknown costs (a cost omitted with no usable `broker_costs`) exit 1, never read as 0, and
+ * so does any refusal of the strategy check (core `strategyRefusals`: the strategy parses, but its
+ * meaning is not settled or not built yet, or a comparison can never change). With
+ * `registration`, every reason register would refuse is listed (`previewRegistration`), the
+ * unknown costs and the refusals among them, and the exit is 1 when there is any.
  */
 export async function checkStrategy(
   db: Db,
@@ -92,16 +95,20 @@ export async function checkStrategy(
 ): Promise<CommandOutput> {
   const costs = await effectiveCosts(db, strategy);
   const known = !('problem' in costs);
+  const t = translator((await getSetting(db, 'primary_language')) ?? 'en');
+  const refusals = refusalLines(t, strategy);
   const lines = known
     ? [
         costsLine(costs),
-        `${strategy.name}: valid; depends on ${dependencies(strategy).join(', ')}.`,
+        `${strategy.name}: ${refusals.length ? '' : 'valid; '}depends on ${dependencies(strategy).join(', ')}.`,
       ]
     : [];
   if (!registration) {
-    return known
-      ? { exitCode: 0, stdout: lines, stderr: [] }
-      : refused(`Costs not known: ${(costs as { problem: string }).problem}`);
+    const stderr = [
+      ...(known ? [] : [`Costs not known: ${(costs as { problem: string }).problem}`]),
+      ...(refusals.length ? [`${t('strategyCheck.refused')}\n${problemList(refusals)}`] : []),
+    ];
+    return { exitCode: stderr.length ? 1 : 0, stdout: lines, stderr };
   }
   const out = await previewRegistration(db, { strategy, ...registration });
   // The preview repeats the costs line when ready; printed once.
