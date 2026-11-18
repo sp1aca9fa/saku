@@ -88,7 +88,8 @@ export interface PluginInfo {
    * Bar sources sending adjusted closes: their relative rounding, i.e. how far apart two fetches'
    * ratios (new / stored) of one real factor can be. A change within it is stored without a
    * re-adjustment event, and dates within it of an event's factor share that event. Default
-   * 1e-9 (double precision); at most 1e-5 (below the smallest real re-adjustment). State the
+   * 1e-9 (for unrounded values; double precision itself rounds near 1e-16); at most 1e-5 (below
+   * the smallest real re-adjustment, 0.01 on a 500 share is 2e-5). State the
    * provider's precision it rests on next to the value.
    */
   adjCloseRounding?: number;

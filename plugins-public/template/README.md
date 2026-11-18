@@ -31,5 +31,5 @@ sources" in `docs/plugins.md`).
 - `src/example-tax-fx.ts`: the source (no key; the answer's shape checked, values left to core)
 - `fixtures/rates-usdxts.json`: the bank's answer (one day without an ask: left out, never 0)
 - `fixtures/examplia-tax-fx-faults.json`: faults injected one at a time (a rate of 0 or below,
-  buy below mid, mid below sell, a missing or impossible date, another pair), each refused
+  buy below mid, mid below sell, a missing or impossible date, a publication stamp without a time of day, another pair), each refused
 - `test/example-tax-fx.test.ts`: the test
