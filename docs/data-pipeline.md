@@ -9,7 +9,7 @@ How data gets from the sources into Saku and how it is checked. Requirements: `d
 3. **Ingest** (`plugin-sdk/jobs/ingest.ts`): every bar source in turn, for every active symbol, the target and the 10 sessions before it (11 sessions); then series (FRED `DTB3`, `SP500`) and FX (`USD` + base currency) from every source that supports the pair; then issuer data (layer D) from every issuer source with a role, for each active symbol it supports.
 4. **Store** (`db/market.ts`): see Storage below.
 5. **Verify** (`plugin-sdk/jobs/verify.ts`): canonical bars from the primary with our adjusted series; layers A-D; results stored.
-6. **Backup** after every daily run, complete or not; then the stamp and the healthchecks.io ping, only when the run is complete: every source answered for every item (issuer sources aside: best effort, below) and every other step succeeded (a failed timestamp or an alert not delivered also makes it incomplete; each section names its causes). A re-check run never pings; the day's own run does.
+6. **Backup** after every daily run, complete or not; then the stamp and the healthchecks.io ping, only when the run is complete: every source answered for every item (issuer sources aside: best effort, below) and every other step succeeded (a failed timestamp or an alert not delivered also makes it incomplete, except before the A1 gate an undelivered disk-space alert, which is only logged; each section names its causes). A re-check run never pings; the day's own run does.
 
 `pnpm bootstrap` fetches full history (from each symbol's inception, never before 1990-01-01, within each plan's history limit) and checks it; `pnpm checks` reruns the checks over full history.
 
@@ -42,7 +42,7 @@ A source that refuses (403, 429, a challenge page) or would pass 80% of a declar
 
 ## Our adjusted series
 
-A forward-accumulated total-return index, 1.0 on the first date (decided, C26, not built yet: the series will end at today's price instead, `docs/indicators.md` "Series"):
+A forward-accumulated total-return index, 1.0 on the first date (decided, C26, not built yet: the series will end at today's price instead, `docs/indicators.md` "Series"; a choice: by a scale applied when it is read, so the stored index stays as below and incremental and full recomputation still agree exactly):
 
     r(t) = (close(t) + dividend(t)) * split(t) / close(t-1) - 1,   index(t) = index(t-1) * (1 + r(t))
 

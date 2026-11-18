@@ -11,14 +11,15 @@
 |---|---|---|
 | A1 | Data spike (gate) | in progress (server run) |
 | A2 | Thin slice (forward records start) | in development (allowed during A1's observation window, see stage-a) |
-| A3 | Hardened pipeline | in development (synthetic and stored data only, nothing live before the A1 gate) |
+| A3 | Hardened pipeline | in development (its jobs run on the server; no registration, forward records or alerts before the A1 gate other than a failed run, a failed self-update and disk space) |
 | B | Evidence engine | in development (synthetic and stored data only; nothing goes live before stage A's gates, see the decisions log 2026-11-01) |
-| C-F | See `stages/` | not started |
+| C | Decision layer | in development (synthetic and stored data only; nothing goes live before stage A's gates, see the decisions log 2026-11-01) |
+| D-F | See `stages/` | not started |
 
 ## Global constraints (apply to every task)
 - Pillars in priority order: Reliability, Evidence, Decision clarity, Accessibility, Honesty and protection.
-- **Nothing particular to one country, provider, broker, language or person is hardcoded in core.** It is a plug-in (15) or an admin setting (12). Core code, the database and docs are in US English; the app can run in any two languages, none of them English (08).
-- Never present a normal signal on doubtful data: yellow warns, red switches to the strategy's declared safe state (04).
+- **Nothing particular to one country, provider, broker, language or person is hardcoded in core.** It is a plug-in (15) or an admin setting (12). Core code, the database and docs are in US English; the app runs in any two languages, neither of which has to be English (08).
+- Never present a normal signal on doubtful data: yellow warns, red switches to the strategy's declared safe state (04; decided, C50, not built yet: on a red day where the sources disagree, if every candidate value gives the same allocation and holdings, that signal goes out with the strategy shown orange while the day stays red; missing, stale or impossible data stay red).
 - Default execution is next-day; same-close execution is only for testfol parity tests (05).
 - A closed, self-hosted app for a few accounts (a family); everyone brings their own data. Personal project; PolyForm Noncommercial 1.0.0; no paid service unless the owner approves.
 
