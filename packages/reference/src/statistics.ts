@@ -10,7 +10,7 @@
 // blocks for every combination.
 
 import type { RefEquitySample, RefNoValueReason } from './metrics';
-import { REF_DISPERSION_FLOOR, REF_MIN_RETURNS } from './metrics';
+import { REF_DISPERSION_FLOOR, REF_MIN_RETURNS, refCheckCurrency } from './metrics';
 
 // ---- Results ----
 
@@ -277,13 +277,6 @@ export interface RefAlignedRows {
 export interface RefDates {
   firstDate: string;
   lastDate: string;
-}
-
-/** Throws unless `currency` is three capital letters (ISO 4217's form): missing is a caller error. */
-export function refCheckCurrency(currency: unknown, name: string): void {
-  if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) {
-    throw new Error(`reference: ${name} needs one ISO 4217 currency`);
-  }
 }
 
 /**

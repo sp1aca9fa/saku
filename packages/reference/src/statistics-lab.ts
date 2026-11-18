@@ -5,6 +5,7 @@
 import type { RefBar } from './index';
 import {
   REF_DISPERSION_FLOOR,
+  refCheckCurrency,
   refDays,
   refMetrics,
   type RefEquitySample,
@@ -16,7 +17,6 @@ import {
   type RefCashReturn,
   type RefCurrencySeries,
   refCheckCash,
-  refCheckCurrency,
   refCheckSameCurrency,
   refCheckEquity,
   refIsRealDate,
@@ -84,9 +84,10 @@ function cutFold(
  */
 function foldSharpe(
   series: RefEquitySample[],
+  currency: string,
   cash: (date: string) => number | undefined,
 ): RefMetric<number> {
-  const m = refMetrics({ points: series, cashReturn: cash }).sharpe;
+  const m = refMetrics({ currency, points: series, cashReturn: cash }).sharpe;
   if (!m.ok && m.reason !== 'noDispersion') return m;
   let still = true;
   for (let i = 1; i < series.length && still; i++) {
@@ -144,8 +145,8 @@ export function refWalkForward(input: {
     const mine = cutFold(pts, B[q]!, B[q + 1]!, first, last);
     const theirs = cutFold(input.benchmark.equity, B[q]!, B[q + 1]!, first, last);
     // The reader is called on its object: a class-based reader keeps its `this`.
-    const strategy = foldSharpe(mine.series, (d) => input.cashReturn.at(d));
-    const benchmark = foldSharpe(theirs.series, (d) => input.cashReturn.at(d));
+    const strategy = foldSharpe(mine.series, input.currency, (d) => input.cashReturn.at(d));
+    const benchmark = foldSharpe(theirs.series, input.currency, (d) => input.cashReturn.at(d));
     let beat: boolean | undefined;
     if (strategy.ok && benchmark.ok) {
       measured++;

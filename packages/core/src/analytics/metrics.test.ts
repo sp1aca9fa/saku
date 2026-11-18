@@ -6,11 +6,15 @@ import {
   type EquitySample,
   METRIC_IDS,
   type Metric,
+  type MetricsInput,
   type MetricsPoint,
   calendarDays,
   fiveYearsBefore,
-  metrics,
+  metrics as metricsIn,
 } from './metrics';
+
+/** The metrics of `input` in USD (cases where the currency is not what is tested). */
+const metrics = (input: Omit<MetricsInput, 'currency'>) => metricsIn({ currency: 'USD', ...input });
 
 const DAY = 86_400_000;
 /** `count` dates one calendar day apart from `start`. */
@@ -71,6 +75,28 @@ describe('metrics: input', () => {
     );
   });
 
+  it('needs a currency (ISO 4217, three capital letters) and repeats it', () => {
+    const ok = curve([0.01]);
+    expect(metricsIn({ currency: 'EUR', points: ok }).currency).toBe('EUR');
+    // A caller error throws before any no-value reason (here tooShort: one point).
+    for (const currency of [undefined, '', 'usd', 'US', 'USDX', 'U5D', null, 840]) {
+      expect(() =>
+        metricsIn({ currency: currency as unknown as string, points: ok.slice(0, 1) }),
+      ).toThrow(/currency .* is not an ISO 4217 code/);
+    }
+    expect(() => metricsIn({ points: ok } as unknown as MetricsInput)).toThrow('ISO 4217');
+    // Every metric no value still says its currency.
+    expect(metricsIn({ currency: 'JPY', points: [] }).currency).toBe('JPY');
+  });
+
+  it('an unknown equity is refused before metrics run (priced points only, never 0)', () => {
+    const points = [
+      { date: '2024-01-02', equity: 1 },
+      { date: '2024-01-03', equity: null as unknown as number },
+    ];
+    expect(() => metrics({ points })).toThrow('equity on 2024-01-03 is not a finite number');
+  });
+
   it('empty, one point and a wiped-out curve give no value at all', () => {
     for (const points of [[], curve([])]) {
       const m = metrics({ points, benchmarks: { B: curve([0.01]) } });
@@ -89,7 +115,8 @@ describe('metrics: input', () => {
 
   it('returns every metric of the set', () => {
     const m = metrics({ points: curve([0.01]) });
-    expect(Object.keys(m).sort()).toEqual([...METRIC_IDS].sort());
+    expect(Object.keys(m).sort()).toEqual([...METRIC_IDS, 'currency'].sort());
+    expect(m.currency).toBe('USD');
   });
 
   it('counts calendar days and steps five years back', () => {
@@ -514,5 +541,37 @@ describe('metrics: trading', () => {
       i === 2 ? { ...p, weights: { SPY: 0.5, CASH_BASE: 0.5 } } : p,
     );
     expect(v(metrics({ points: base }).averageExposure)).toBeCloseTo(3.5 / 3, 14);
+  });
+
+  it('average exposure: {} counts 0 only before the first trade', () => {
+    const points = [
+      day('2024-01-01', false, {}), // 0: before the first trade
+      day('2024-01-02', false, {}), // 0
+      day('2024-01-03', true, { SPY: 1 }), // 1
+      day('2024-01-04', false, { SPY: 1 }),
+    ];
+    expect(v(metrics({ points }).averageExposure)).toBeCloseTo(1 / 3, 15);
+    // {} on the traded point or after it: holdings unknown, never 0.
+    const onTrade = points.map((p, j) => (j === 2 ? { ...p, weights: {} } : p));
+    expect(reason(metrics({ points: onTrade }).averageExposure)).toBe('holdingsMissing');
+    const later = [...points, day('2024-01-05', false, {}), day('2024-01-08', false, {})];
+    expect(reason(metrics({ points: later }).averageExposure)).toBe('holdingsMissing');
+    // A traded flag missing (or not a boolean) at or before the {}: unknown, holdingsMissing.
+    const unflagged = points.map((p, j) =>
+      j === 0 ? { date: p.date, equity: 1, weights: {} } : p,
+    );
+    expect(reason(metrics({ points: unflagged }).averageExposure)).toBe('holdingsMissing');
+    const odd = points.map((p, j) => (j === 1 ? { ...p, traded: 'no' as unknown as boolean } : p));
+    expect(reason(metrics({ points: odd }).averageExposure)).toBe('holdingsMissing');
+    // The last point's {} earns nothing and is not read.
+    const lastEmpty = points.map((p, j) => (j === 3 ? { ...p, weights: {} } : p));
+    expect(v(metrics({ points: lastEmpty }).averageExposure)).toBeCloseTo(1 / 3, 15);
+  });
+
+  it('average exposure: an inverse ticker (L < 0) is refused, holdingsMissing', () => {
+    for (const ticker of ['SH?L=-1', 'SDS?L=-2&E=0.9', 'X?E=0.5&L=-3']) {
+      const points = [day('2024-01-01', true, { [ticker]: 1 }), day('2024-01-02', false, {})];
+      expect(reason(metrics({ points }).averageExposure)).toBe('holdingsMissing');
+    }
   });
 });

@@ -1088,6 +1088,43 @@ describe('reference walk-forward folds', () => {
     expect(byClass.measured).toBe(3);
   });
 
+  it('reads the cash per step at its end date; unknown there is cashRateMissing, never 0', () => {
+    const asked: string[] = [];
+    refWalkForward({
+      currency: 'XYZ',
+      points: cs(pts),
+      benchmark: cs(pts),
+      cashReturn: cr((d) => {
+        if (!asked.includes(d)) asked.push(d);
+        return cash(d);
+      }),
+    });
+    expect([...asked].sort()).toEqual(pts.slice(1).map((p) => p.date));
+    // 2020-12-31 ends fold 1's first step (from 2020-12-30, fold 0's last point).
+    for (const bad of [undefined, Number.NaN, -Infinity]) {
+      const w = value(
+        refWalkForward({
+          currency: 'XYZ',
+          points: cs(pts),
+          benchmark: cs(pts),
+          cashReturn: cr((d) => (d === '2020-12-31' ? bad : cash(d))),
+        }),
+      );
+      expect(w.folds.map((f) => reason(f.strategy))).toEqual(['value', 'cashRateMissing', 'value']);
+    }
+  });
+
+  it('a point without a value (equity null) throws in either series', () => {
+    const holed = pts.map((p, i) => (i === 500 ? { date: p.date, equity: null } : p));
+    const base = { currency: 'XYZ', cashReturn: cr(cash) };
+    expect(() =>
+      refWalkForward({ ...base, points: cs(holed as RefEquitySample[]), benchmark: cs(pts) }),
+    ).toThrow();
+    expect(() =>
+      refWalkForward({ ...base, points: cs(pts), benchmark: cs(holed as RefEquitySample[]) }),
+    ).toThrow();
+  });
+
   it('cuts equal calendar spans, each fold starting from the last point before it', () => {
     const w = value(
       refWalkForward({
@@ -1103,7 +1140,8 @@ describe('reference walk-forward folds', () => {
       ['2021-12-31', '2022-12-31'],
     ]);
     const cut = (from: number, to: number) => pts.slice(from, to);
-    const sharpe = (s: RefEquitySample[]) => refMetrics({ points: s, cashReturn: cash }).sharpe;
+    const sharpe = (s: RefEquitySample[]) =>
+      refMetrics({ currency: 'XYZ', points: s, cashReturn: cash }).sharpe;
     // Fold 0: indexes 0 .. 364; fold 1: 364 .. 729; fold 2: 729 .. 1095.
     expect(w.folds[0]!.strategy).toEqual(sharpe(cut(0, 365)));
     expect(w.folds[1]!.strategy).toEqual(sharpe(cut(364, 730)));

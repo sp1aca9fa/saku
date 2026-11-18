@@ -1,7 +1,17 @@
 // Hand-computed checks of the reference metrics (docs/analytics.md "Metrics"). Expected values
 // are closed forms worked out by hand from the contract's formulas, never read from the code.
 import { describe, expect, it } from 'vitest';
-import { refDays, refMetrics, type RefMetric, type RefMetricsPoint } from './metrics';
+import {
+  refDays,
+  refMetrics as refMetricsIn,
+  type RefMetric,
+  type RefMetricsInput,
+  type RefMetricsPoint,
+} from './metrics';
+
+/** The metrics of `input` in USD (cases where the currency is not what is tested). */
+const refMetrics = (input: Omit<RefMetricsInput, 'currency'>) =>
+  refMetricsIn({ currency: 'USD', ...input });
 
 /** `count` consecutive calendar days from `start` (the metrics do not need weekdays). */
 const dayList = (start: string, count: number): string[] => {
@@ -63,10 +73,24 @@ describe('reference metrics: input rules', () => {
     expect(() => refMetrics({ points: [{ date: '2024-02-29', equity: 1 }] })).not.toThrow();
   });
 
+  it('needs a currency (three capital letters), refused before any reason, and repeats it', () => {
+    expect(refMetricsIn({ currency: 'EUR', points: two }).currency).toBe('EUR');
+    expect(refMetricsIn({ currency: 'EUR', points: [] }).currency).toBe('EUR');
+    for (const currency of [undefined, null, '', 'usd', 'US', 'USDX', 'Usd', 840]) {
+      // One point would be tooShort: the caller error comes first.
+      expect(() =>
+        refMetricsIn({ currency: currency as unknown as string, points: two.slice(0, 1) }),
+      ).toThrow(/ISO 4217/);
+    }
+    expect(() => refMetricsIn({ points: two } as unknown as RefMetricsInput)).toThrow(/ISO 4217/);
+  });
+
   it('gives tooShort for every metric with 0 or 1 point, before a wiped-out curve', () => {
     for (const points of [[], [{ date: '2024-01-02', equity: 0 }]]) {
       const res = refMetrics({ points, benchmarks: { X: [] } });
+      expect(res.currency).toBe('USD');
       for (const [key, m] of Object.entries(res)) {
+        if (key === 'currency') continue;
         if (key === 'beta' || key === 'correlation') {
           expect(m).toEqual({ X: { ok: false, reason: 'tooShort' } });
         } else expect(m).toEqual({ ok: false, reason: 'tooShort' });
@@ -83,6 +107,7 @@ describe('reference metrics: input rules', () => {
       benchmarks: { X: [] },
     });
     for (const [key, m] of Object.entries(res)) {
+      if (key === 'currency') continue;
       if (key === 'beta' || key === 'correlation') {
         expect(m).toEqual({ X: { ok: false, reason: 'equityNotPositive' } });
       } else expect(m).toEqual({ ok: false, reason: 'equityNotPositive' });
@@ -475,16 +500,28 @@ describe('reference metrics: holdings', () => {
   });
 
   it('average exposure: net weight x L over points 0 .. n-2', () => {
-    const r = refMetrics({
-      points: [
-        { date: '2024-01-02', equity: 1, weights: { SPY: 0.5, 'SPY?L=3&E=0.9': 0.5 } },
-        { date: '2024-01-03', equity: 1, weights: { CASH_USD: 0.5, CASH_BASE: 0.5 } },
-        { date: '2024-01-04', equity: 1, weights: { 'QQQ?E=0.9&L=0.5': 1 } },
-        { date: '2024-01-05', equity: 1, weights: {} },
-        { date: '2024-01-08', equity: 1 }, // the last point's weights are not needed
-      ],
-    });
-    close(value(r.averageExposure), (2 + 0 + 0.5 + 0) / 4);
+    const pts: RefMetricsPoint[] = [
+      { date: '2024-01-02', equity: 1, traded: false, weights: {} }, // before the first trade: 0
+      { date: '2024-01-03', equity: 1, traded: true, weights: { SPY: 0.5, 'SPY?L=3&E=0.9': 0.5 } },
+      { date: '2024-01-04', equity: 1, traded: false, weights: { CASH_USD: 0.5, CASH_BASE: 0.5 } },
+      { date: '2024-01-05', equity: 1, traded: true, weights: { 'QQQ?E=0.9&L=0.5': 1 } },
+      { date: '2024-01-08', equity: 1, traded: false }, // the last point's weights are not needed
+    ];
+    const r = refMetrics({ points: pts });
+    close(value(r.averageExposure), (0 + 2 + 0 + 0.5) / 4);
+    // {} on or after the first trade is a point whose holdings are unknown.
+    for (const i of [1, 2, 3]) {
+      const after = pts.map((p, j) => (j === i ? { ...p, weights: {} } : p));
+      expect(reason(refMetrics({ points: after }).averageExposure)).toBe('holdingsMissing');
+    }
+    // {} with no traded flag at or before it: whether it is before the first trade is unknown.
+    const noFlag = pts.map((p, j) => (j === 0 ? { date: p.date, equity: 1, weights: {} } : p));
+    expect(reason(refMetrics({ points: noFlag }).averageExposure)).toBe('holdingsMissing');
+    // A missing flag only after the {} leaves it before the first trade.
+    const laterNoFlag = pts.map((p, j) =>
+      j === 2 ? { date: p.date, equity: 1, weights: p.weights } : p,
+    );
+    close(value(refMetrics({ points: laterNoFlag }).averageExposure), (0 + 2 + 0 + 0.5) / 4);
     const missing = refMetrics({
       points: [
         { date: '2024-01-02', equity: 1 },
@@ -506,6 +543,8 @@ describe('reference metrics: holdings', () => {
       'X?l=2',
       'X?L=0',
       'SH?E=0.9&L=-1',
+      'SH?L=-1',
+      'SDS?L=-2.5',
       'X?E=-1',
       'CASH_USD?L=2',
       'CASH_BASE?E=0.1',

@@ -9,6 +9,7 @@ import {
   MIN_SPAN_DAYS,
   type Metric,
   calendarDays,
+  checkCurrency,
   checkSeries,
   metrics,
 } from './metrics';
@@ -16,7 +17,6 @@ import {
   type CashReturn,
   type CurrencySeries,
   checkCashReturn,
-  checkCurrency,
   checkSameCurrency,
 } from './overfitting';
 import { type Statistic, nearTie, noValue, ok } from './statistic';
@@ -75,8 +75,12 @@ function foldSeries(
  * choice), so `beat` compares it. Only the `noDispersion` of "Metrics" (or a value from rounding
  * just above the floor) is replaced; any other no-value reason stands.
  */
-function foldSharpe(series: readonly EquitySample[], at: CashReturn['at']): Metric<number> {
-  const sharpe = metrics({ points: series, cashReturn: at }).sharpe;
+function foldSharpe(
+  series: readonly EquitySample[],
+  currency: string,
+  at: CashReturn['at'],
+): Metric<number> {
+  const sharpe = metrics({ currency, points: series, cashReturn: at }).sharpe;
   if (!sharpe.ok && sharpe.reason !== 'noDispersion') return sharpe;
   for (let i = 1; i < series.length; i++) {
     // Excess return as "Metrics": r_i - c_i (known here: an unknown one is cashRateMissing).
@@ -135,8 +139,8 @@ export function walkForward(input: {
     const s = foldSeries(points, bounds[q]!, bounds[q + 1]!, q === 0, last);
     const b = foldSeries(benchmark, bounds[q]!, bounds[q + 1]!, q === 0, last);
     // Called as a method, so a reader that uses `this` (a class instance) keeps it.
-    const strategy = foldSharpe(s.series, (d) => input.cashReturn.at(d));
-    const bench = foldSharpe(b.series, (d) => input.cashReturn.at(d));
+    const strategy = foldSharpe(s.series, input.currency, (d) => input.cashReturn.at(d));
+    const bench = foldSharpe(b.series, input.currency, (d) => input.cashReturn.at(d));
     folds.push({
       start: bounds[q]!,
       end: s.own.at(-1)?.date,

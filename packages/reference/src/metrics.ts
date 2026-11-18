@@ -14,14 +14,17 @@ export interface RefEquitySample {
 }
 
 export interface RefMetricsPoint extends RefEquitySample {
-  /** Weights held at the date's close (shares summing to 1), keyed by ticker. */
+  /** Weights held at the date's close (shares summing to 1), keyed by ticker; {} only before the first trade. */
   weights?: Record<string, number>;
   /** True when the strategy traded on the date. */
   traded?: boolean;
 }
 
 export interface RefMetricsInput {
+  /** ISO 4217 code of every equity series here; required (a caller error otherwise), repeated in the result. */
+  currency: string;
   points: readonly RefMetricsPoint[];
+  /** Cash's simple return from the previous point's close to this date's close; undefined when unknown. */
   cashReturn?: (date: RefTradingDate) => number | undefined;
   benchmarks?: Record<string, readonly RefEquitySample[]>;
   gross?: readonly RefEquitySample[];
@@ -72,6 +75,7 @@ export interface RefRolling5y {
 }
 
 export interface RefMetricSet {
+  currency: string;
   cagr: RefMetric<number>;
   cumulativeReturn: RefMetric<number>;
   volatility: RefMetric<number>;
@@ -137,6 +141,13 @@ export function refDays(a: string, b: string): number {
 
 // ---- Input rules (refused: throws) ----
 
+/** Throws unless `currency` is three capital letters (ISO 4217's form): missing is a caller error. */
+export function refCheckCurrency(currency: unknown, name: string): void {
+  if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) {
+    throw new Error(`reference: ${name} needs one ISO 4217 currency`);
+  }
+}
+
 function checkSeries(name: string, list: readonly RefEquitySample[]): void {
   for (let i = 0; i < list.length; i++) {
     const p = list[i]!;
@@ -153,6 +164,7 @@ function checkSeries(name: string, list: readonly RefEquitySample[]): void {
 }
 
 function checkInput(input: RefMetricsInput): void {
+  refCheckCurrency(input.currency, 'metrics');
   checkSeries('points', input.points);
   for (const p of input.points) {
     if (p.weights !== undefined && p.weights !== null && typeof p.weights === 'object') {
@@ -213,11 +225,16 @@ function cagrOf(list: readonly RefEquitySample[]): RefMetric<number> {
   return ok((list[list.length - 1]!.equity / list[0]!.equity) ** (1 / years) - 1);
 }
 
-/** The `L` parameter of a ticker (one grammar, ./ticker): 0 for cash (USD or base); undefined when unreadable. */
+/**
+ * The `L` parameter of a ticker (one grammar, ./ticker): 0 for cash (USD or base); undefined when
+ * unreadable, and for an inverse ticker (L < 0: refused today, `holdingsMissing`, until built).
+ */
 function leverageOf(ticker: string): number | undefined {
   const t = refParseTicker(ticker);
   if (t === undefined) return undefined;
-  return t.base === 'CASH_USD' || t.base === 'CASH_BASE' ? 0 : t.L;
+  if (t.base === 'CASH_USD' || t.base === 'CASH_BASE') return 0;
+  if (t.L < 0) return undefined;
+  return t.L;
 }
 
 /** The calendar period before / after a year ('YYYY') or month ('YYYY-MM'). */
@@ -282,6 +299,7 @@ export function refMetrics(input: RefMetricsInput): RefMetricSet {
   if (global !== undefined) {
     const each = () => Object.fromEntries(benchIds.map((id) => [id, no<number>(global)]));
     return {
+      currency: input.currency,
       cagr: no(global),
       cumulativeReturn: no(global),
       volatility: no(global),
@@ -551,7 +569,10 @@ export function refMetrics(input: RefMetricsInput): RefMetricSet {
     switchesPerYear = ok((traded > 0 ? traded - 1 : 0) / years);
   }
 
-  // averageExposure: mean over points 0 .. n-2 of sum(weight x L).
+  // averageExposure: mean over points 0 .. n-2 of sum(weight x L). Weights {} (nothing held)
+  // count 0 only before the first trade (the first point with traded true); {} at or after it is
+  // a point whose holdings are unknown. When a traded flag at or before the point is missing,
+  // whether it is before the first trade is unknown too: holdingsMissing.
   let averageExposure: RefMetric<number>;
   {
     const x: number[] = [];
@@ -561,6 +582,14 @@ export function refMetrics(input: RefMetricsInput): RefMetricSet {
       if (w === undefined || w === null || typeof w !== 'object') {
         missing = true;
         break;
+      }
+      if (Object.keys(w).length === 0) {
+        let surelyBefore = true;
+        for (let j = 0; j <= i; j++) if (pts[j]!.traded !== false) surelyBefore = false;
+        if (!surelyBefore) {
+          missing = true;
+          break;
+        }
       }
       let xi = 0;
       for (const [ticker, weight] of Object.entries(w)) {
@@ -587,6 +616,7 @@ export function refMetrics(input: RefMetricsInput): RefMetricSet {
   }
 
   return {
+    currency: input.currency,
     cagr,
     cumulativeReturn,
     volatility,

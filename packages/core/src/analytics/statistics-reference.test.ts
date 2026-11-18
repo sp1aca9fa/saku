@@ -40,6 +40,7 @@ import {
   type TrialsInput,
 } from './overfitting';
 import { type CrisisWindow, crisisReplays, walkForward } from './periods';
+import type { Statistic } from './statistic';
 import {
   type GoalProjectionInput,
   type ProjectionPoint,
@@ -854,6 +855,28 @@ function buildPeriods(seed: number) {
   };
 }
 
+/** A strategy and a benchmark on the same 1,500 sessions from 2010 (about six years). */
+const valueOf = <T>(s: Statistic<T>): T => {
+  if (!s.ok) throw new Error(`no value: ${s.reason}`);
+  return s.value;
+};
+
+function twoSeries(seed: number) {
+  const rnd = random(seed);
+  const dates = sessions(rnd, '2010-01-04', 1500);
+  let a = 10;
+  let b = 10;
+  const points = dates.map((date, i) => {
+    if (i > 0) a *= 1 + 0.0004 + 0.01 * gauss(rnd);
+    return { date, equity: a };
+  });
+  const benchmark = dates.map((date, i) => {
+    if (i > 0) b *= 1 + 0.0003 + 0.01 * gauss(rnd);
+    return { date, equity: b };
+  });
+  return { points, benchmark };
+}
+
 describe('walk-forward folds: core vs reference', () => {
   it("a benchmark point after the strategy's last date is in no fold (same period for both)", () => {
     const rnd = random(1300);
@@ -939,6 +962,61 @@ describe('walk-forward folds: core vs reference', () => {
       if (r.ok) measured++;
     }
     expect(measured).toBeGreaterThan(30);
+  });
+
+  it("agree on the cash per step: unknown or not finite at a fold's first step is no value", () => {
+    const c = twoSeries(1250);
+    const w = valueOf(
+      walkForward({
+        currency: 'XYZ',
+        points: cs(c.points),
+        benchmark: cs(c.benchmark),
+        cashReturn: cr(() => 0.0001),
+        folds: 3,
+      }),
+    );
+    const dates = c.points.map((p) => p.date);
+    // A fold's first own date ends the step from the previous fold's last point.
+    const firstOwn = dates.find((d) => d >= w.folds[1]!.start)!;
+    for (const at of [dates[1]!, firstOwn, dates[Math.floor(dates.length * 0.8)]!]) {
+      for (const bad of [undefined, Number.NaN, Infinity]) {
+        const input = {
+          currency: 'XYZ',
+          points: cs(c.points),
+          benchmark: cs(c.benchmark),
+          cashReturn: cr((d) => (d === at ? bad : 0.0001)),
+          folds: 3,
+        };
+        agree(
+          () => walkForward(input),
+          () => refWalkForward(input),
+          `cash ${String(bad)} at ${at}`,
+        );
+        const r = valueOf(walkForward(input));
+        expect(
+          r.folds.filter((f) => !f.strategy.ok && f.strategy.reason === 'cashRateMissing'),
+        ).toHaveLength(1);
+      }
+    }
+  });
+
+  it('both refuse a point without a value (equity null), in either series', () => {
+    const c = twoSeries(1260);
+    const ok = { currency: 'XYZ', cashReturn: cr(() => 0.0001), folds: 3 };
+    const hole = (s: readonly EquitySample[]) =>
+      s.map((p, i) =>
+        i === Math.floor(s.length / 2) ? { date: p.date, equity: null } : p,
+      ) as EquitySample[];
+    for (const [label, input] of [
+      ['points', { ...ok, points: cs(hole(c.points)), benchmark: cs(c.benchmark) }],
+      ['benchmark', { ...ok, points: cs(c.points), benchmark: cs(hole(c.benchmark)) }],
+    ] as const) {
+      bothThrow(
+        () => walkForward(input),
+        () => refWalkForward(input),
+        `null equity in ${label}`,
+      );
+    }
   });
 
   it('refuses the same malformed series and fold counts', () => {

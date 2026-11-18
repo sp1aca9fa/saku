@@ -6,7 +6,13 @@
 // correlation 0 with every other trial (docs/analytics.md "Trials"; robustness score D5 gives it
 // M = 0); counting it independent raises N, the conservative side.
 import type { TradingDate } from '../domain';
-import { DISPERSION_FLOOR, type EquitySample, MIN_RETURNS, checkSeries } from './metrics';
+import {
+  DISPERSION_FLOOR,
+  type EquitySample,
+  MIN_RETURNS,
+  checkCurrency,
+  checkSeries,
+} from './metrics';
 import { normalCdf, normalUpperQuantile } from './normal';
 import { type Statistic, nearTie, noValue, ok } from './statistic';
 
@@ -52,18 +58,6 @@ export interface AlignedTrials {
 export interface DateSpan {
   firstDate: TradingDate;
   lastDate: TradingDate;
-}
-
-/** An ISO 4217 code as the inputs give it: three capital letters. */
-const CURRENCY_CODE = /^[A-Z]{3}$/;
-
-/** Refuses a missing or malformed currency (a caller error, not a data state). */
-export function checkCurrency(currency: unknown, name: string): void {
-  if (typeof currency !== 'string' || !CURRENCY_CODE.test(currency)) {
-    throw new Error(
-      `${name}: the currency ${JSON.stringify(currency)} is not an ISO 4217 code (three capital letters).`,
-    );
-  }
 }
 
 /**

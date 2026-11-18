@@ -56,7 +56,7 @@ describe('walk-forward folds', () => {
     // Fold 1's series starts at the last point before its boundary (2020-12-30), so it holds
     // the returns ending 2020-12-31 .. 2021-12-30.
     const fold1 = points.filter((p) => p.date >= '2020-12-30' && p.date < '2021-12-31');
-    const s = metrics({ points: fold1, cashReturn: () => 0 }).sharpe;
+    const s = metrics({ currency: 'XYZ', points: fold1, cashReturn: () => 0 }).sharpe;
     expect(w.folds[1]!.strategy).toEqual(s);
   });
 
@@ -244,6 +244,50 @@ describe('walk-forward folds', () => {
     );
     expect(reason(c.folds[1]!.strategy)).toBe('cashRateMissing');
     expect(c.measured).toBe(2);
+  });
+
+  it("reads the cash return per step, at the date the step ends (also each fold's first step)", () => {
+    const points = daily('2020-01-01', '2023-01-01', wiggle(0.001, 0.01));
+    const seen = new Set<string>();
+    walkForward({
+      currency: 'XYZ',
+      points: cs(points),
+      benchmark: cs(points),
+      cashReturn: cr((d) => {
+        seen.add(d);
+        return 0;
+      }),
+    });
+    // Every point but the first ends a step; the first ends none.
+    expect([...seen].sort()).toEqual(points.slice(1).map((p) => p.date));
+    // Fold 1's first step runs from 2020-12-30 (fold 0's last point) to 2020-12-31: an unknown
+    // or non-finite cash return there is cashRateMissing in fold 1 only, never 0.
+    for (const bad of [undefined, Number.NaN, Infinity]) {
+      const c = v(
+        walkForward({
+          currency: 'XYZ',
+          points: cs(points),
+          benchmark: cs(points),
+          cashReturn: cr((d) => (d === '2020-12-31' ? bad : 0)),
+        }),
+      );
+      expect(c.folds.map((f) => reason(f.strategy))).toEqual(['value', 'cashRateMissing', 'value']);
+      expect(c.measured).toBe(2);
+    }
+  });
+
+  it('an unknown equity (a backtest point without a value) throws, never a number', () => {
+    const points = daily('2020-01-01', '2023-01-01', wiggle(0.001, 0.01));
+    const withNull = points.map((p, i) =>
+      i === 400 ? { date: p.date, equity: null as unknown as number } : p,
+    );
+    const input = { currency: 'XYZ', cashReturn: cr(() => 0) };
+    expect(() => walkForward({ ...input, points: cs(withNull), benchmark: cs(points) })).toThrow(
+      `equity on ${points[400]!.date} is not a finite number`,
+    );
+    expect(() => walkForward({ ...input, points: cs(points), benchmark: cs(withNull) })).toThrow(
+      `equity on ${points[400]!.date} is not a finite number`,
+    );
   });
 
   it('a class-based cash reader keeps its `this` (called as a method, never unbound)', () => {

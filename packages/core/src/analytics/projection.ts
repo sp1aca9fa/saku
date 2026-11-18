@@ -5,8 +5,7 @@
 // float64 analytics: a projection, never a booked amount; amounts carry their currency.
 import type { RawBar, TradingDate } from '../domain';
 import { isTradingDate } from '../time';
-import type { MetricsPoint } from './metrics';
-import { checkCurrency } from './overfitting';
+import { type MetricsPoint, checkCurrency } from './metrics';
 import { DEFAULT_MEAN_BLOCK, createRng, stationaryBootstrap } from './random';
 import { type Statistic, noValue, ok } from './statistic';
 

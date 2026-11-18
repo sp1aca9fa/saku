@@ -179,7 +179,10 @@ describe('the backtest and the metrics read the same grammar', () => {
       { date: '2024-01-02', equity: 1, traded: false, weights: { [t]: 1 } },
       { date: '2024-01-03', equity: 1, traded: false, weights: { SPY: 1 } },
     ];
-    expect(metrics({ points }).averageExposure).toEqual({ ok: false, reason: 'holdingsMissing' });
+    expect(metrics({ currency: 'USD', points }).averageExposure).toEqual({
+      ok: false,
+      reason: 'holdingsMissing',
+    });
   });
 });
 

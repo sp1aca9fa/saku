@@ -1692,7 +1692,10 @@ describe('reference: base currency, CASH_BASE, FX spread (docs/indicators.md)', 
     expect(r.base!.equity).toEqual([150, null, null, null]);
     // Metrics refuse a null point (never read as 0 or skipped).
     expect(() =>
-      refMetrics({ points: r.dates.map((date, i) => ({ date, equity: r.equity[i] as number })) }),
+      refMetrics({
+        currency: 'USD',
+        points: r.dates.map((date, i) => ({ date, equity: r.equity[i] as number })),
+      }),
     ).toThrow(/equity on 2026-11-04 is not a finite number/);
   });
 

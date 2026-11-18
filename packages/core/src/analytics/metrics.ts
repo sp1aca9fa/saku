@@ -13,18 +13,29 @@ export interface EquitySample {
 }
 
 export interface MetricsPoint extends EquitySample {
-  /** Weights held at the date's close (shares summing to 1), keyed by ticker. */
+  /**
+   * Weights held at the date's close (shares summing to 1), keyed by ticker; {} only before the
+   * first trade (nothing held).
+   */
   weights?: Record<string, number>;
   /** True when the strategy traded on the date. */
   traded?: boolean;
 }
 
 export interface MetricsInput {
+  /**
+   * ISO 4217 code (three capital letters) of every equity series here (points, gross,
+   * benchmarks); `cashReturn` is that currency's cash. Required; the result repeats it.
+   */
+  currency: string;
   /** The strategy's equity, one point per session (a backtest's points fit). */
   points: readonly MetricsPoint[];
-  /** The cash's simple return over the session ending at the date's close; undefined when unknown. */
+  /**
+   * The cash's simple return from the previous point's close to this date's close (compounded
+   * over every day the step covers, derived point in time by the caller); undefined when unknown.
+   */
   cashReturn?: (date: TradingDate) => number | undefined;
-  /** Benchmarks' equity by id. */
+  /** Benchmarks' equity by id, in `currency`. */
   benchmarks?: Record<string, readonly EquitySample[]>;
   /** The same backtest with zero costs, on the same dates (cost drag). */
   gross?: readonly EquitySample[];
@@ -85,6 +96,8 @@ export interface RollingWindows {
 }
 
 export interface MetricSet {
+  /** The input's currency, repeated. */
+  currency: string;
   cagr: Metric<number>;
   cumulativeReturn: Metric<number>;
   volatility: Metric<number>;
@@ -153,6 +166,18 @@ const none = <T>(reason: NoValueReason): Metric<T> => ({ ok: false, reason });
 /** Calendar days from `a` to `b` (UTC midnights, an exact integer). */
 export function calendarDays(a: TradingDate, b: TradingDate): number {
   return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY_MS);
+}
+
+/** An ISO 4217 code as the inputs give it: three capital letters. */
+const CURRENCY_CODE = /^[A-Z]{3}$/;
+
+/** Refuses a missing or malformed currency (a caller error, not a data state). */
+export function checkCurrency(currency: unknown, name: string): void {
+  if (typeof currency !== 'string' || !CURRENCY_CODE.test(currency)) {
+    throw new Error(
+      `${name}: the currency ${JSON.stringify(currency)} is not an ISO 4217 code (three capital letters).`,
+    );
+  }
 }
 
 /** Refuses a malformed series (dates, order, finite equity); see "Input rules". */
@@ -317,15 +342,18 @@ function rolling5y(points: readonly EquitySample[], target: number | undefined) 
  * NaN when the ticker is
  * malformed (`holdingsMissing`): an `L` given without a number (`?L=`, `?L`), with an exponent,
  * twice, or not above 0 is unknown, never the 0 that `Number('')` would read (docs/analytics.md,
- * `averageExposure`).
+ * `averageExposure`). An inverse ticker (L < 0, requirements 05, C43) is refused here too
+ * (`holdingsMissing`) until metrics build it, whatever the grammar later accepts.
  */
 function leverageOf(ticker: string): number {
   if (isCash(ticker)) return 0;
+  let leverage: number;
   try {
-    return parseTicker(ticker).leverage;
+    leverage = parseTicker(ticker).leverage;
   } catch {
     return Number.NaN;
   }
+  return leverage < 0 ? Number.NaN : leverage;
 }
 
 function versus(
@@ -358,7 +386,8 @@ function versus(
 
 /** Every metric of the set (docs/analytics.md "Metrics"). */
 export function metrics(input: MetricsInput): MetricSet {
-  const { points } = input;
+  const { points, currency } = input;
+  checkCurrency(currency, 'metrics');
   checkSeries(points, 'points');
   for (const p of points) {
     for (const [ticker, w] of Object.entries(p.weights ?? {})) {
@@ -387,6 +416,7 @@ export function metrics(input: MetricsInput): MetricSet {
     const m = none<never>(reason);
     return {
       ...(Object.fromEntries(METRIC_IDS.map((id) => [id, m])) as unknown as MetricSet),
+      currency,
       beta: perBenchmark(m),
       correlation: perBenchmark(m),
     };
@@ -400,7 +430,7 @@ export function metrics(input: MetricsInput): MetricSet {
   const span = calendarDays(points[0]!.date, points[n - 1]!.date);
   const years = span / YEAR_DAYS;
 
-  // Cash returns of each return's session; undefined when any is unknown.
+  // Cash returns of each step (previous point's close to t_i); undefined when any is unknown.
   let cash: number[] | undefined;
   if (input.cashReturn) {
     cash = [];
@@ -508,9 +538,16 @@ export function metrics(input: MetricsInput): MetricSet {
     switchesPerYear = value(Math.max(0, trades - 1) / years);
   }
 
+  // Exposure x_i of the weights each return period starts from (points 0 .. n-2). Weights {} mean
+  // nothing held, so count 0 only before the first trade: while every point up to and including
+  // this one has a `traded` flag and none is true. {} on or after a traded point, or where a
+  // missing flag leaves that unknown, is a point whose holdings are unknown (`holdingsMissing`).
   const exposures: number[] = [];
+  let beforeFirstTrade = true;
   for (const p of points.slice(0, n - 1)) {
+    if (p.traded !== false) beforeFirstTrade = false;
     if (!p.weights) break;
+    if (Object.keys(p.weights).length === 0 && !beforeFirstTrade) break;
     let x = 0;
     for (const [ticker, w] of Object.entries(p.weights)) x += w * leverageOf(ticker);
     if (!Number.isFinite(x)) break;
@@ -537,6 +574,7 @@ export function metrics(input: MetricsInput): MetricSet {
   }
 
   return {
+    currency,
     cagr,
     cumulativeReturn: value(points[n - 1]!.equity / points[0]!.equity - 1),
     volatility,
