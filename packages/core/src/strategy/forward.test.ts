@@ -35,6 +35,8 @@ const strategy = Strategy.parse({
     { name: 'Calm', holdings: [{ ticker: 'X', weight: 100 }] },
   ],
 });
+// As written in a file (no `model`, which `Strategy` refuses), for variants parsed again.
+const { model: _model, ...written } = strategy;
 const green = { status: 'green' as const, reasons: [] };
 const D = day(3);
 
@@ -109,7 +111,7 @@ describe('forwardDecision', () => {
 
   it('decision margin with a derived signal: it moves only through what it reads', () => {
     const derived = Strategy.parse({
-      ...strategy,
+      ...written,
       signals: [{ id: 'B', type: 'not', of: 'A' }, ...strategy.signals],
       allocations: [
         { name: 'Calm', when: { all: ['B'] }, holdings: [{ ticker: 'X', weight: 100 }] },
@@ -142,7 +144,7 @@ describe('forwardDecision', () => {
 
   it('decision margin: shifts every stand-in together, not one at a time', () => {
     const pair = Strategy.parse({
-      ...strategy,
+      ...written,
       signals: [
         {
           id: 'A',
@@ -292,7 +294,7 @@ describe('forwardDecision', () => {
   it('more than 4 unresolved stand-in prices inside the lookback is red, counted per date', () => {
     // SMA(5): the day reads the last 5 bars (days 3-7); days 0-2 are outside its lookback.
     const long = Strategy.parse({
-      ...strategy,
+      ...written,
       signals: [
         {
           id: 'A',
@@ -324,7 +326,7 @@ describe('forwardDecision', () => {
   // A plain price against a level is refused by the schema (C18 (a)); here it tests the engine's
   // lookback and band reading on exact closes.
   const one = (signal: object) =>
-    parsePlainAgainstLevel({ ...strategy, signals: [{ id: 'A', ...signal }] });
+    parsePlainAgainstLevel({ ...written, signals: [{ id: 'A', ...signal }] });
   const standInOn = (s: Strategy, input: Record<string, RawBar[]>, i: number) =>
     forwardDecision(s, day(4), input, {
       X: { ...green, standIns: [{ date: day(i), band: 1e-6 }] },

@@ -1,6 +1,7 @@
 // The one ticker grammar (spec 2026-11-01 ticker-grammar; docs/indicators.md "Synthetic
 // leverage"): the schema, the backtest and the metrics read a ticker the same way, and a
 // malformed one is refused everywhere (never a silent 0 or NaN).
+import { CURRENT_MODEL } from './engine-model';
 import { refParseTicker } from '@saku/reference';
 import { describe, expect, it } from 'vitest';
 import { metrics } from '../analytics/metrics';
@@ -165,7 +166,11 @@ describe('the backtest and the metrics read the same grammar', () => {
     }));
     expect(() =>
       backtest({
-        strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+        strategy: {
+          model: CURRENT_MODEL,
+          execution: 'same_close',
+          costs: { slippageBps: 0, feePct: 0 },
+        },
         days,
         bars: { X: [bar(D[0]!, 100), bar(D[1]!, 101)] },
         cashRate: () => 2,

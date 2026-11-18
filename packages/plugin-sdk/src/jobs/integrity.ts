@@ -11,14 +11,14 @@ import {
   type StrategyDay,
   type TradingDate,
   Strategy,
-  StoredStrategy,
   backtest,
   evaluate,
+  parseStoredStrategy,
   strategyTickers,
 } from '@saku/core';
 import type { CheckResult, Sessions } from '@saku/data';
 import { type Db, allVersions } from '@saku/db';
-import { type RefStrategy, refBacktest, refEvaluate } from '@saku/reference';
+import { type RefStrategy, refBacktest, refEvaluate, refReadModel } from '@saku/reference';
 import { type BaseCurrencyInputs, baseCurrencyInputs } from './base-currency';
 import { cashRateReader } from './cash';
 import { cashBaseInputs, reader, signalsDiffer } from './forward';
@@ -58,6 +58,8 @@ export async function integrity(
       message: `${version.name} (${version.id})${problems.length ? `: ${problems.slice(0, 3).join('; ')}` : ''}`,
     });
     let strategy: Strategy;
+    /** The stored strategy as hashed, for the reference to read itself (its model included). */
+    let raw: unknown;
     let bars: Bars;
     let core: StrategyDay[];
     /**
@@ -70,8 +72,17 @@ export async function integrity(
     const omittedCostsAsZero = !version.costsResolved;
     let base: BaseCurrencyInputs = {};
     try {
-      // Read as registered (`StoredStrategy`, as forward.ts `parseVersion`).
-      strategy = StoredStrategy.parse(JSON.parse(version.canonicalJson).strategy);
+      // Read as registered (as forward.ts `parseVersion`), the model with the row's model_keys.
+      raw = (JSON.parse(version.canonicalJson) as { strategy?: unknown }).strategy;
+      const parsed = parseStoredStrategy(raw, version.modelKeys);
+      if (!parsed.success) {
+        throw new Error(
+          parsed.error.issues
+            .map((i) => (i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message))
+            .join('; '),
+        );
+      }
+      strategy = parsed.data;
       // Every ticker it may hold, the safe state's included (backtest sessions).
       bars = barsOf(await loadRows(strategyTickers(strategy), o.to));
       core = evaluate(strategy, bars);
@@ -90,7 +101,17 @@ export async function integrity(
       continue;
     }
     out.push(
-      compareReference(strategy, core, equity, bars, cashRate, omittedCostsAsZero, result, base),
+      compareReference(
+        strategy,
+        { raw, modelKeys: version.modelKeys },
+        core,
+        equity,
+        bars,
+        cashRate,
+        omittedCostsAsZero,
+        result,
+        base,
+      ),
     );
     out.push(
       compareIncremental(strategy, core, equity, bars, cashRate, omittedCostsAsZero, result, base),
@@ -102,8 +123,14 @@ export async function integrity(
 type Result = (check: string, problems: string[], deviation?: number) => IntegrityResult;
 type Bars = Parameters<typeof evaluate>[1];
 
+/** A model as text over the given keys (the sorted union of both models': a key on one side
+ * only shows, as "(none)" on the other). */
+const modelText = (m: Record<string, unknown>, keys: readonly string[]) =>
+  keys.map((k) => `${k} ${k in m ? String(m[k]) : '(none)'}`).join(', ');
+
 function compareReference(
   strategy: Strategy,
+  stored: { raw: unknown; modelKeys: number },
   core: StrategyDay[],
   equity: Map<TradingDate, number | null>,
   bars: Bars,
@@ -115,7 +142,24 @@ function compareReference(
   const problems: string[] = [];
   let worst = 0;
   try {
-    const s = strategy as unknown as RefStrategy;
+    // The reference reads the stored model itself (docs/indicators.md "Version freeze"), never
+    // core's reading: a core fallback to another model shows here as a difference.
+    const read = refReadModel(
+      (stored.raw as { model?: unknown } | undefined)?.model,
+      stored.modelKeys,
+    );
+    if ('errors' in read) {
+      return result('core_vs_reference', [`reference model: ${read.errors.join('; ')}`]);
+    }
+    const coreModel = strategy.model as unknown as Record<string, unknown>;
+    const refModel = read.model as unknown as Record<string, unknown>;
+    const keys = [...new Set([...Object.keys(coreModel), ...Object.keys(refModel)])].sort();
+    if (keys.some((k) => coreModel[k] !== refModel[k])) {
+      return result('core_vs_reference', [
+        `model differs (core ${modelText(coreModel, keys)}; reference ${modelText(refModel, keys)})`,
+      ]);
+    }
+    const s: RefStrategy = { ...(stored.raw as Omit<RefStrategy, 'model'>), model: read.model };
     const ref = refEvaluate(s, bars);
     if (ref.length !== core.length || ref.some((d, i) => d.date !== core[i]!.date)) {
       problems.push(`days differ (core ${core.length}, reference ${ref.length})`);

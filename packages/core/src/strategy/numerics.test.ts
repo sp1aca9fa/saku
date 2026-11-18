@@ -2,6 +2,7 @@
 // "Summary"; requirements 05, 06): the near-tie at a bound of 0 (C27), the ensemble's exact count,
 // no value from a non-positive price, the daily-reset split at the open, a worthless open, and no
 // summary for a curve too short to give one. Expected values are written from the doc's formulas.
+import { CURRENT_MODEL } from './engine-model';
 import { describe, expect, it } from 'vitest';
 import type { RawBar } from '../domain';
 import { backtest, summary } from './backtest';
@@ -238,7 +239,7 @@ describe('synthetic leverage under next_open: the daily-reset split and a worthl
   const one = (ticker: string): Holding[] => [{ ticker, weight: 100 }];
   const run = (targets: Holding[][], x: RawBar[]) =>
     backtest({
-      strategy: { execution: 'next_open', costs },
+      strategy: { model: CURRENT_MODEL, execution: 'next_open', costs },
       days: plan(targets),
       bars: { X: x },
       cashRate: () => rate,

@@ -2,7 +2,13 @@
 // forward record is append-only and hash-chained per version over RFC 8785 canonical JSON (the
 // hashed text is stored). Recomputations are annotations, never edits. User-owned rows are read
 // and written only for their owner (library versions, owner null, are readable by everyone).
-import { type Json, canonicalJson } from '@saku/core';
+import {
+  CURRENT_MODEL,
+  type Json,
+  REGISTRATION_MODEL,
+  canonicalJson,
+  parseStoredStrategy,
+} from '@saku/core';
 import { createHash } from 'node:crypto';
 import { and, asc, desc, eq, isNull, or } from 'drizzle-orm';
 import type { Db, Tx } from './client';
@@ -27,8 +33,51 @@ export async function registerVersion(
      * command). Default false: what a version registered before reads (an omitted cost as 0).
      */
     costsResolved?: boolean;
+    /**
+     * The key-set number of the engine model in `strategy.model` (docs/indicators.md "Version
+     * freeze", *Storage*: "registration writes CURRENT's number"): required, no default, and only
+     * core `REGISTRATION_MODEL.modelKeys` is accepted, with `strategy.model` equal to
+     * CURRENT_MODEL. A version registered now is frozen to the current model; a row as an earlier
+     * build stored it (model_keys 0, no model) is never written here.
+     */
+    modelKeys: number;
   },
 ): Promise<Version> {
+  if (typeof o.modelKeys !== 'number') {
+    throw new Error('registerVersion: modelKeys is required (the key-set number of its model).');
+  }
+  if (o.modelKeys !== REGISTRATION_MODEL.modelKeys) {
+    throw new Error(
+      `registerVersion: modelKeys is ${String(o.modelKeys)}; registration writes the current ` +
+        `model's key-set number, ${REGISTRATION_MODEL.modelKeys} (docs/indicators.md "Version freeze").`,
+    );
+  }
+  // What every reader of the version will run: a strategy the stored reading refuses is never
+  // stored (a version no reader can read would have a forward record that never grows).
+  const read = parseStoredStrategy(o.strategy, o.modelKeys);
+  if (!read.success) {
+    throw new Error(
+      `registerVersion: the strategy does not read as a stored version: ${read.error.issues
+        .map((i) => `${i.path.map(String).join('.') || '(model_keys)'}: ${i.message}`)
+        .join('; ')}`,
+    );
+  }
+  // The model read must be the current one, key by key over the union of both key sets (a key
+  // on one side only differs too): a version registered now never freezes another model.
+  const model = read.data.model as Readonly<Record<string, unknown>>;
+  const current = CURRENT_MODEL as Readonly<Record<string, unknown>>;
+  const differ = [...new Set([...Object.keys(model), ...Object.keys(current)])]
+    .sort()
+    .filter((k) => model[k] !== current[k]);
+  if (differ.length > 0) {
+    throw new Error(
+      `registerVersion: the strategy's model is not the current model (${differ
+        .map(
+          (k) => `${k} ${String(model[k] ?? '(none)')}, current ${String(current[k] ?? '(none)')}`,
+        )
+        .join('; ')}); registration freezes CURRENT_MODEL.`,
+    );
+  }
   const registeredAt = (o.at ?? new Date()).toISOString();
   const text = canonicalJson({
     kind: 'registration',
@@ -47,6 +96,7 @@ export async function registerVersion(
       registeredAt,
       hash: sha256(text),
       costsResolved: o.costsResolved ?? false,
+      modelKeys: o.modelKeys,
     })
     .returning();
   return row!;

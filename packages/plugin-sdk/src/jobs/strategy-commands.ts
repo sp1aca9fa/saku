@@ -3,7 +3,7 @@
 // and bar grades a run may be rewriting, and recompute writes append-only annotations a run writes
 // too (a race could store one twice or compute on half-rebuilt bars). The CLI prints the output
 // and exits with the code.
-import { type Strategy, type TradingDate, dependencies } from '@saku/core';
+import { REGISTRATION_MODEL, type Strategy, type TradingDate, dependencies } from '@saku/core';
 import type { Sessions } from '@saku/data';
 import { translator } from '@saku/content';
 import { type Db, getSetting, registerVersion } from '@saku/db';
@@ -57,6 +57,16 @@ const noteLines = (notes: string[]) =>
   notes.length > 0 ? ['Note:', ...notes.map((n) => `- ${n}`)] : [];
 
 /**
+ * The engine model registration freezes into the version (docs/indicators.md "Version freeze"),
+ * with its key-set number: what `register` would store.
+ */
+const modelLine = (t: ReturnType<typeof translator>) =>
+  t('registration.modelLine', {
+    ...REGISTRATION_MODEL.model,
+    modelKeys: REGISTRATION_MODEL.modelKeys,
+  });
+
+/**
  * What `register` would say, without registering: the same problems from the same function,
  * under the same lock. Writes nothing.
  */
@@ -72,9 +82,10 @@ export function previewRegistration(db: Db, o: RegistrationInput): Promise<Comma
         stdout: noteLines(notes),
       };
     }
+    const t = translator((await getSetting(db, 'primary_language')) ?? 'en');
     return {
       exitCode: 0,
-      stdout: ['Ready to register.', costsLine(costs), ...noteLines(notes)],
+      stdout: ['Ready to register.', costsLine(costs), modelLine(t), ...noteLines(notes)],
       stderr: [],
     };
   });
@@ -143,11 +154,15 @@ export function registerStrategy(
     if (problems.length > 0 || !costs) {
       return { ...refused(`Not registered:\n${problemList(problems)}`), stdout: noteLines(notes) };
     }
+    // The version freeze (docs/indicators.md "Version freeze"): the effective costs and the
+    // current engine model are written into the strategy before it is hashed, and the model's
+    // key-set number beside it (one core pair, so the two never disagree).
     const v = await registerVersion(db, {
       ownerId: o.ownerId,
       name: costs.strategy.name,
-      strategy: costs.strategy,
+      strategy: { ...costs.strategy, model: { ...REGISTRATION_MODEL.model } },
       costsResolved: true,
+      modelKeys: REGISTRATION_MODEL.modelKeys,
     });
     return {
       exitCode: 0,

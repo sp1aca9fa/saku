@@ -59,7 +59,14 @@ function checkGrid(strategy: Strategy, grid: readonly SweepParameter[]): void {
     if (seen.size !== p.values.length) {
       throw new Error(`sweep: ${describe(p.paths[0]!)} lists a value twice.`);
     }
-    for (const path of p.paths) locate(strategy, path);
+    for (const path of p.paths) {
+      // The strategy carries its engine model, but the model is not a parameter: a variant keeps
+      // the base's (docs/indicators.md "Version freeze").
+      if (path[0] === 'model') {
+        throw new Error('sweep: the engine model is not a parameter (version freeze)');
+      }
+      locate(strategy, path);
+    }
   }
   // Two parameters setting the same place (equal paths, or one inside the other) would let the
   // later one silently win: refused.
@@ -91,7 +98,11 @@ export function sweepVariants(strategy: Strategy, grid: readonly SweepParameter[
   const index = grid.map(() => 0);
   for (;;) {
     const values = grid.map((p, k) => p.values[index[k]!]);
-    const copy = structuredClone(strategy) as unknown;
+    // The variant keeps the base's engine model (docs/indicators.md "Version freeze"): a sweep
+    // measures the parameters, not a change of model. `Strategy` refuses a written `model`, so it
+    // is taken out before validation and put back after.
+    const { model, ...rest } = strategy;
+    const copy = structuredClone(rest) as unknown;
     grid.forEach((p, k) => {
       for (const path of p.paths) {
         const { parent, key } = locate(copy, path);
@@ -101,7 +112,7 @@ export function sweepVariants(strategy: Strategy, grid: readonly SweepParameter[
     const parsed = Strategy.safeParse(copy);
     out.push(
       parsed.success
-        ? { index: [...index], values, strategy: parsed.data }
+        ? { index: [...index], values, strategy: { ...parsed.data, model } }
         : {
             index: [...index],
             values,

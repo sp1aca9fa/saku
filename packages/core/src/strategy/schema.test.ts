@@ -2,7 +2,7 @@
 // unknown key is refused with its path, never dropped, so a registered version is exactly what
 // its file says.
 import { describe, expect, it } from 'vitest';
-import { Strategy, derivedOrder } from './schema';
+import { Strategy, derivedOrder, parseStoredStrategy } from './schema';
 
 const full = () => ({
   name: 'Every level',
@@ -100,7 +100,8 @@ describe('Strategy schema: unknown keys', () => {
 
   it('the parsed output has only known keys and re-parses to itself (stored versions)', () => {
     const once = Strategy.parse(full());
-    expect(Strategy.parse(JSON.parse(JSON.stringify(once)))).toEqual(once);
+    // Stored with its model (registration writes it), read back as a stored version.
+    expect(parseStoredStrategy(JSON.parse(JSON.stringify(once)), 1).data).toEqual(once);
   });
 });
 

@@ -22,7 +22,7 @@ import {
   symbolId,
   upsertSymbols,
 } from '@saku/db';
-import { testDb } from '@saku/db/testing';
+import { testDb, testVersion } from '@saku/db/testing';
 import { describe, expect, it } from 'vitest';
 import {
   addMonths,
@@ -184,7 +184,7 @@ describe('months', () => {
     const version = await registerVersion(db, {
       ownerId: null,
       name: 'Lib',
-      strategy: { name: 'Lib' },
+      ...testVersion('Lib'),
       at: new Date('2026-03-01T00:00:00Z'),
     });
     const provisional = {
@@ -345,7 +345,7 @@ describe('the audit report', () => {
     const version = await registerVersion(db, {
       ownerId: owner,
       name: 'Trend',
-      strategy,
+      ...testVersion(strategy),
       at: new Date('2026-02-01T00:00:00.000Z'),
     });
     for (const date of ['2026-02-27', ...MARCH.filter((d) => d !== '2026-03-16')]) {
@@ -369,7 +369,7 @@ describe('the audit report', () => {
     await registerVersion(db, {
       ownerId: owner,
       name: 'Later',
-      strategy,
+      ...testVersion(strategy),
       at: new Date('2026-04-01T00:00:00.000Z'),
     });
     for (const [kind, createdAt] of [
@@ -560,7 +560,7 @@ describe('the audit report', () => {
     const version = await registerVersion(db, {
       ownerId: null,
       name: 'Library',
-      strategy,
+      ...testVersion(strategy),
       at: new Date('2026-02-01T00:00:00.000Z'),
     });
     const entry = await appendForward(
@@ -725,14 +725,14 @@ describe('the audit report', () => {
     const version = await registerVersion(db, {
       ownerId: null,
       name: 'Silent',
-      strategy,
+      ...testVersion(strategy),
       at: new Date('2026-03-09T12:00:00.000Z'),
     });
     // Registered after March: not part of it.
     await registerVersion(db, {
       ownerId: null,
       name: 'Later',
-      strategy,
+      ...testVersion(strategy),
       at: new Date('2026-04-01T00:00:00.000Z'),
     });
     const r = await auditReport(db, options());
@@ -766,7 +766,7 @@ describe('the audit report', () => {
     const version = await registerVersion(db, {
       ownerId: null,
       name: 'Library',
-      strategy,
+      ...testVersion(strategy),
       at: new Date('2026-02-01T00:00:00.000Z'),
     });
     await db.insert(schema.forwardEntries).values({

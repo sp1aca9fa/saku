@@ -10,7 +10,7 @@ import {
   type StandInPrice,
   type StrategyDay,
   Strategy,
-  StoredStrategy,
+  parseStoredStrategy,
   type TickerHealth,
   type TradingDate,
   backtest,
@@ -110,6 +110,8 @@ export interface ForwardSummary {
  */
 export function parseVersion(version: {
   canonicalJson: string;
+  /** The row's key-set number, read with the stored `model` (docs/indicators.md "Version freeze"). */
+  modelKeys: number;
 }): { strategy: Strategy } | { error: string } {
   let stored: unknown;
   try {
@@ -118,8 +120,9 @@ export function parseVersion(version: {
     return { error: e instanceof Error ? e.message : String(e) };
   }
   // The stored-version schema: a limit added after registration (the cost limits, C2) never
-  // refuses a version registered before it.
-  const parsed = StoredStrategy.safeParse(stored);
+  // refuses a version registered before it; its engine model is read with the row's model_keys
+  // (no `model` and 0: the legacy model; an unreadable model is this error, never another model).
+  const parsed = parseStoredStrategy(stored, version.modelKeys);
   if (parsed.success) return { strategy: parsed.data };
   // One line per problem, where it is: readable in the log and the admins' job-failure alert.
   return {

@@ -1,5 +1,6 @@
 // docs/indicators.md "Equity curves", "Whole shares" (requirements 05 "Execution model": small
 // amounts): hand-worked cases, refusals, and the residual cash never below 0.
+import { CURRENT_MODEL } from './engine-model';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { RawBar } from '../domain';
@@ -36,7 +37,11 @@ const run = (
   extra: Partial<BacktestInput> & { costs?: BacktestInput['strategy']['costs'] } = {},
 ) =>
   backtest({
-    strategy: { execution, costs: extra.costs ?? { slippageBps: 0, feePct: 0 } },
+    strategy: {
+      model: CURRENT_MODEL,
+      execution,
+      costs: extra.costs ?? { slippageBps: 0, feePct: 0 },
+    },
     days: decide(list),
     bars,
     cashRate: extra.cashRate ?? none,
@@ -339,6 +344,7 @@ describe('whole shares', () => {
           strategy: {
             execution: 'same_close',
             costs: { slippageBps: 0, feePct: 0 },
+            model: CURRENT_MODEL,
             ...strategy,
           } as BacktestInput['strategy'],
           days,
@@ -351,7 +357,11 @@ describe('whole shares', () => {
     // The fractional run holds it as before.
     expect(() =>
       backtest({
-        strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+        strategy: {
+          model: CURRENT_MODEL,
+          execution: 'same_close',
+          costs: { slippageBps: 0, feePct: 0 },
+        },
         days: decide(['X?L=2', 'X?L=2']),
         bars: x,
         cashRate: none,
@@ -364,7 +374,11 @@ describe('whole shares', () => {
     const days = decide(['X', 'X']);
     const with_ = (ws: { initialAmount: string; currency: string }) => () =>
       backtest({
-        strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+        strategy: {
+          model: CURRENT_MODEL,
+          execution: 'same_close',
+          costs: { slippageBps: 0, feePct: 0 },
+        },
         days,
         bars: x,
         cashRate: none,
@@ -422,6 +436,7 @@ describe('whole shares', () => {
         strategy: {
           execution,
           costs: { slippageBps: 0, feePct: 0 },
+          model: CURRENT_MODEL,
           allocations,
         } as unknown as BacktestInput['strategy'],
         days: d,
@@ -520,7 +535,7 @@ describe('whole shares', () => {
     ] as const) {
       expect(() =>
         backtest({
-          strategy: { execution, costs: { slippageBps: 0, feePct: 0 } },
+          strategy: { model: CURRENT_MODEL, execution, costs: { slippageBps: 0, feePct: 0 } },
           days: [at('2026-01-05', first), at('2026-01-06', a), at('2026-01-07', a)],
           bars,
           cashRate: none,
@@ -531,7 +546,11 @@ describe('whole shares', () => {
     // Held from 01-05 over a session without its bar: refused there too.
     expect(() =>
       backtest({
-        strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+        strategy: {
+          model: CURRENT_MODEL,
+          execution: 'same_close',
+          costs: { slippageBps: 0, feePct: 0 },
+        },
         days: [at('2026-01-05', a), at('2026-01-06', a), at('2026-01-07', a)],
         bars,
         cashRate: none,
@@ -550,6 +569,7 @@ describe('whole shares', () => {
         strategy: {
           execution: 'same_close',
           costs: { slippageBps: 0, feePct: 0 },
+          model: CURRENT_MODEL,
           allocations: [
             { name: 'A', holdings: [{ ticker: 'X', weight: 100 }] },
             { name: 'B', holdings: twice },
@@ -565,7 +585,11 @@ describe('whole shares', () => {
 
   it('without the option: no amounts in the result', () => {
     const r = backtest({
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0 },
+      },
       days: decide(['X', 'X']),
       bars: { X: [bar(D[0]!, 300), bar(D[1]!, 330)] },
       cashRate: none,
@@ -598,7 +622,7 @@ describe('whole shares', () => {
     ];
     for (const execution of ['next_open', 'next_close', 'same_close'] as const) {
       const fractional = backtest({
-        strategy: { execution, costs: { slippageBps: 0, feePct: 0 } },
+        strategy: { model: CURRENT_MODEL, execution, costs: { slippageBps: 0, feePct: 0 } },
         days: decide(list),
         bars,
         cashRate: () => 2.52,

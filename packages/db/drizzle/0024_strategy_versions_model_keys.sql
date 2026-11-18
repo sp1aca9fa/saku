@@ -1,0 +1,1 @@
+ALTER TABLE `strategy_versions` ADD `model_keys` integer DEFAULT 0 NOT NULL;

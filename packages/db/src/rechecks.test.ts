@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { closeRecheck, insertRecheck, markRecheckSent, openRechecks, recheckOf } from './rechecks';
 import { redRechecks } from './schema';
 import { annotationsOf, registerVersion } from './strategies';
-import { testDb } from './testing';
+import { testDb, testVersion } from './testing';
 
 const provisional = {
   allocation: 'Safe state',
@@ -19,7 +19,7 @@ const provisional = {
 
 async function setup() {
   const db = await testDb();
-  const version = await registerVersion(db, { ownerId: null, name: 'V', strategy: { v: 1 } });
+  const version = await registerVersion(db, { ownerId: null, name: 'V', ...testVersion('V') });
   const row = await insertRecheck(db, {
     versionId: version.id,
     date: '2026-01-09',

@@ -1,0 +1,114 @@
+// The reference's own reading of a stored version's engine model, written from
+// docs/indicators.md "Version freeze" (*Storage*, *Legacy*, *What parse accepts*, *No `model`*)
+// and requirements 05 "Registering". It never imports @saku/core: integrity compares the model
+// it reads with core's, so a core fallback to the wrong model shows as a difference.
+
+/** The engine model: the rules a version is computed with. */
+export interface RefModel {
+  bands: 'relative';
+  synthetic: 'saku-v0';
+  rebalance: 'drift';
+  totalReturnBasis: 'first-day';
+}
+
+/**
+ * The one legacy definition, written out (docs/indicators.md *Legacy*: "a fixed constant, never
+ * derived from the current model").
+ */
+export const REF_LEGACY: Readonly<RefModel> = Object.freeze({
+  bands: 'relative',
+  synthetic: 'saku-v0',
+  rebalance: 'drift',
+  totalReturnBasis: 'first-day',
+});
+
+/** The current model, its own constant (equal to the legacy one when the freeze is built). */
+export const REF_CURRENT: Readonly<RefModel> = Object.freeze({
+  bands: 'relative',
+  synthetic: 'saku-v0',
+  rebalance: 'drift',
+  totalReturnBasis: 'first-day',
+});
+
+/**
+ * One row per key: [key, the key set it came in, its legacy value, the values computed]. Every
+ * key came with the freeze itself, key set 1 (docs/indicators.md *Storage*: "1 when the freeze is
+ * built").
+ */
+export type RefKeyRow = readonly [key: string, set: number, legacy: string, values: string[]];
+
+export const REF_KEY_ROWS: readonly RefKeyRow[] = [
+  ['bands', 1, 'relative', ['relative']],
+  ['synthetic', 1, 'saku-v0', ['saku-v0']],
+  ['rebalance', 1, 'drift', ['drift']],
+  ['totalReturnBasis', 1, 'first-day', ['first-day']],
+];
+
+/**
+ * A stored model with its version's `model_keys`, or every reason it does not read. `rows`
+ * defaults to the build's own key table (tests pass one with a later key set).
+ */
+export function refReadModel(
+  stored: unknown,
+  modelKeys: number,
+  rows: readonly RefKeyRow[] = REF_KEY_ROWS,
+): { model: RefModel } | { errors: string[] } {
+  let newest = 0;
+  for (const r of rows) newest = Math.max(newest, r[1]);
+  // model_keys is a key-set number: a whole number up to the newest set known.
+  if (typeof modelKeys !== 'number' || !Number.isSafeInteger(modelKeys)) {
+    return { errors: [`reference: model_keys ${String(modelKeys)} is not a whole number`] };
+  }
+  if (modelKeys < 0 || modelKeys > newest) {
+    return { errors: [`reference: model_keys ${modelKeys} is outside 0..${newest}`] };
+  }
+  // *No `model`*: legacy only for a version stored before the freeze (model_keys 0).
+  if (stored === undefined) {
+    if (modelKeys > 0) {
+      return { errors: [`reference: no model stored with model_keys ${modelKeys}`] };
+    }
+    const legacy: Record<string, string> = {};
+    for (const [key, , value] of rows) legacy[key] = value;
+    return { model: legacy as unknown as RefModel };
+  }
+  if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) {
+    return { errors: ['reference: the stored model is not an object'] };
+  }
+  const given = new Map(Object.entries(stored));
+  const errors: string[] = [];
+  const known = new Set(rows.map((r) => r[0]));
+  for (const key of given.keys()) {
+    if (!known.has(key)) errors.push(`reference: unknown model key ${key}`);
+  }
+  const read: Record<string, string> = {};
+  for (const [key, set, legacy, values] of rows) {
+    const value = given.get(key);
+    if (!given.has(key)) {
+      // A key the version's key set did not have yet reads its legacy value.
+      if (set > modelKeys) read[key] = legacy;
+      else errors.push(`reference: model.${key} is missing (key set ${set} <= ${modelKeys})`);
+    } else if (set > modelKeys) {
+      // Stored with a key its key set could not have had: not read under a guess.
+      errors.push(`reference: model.${key} came in key set ${set}, after ${modelKeys}`);
+    } else if (typeof value === 'string' && values.indexOf(value) >= 0) {
+      read[key] = value;
+    } else {
+      errors.push(`reference: model.${key} ${JSON.stringify(value)} is not computed`);
+    }
+  }
+  return errors.length > 0 ? { errors } : { model: read as unknown as RefModel };
+}
+
+/** A model value the reference does not compute (an exhaustive switch's default): throws. */
+export function refUnknownModel(key: string, value: never): never {
+  throw new Error(`reference: model.${key} ${JSON.stringify(value)} is not computed`);
+}
+
+/** The strategy's model, or a throw: the reference never runs without one. */
+export function refModelOf(s: { model?: RefModel }): RefModel {
+  const m = s.model;
+  if (m === undefined || m === null || typeof m !== 'object') {
+    throw new Error('reference: the strategy carries no engine model');
+  }
+  return m;
+}

@@ -94,6 +94,13 @@ describe('parameter sweep', () => {
     expect(() => sweepVariants(base, [{ paths: [LENGTH], values: [] }])).toThrow('one value');
     expect(() => sweepVariants(base, [{ paths: [], values: [1] }])).toThrow('one path');
     expect(() => sweepVariants(base, [{ paths: [[]], values: [1] }])).toThrow('not empty');
+    // The engine model is in the strategy but is not a parameter (version freeze).
+    expect(() =>
+      sweepVariants(base, [{ paths: [['model', 'bands']], values: ['points'] }]),
+    ).toThrow('sweep: the engine model is not a parameter (version freeze)');
+    expect(() => sweepVariants(base, [{ paths: [['model']], values: [{}] }])).toThrow(
+      'the engine model is not a parameter',
+    );
     // Two parameters setting the same place: equal paths, or one inside the other.
     expect(() =>
       sweepVariants(base, [

@@ -1,19 +1,17 @@
-import { type Json, Strategy, strategyRefusals } from '@saku/core';
+import {
+  CURRENT_MODEL,
+  type Json,
+  REGISTRATION_MODEL,
+  Strategy,
+  strategyRefusals,
+} from '@saku/core';
 import { translator } from '@saku/content';
 import { Sessions } from '@saku/data';
-import {
-  finishRun,
-  registerVersion,
-  schema,
-  setSetting,
-  startRun,
-  symbolId,
-  upsertSymbols,
-} from '@saku/db';
+import { finishRun, schema, setSetting, startRun, symbolId, upsertSymbols } from '@saku/db';
 import { refusalNote } from '../cli/version-refusal';
 import { parseVersion } from './forward';
 import { refusalLines } from './registration';
-import { testDb } from '@saku/db/testing';
+import { storeRawVersion, testDb } from '@saku/db/testing';
 import { eq } from 'drizzle-orm';
 import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -44,6 +42,11 @@ const strategy = (execution = 'next_open') =>
     evaluation: { frequency: 'daily' },
     allocations: [{ name: 'All', holdings: [{ ticker: 'AAA', weight: 100 }] }],
   });
+/** The strategy as a file writes it: the parsed one without the model parse adds (re-parsed). */
+const draft = (execution = 'next_open') => {
+  const { model: _model, ...written } = strategy(execution);
+  return written;
+};
 
 const BROKER_COSTS = '{"slippageBps":"5","feePct":"0.1","fxSpreadPct":"0.2"}';
 
@@ -175,6 +178,9 @@ describe('registerStrategy costs', () => {
     const v = await stored(db);
     const costs = { slippageBps: 5, feePct: 0.1, fxSpreadPct: 0.2 };
     expect(JSON.parse(v.canonicalJson).strategy.costs).toEqual(costs);
+    // The version freeze: the current model is in the hashed text, its key-set number beside it.
+    expect(JSON.parse(v.canonicalJson).strategy.model).toEqual(CURRENT_MODEL);
+    expect(v.modelKeys).toBe(REGISTRATION_MODEL.modelKeys);
     // The stored version parses unchanged (forward.ts reads it as registered).
     expect(parseVersion(v)).toEqual({ strategy: { ...strategy(), costs } });
 
@@ -187,7 +193,7 @@ describe('registerStrategy costs', () => {
 
   it("keeps the strategy's own costs and takes only the omitted ones", async () => {
     const db = await passed();
-    const own = Strategy.parse({ ...strategy(), costs: { slippageBps: 0, fxSpreadPct: 0.5 } });
+    const own = Strategy.parse({ ...draft(), costs: { slippageBps: 0, fxSpreadPct: 0.5 } });
     const out = await registerStrategy(db, { ...o, strategy: own, lockDir: lockDir() });
     expect(out.stdout).toContain(
       "Costs: slippageBps 0, feePct 0.1, fxSpreadPct 0.5 (applies only to conversions to and from CASH_BASE) (from the install's broker_costs: feePct)",
@@ -210,7 +216,7 @@ describe('registerStrategy costs', () => {
     expect(await db.select().from(schema.strategyVersions)).toHaveLength(0);
     // Stated in the file, nothing is read from the install.
     const full = Strategy.parse({
-      ...strategy(),
+      ...draft(),
       costs: { slippageBps: 1, feePct: 0, fxSpreadPct: 0 },
     });
     const ok = await registerStrategy(db, { ...o, strategy: full, lockDir: lockDir() });
@@ -269,9 +275,14 @@ describe('checkStrategy (pnpm strategy check)', () => {
       expect.stringMatching(/^Costs: /),
       'Test: valid; depends on AAA.',
       'Ready to register.',
+      MODEL_LINE,
     ]);
   });
 });
+
+/** The preview's model line (docs/indicators.md "Version freeze"): what register stores. */
+const MODEL_LINE =
+  'Engine model frozen into the version: bands relative, synthetic leverage saku-v0, rebalancing drift, total-return basis first-day (key set 1). A later engine change does not reach this version.';
 
 describe('previewRegistration', () => {
   const input = (execution: string, dir: string) => ({
@@ -298,6 +309,7 @@ describe('previewRegistration', () => {
       stdout: [
         'Ready to register.',
         "Costs: slippageBps 5, feePct 0.1, fxSpreadPct 0.2 (applies only to conversions to and from CASH_BASE) (from the install's broker_costs: slippageBps, feePct, fxSpreadPct)",
+        MODEL_LINE,
       ],
       stderr: [],
     });
@@ -603,7 +615,12 @@ describe('strategy check refusals, at check and at registration', () => {
     // Registered before these rules (or written to the table directly): each still parses as
     // stored, with no refusal note in `pnpm strategy list`.
     for (const [, w] of CASES) {
-      const v = await registerVersion(db, { ownerId: null, name: 'Old', strategy: w as Json });
+      const v = await storeRawVersion(db, {
+        modelKeys: 0,
+        ownerId: null,
+        name: 'Old',
+        strategy: w as Json,
+      });
       const read = parseVersion(v);
       expect(read).toHaveProperty('strategy');
       expect(refusalNote(v)).toBeUndefined();

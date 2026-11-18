@@ -1,8 +1,7 @@
 // Costs and stored versions (spec 2026-11-02 c2-settings, review item 9): a version registered
 // before C2 (costs omitted, `"costs":{}`) still parses and is evaluated as it was recorded.
-import { type RawBar, type StrategyDay, Strategy } from '@saku/core';
-import { registerVersion } from '@saku/db';
-import { testDb } from '@saku/db/testing';
+import { LEGACY_MODEL, type RawBar, type StrategyDay, Strategy } from '@saku/core';
+import { storeRawVersion, testDb } from '@saku/db/testing';
 import { describe, expect, it } from 'vitest';
 import { FX_SPREAD_SCOPE, costsLine } from './costs';
 import { forwardEquity, parseVersion } from './forward';
@@ -41,10 +40,15 @@ describe('a version registered before C2 (costs omitted)', () => {
   it('parses unchanged and runs through forwardEquity with an omitted cost read as 0, as recorded', async () => {
     const db = await testDb();
     // Inserted directly, as registration stored it before C2 (no effective costs written).
-    const v = await registerVersion(db, { ownerId: null, name: 'Old', strategy: definition });
+    const v = await storeRawVersion(db, {
+      modelKeys: 0,
+      ownerId: null,
+      name: 'Old',
+      strategy: definition,
+    });
     expect(v.canonicalJson).toContain('"costs":{}');
     const parsed = parseVersion(v);
-    expect(parsed).toEqual({ strategy: definition });
+    expect(parsed).toEqual({ strategy: { ...definition, model: LEGACY_MODEL } });
     const strategy = (parsed as { strategy: Strategy }).strategy;
     const equity = forwardEquity(strategy, [day(D[0])], bars, () => 2, day(D[1]), true);
     expect(equity).not.toBeNull();
@@ -57,9 +61,9 @@ describe('a version registered before C2 (costs omitted)', () => {
 
   it('parses a stored version over the cost limits added later; a new definition is refused', () => {
     const over = { ...definition, costs: { slippageBps: 2500, feePct: 100, fxSpreadPct: 150 } };
-    expect(parseVersion({ canonicalJson: JSON.stringify({ strategy: over }) })).toEqual({
-      strategy: over,
-    });
+    expect(
+      parseVersion({ canonicalJson: JSON.stringify({ strategy: over }), modelKeys: 0 }),
+    ).toEqual({ strategy: { ...over, model: LEGACY_MODEL } });
     const issues = Strategy.safeParse(over).error?.issues.map((i) => i.path.join('.'));
     expect(issues).toEqual(['costs.slippageBps', 'costs.feePct', 'costs.fxSpreadPct']);
     // At the limits: accepted.

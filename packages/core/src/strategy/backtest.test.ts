@@ -1,3 +1,4 @@
+import { CURRENT_MODEL } from './engine-model';
 import { describe, expect, it } from 'vitest';
 import type { RawBar } from '../domain';
 import { backtest, parseTicker, sameHoldings, summary } from './backtest';
@@ -29,7 +30,11 @@ describe('backtest', () => {
     const unknown = () => undefined;
     const x = { X: [bar(D[0]!, 100), bar(D[1]!, 110), bar(D[2]!, 99)] };
     const held = backtest({
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0 },
+      },
       days: decide(['X', 'X', 'X']),
       bars: x,
       cashRate: unknown,
@@ -37,7 +42,11 @@ describe('backtest', () => {
     expect(held.points.at(-1)!.equity).toBeCloseTo(0.99, 12);
     expect(() =>
       backtest({
-        strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+        strategy: {
+          model: CURRENT_MODEL,
+          execution: 'same_close',
+          costs: { slippageBps: 0, feePct: 0 },
+        },
         days: decide(['X', 'CASH_USD', 'CASH_USD']),
         bars: x,
         cashRate: unknown,
@@ -45,7 +54,11 @@ describe('backtest', () => {
     ).toThrow(/No cash rate/);
     expect(() =>
       backtest({
-        strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+        strategy: {
+          model: CURRENT_MODEL,
+          execution: 'same_close',
+          costs: { slippageBps: 0, feePct: 0 },
+        },
         days: decide(['X?L=3', 'X?L=3', 'X?L=3']),
         bars: x,
         cashRate: unknown,
@@ -55,7 +68,11 @@ describe('backtest', () => {
 
   it('same close: holds from the deciding close (testfol timing)', () => {
     const r = backtest({
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0 },
+      },
       days: decide(['X', 'X', 'X']),
       bars: { X: [bar(D[0]!, 100), bar(D[1]!, 110), bar(D[2]!, 99)] },
       cashRate: none,
@@ -68,7 +85,11 @@ describe('backtest', () => {
 
   it('next open: trades at the next open; cash earns from the following night', () => {
     const r = backtest({
-      strategy: { execution: 'next_open', costs: { slippageBps: 0, feePct: 0 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'next_open',
+        costs: { slippageBps: 0, feePct: 0 },
+      },
       days: decide(['X', 'CASH_USD', 'CASH_USD', 'CASH_USD']),
       bars: {
         X: [
@@ -91,7 +112,11 @@ describe('backtest', () => {
 
   it('next close: the deciding day and the next one under the old holdings', () => {
     const r = backtest({
-      strategy: { execution: 'next_close', costs: { slippageBps: 0, feePct: 0 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'next_close',
+        costs: { slippageBps: 0, feePct: 0 },
+      },
       days: decide(['X', 'Y', 'Y']),
       bars: {
         X: [bar(D[0]!, 100), bar(D[1]!, 110), bar(D[2]!, 121)],
@@ -106,7 +131,11 @@ describe('backtest', () => {
 
   it('charges slippage and fees on the turnover of each trade', () => {
     const r = backtest({
-      strategy: { execution: 'same_close', costs: { slippageBps: 10, feePct: 0.1 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 10, feePct: 0.1 },
+      },
       days: decide(['X', 'Y']),
       bars: { X: [bar(D[0]!, 1), bar(D[1]!, 1)], Y: [bar(D[0]!, 1), bar(D[1]!, 1)] },
       cashRate: none,
@@ -119,7 +148,11 @@ describe('backtest', () => {
   it('synthetic leverage: L x return minus financing and expense, per day', () => {
     expect(parseTicker('SPY?L=3&E=0.9')).toEqual({ base: 'SPY', leverage: 3, expensePct: 0.9 });
     const r = backtest({
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0 },
+      },
       days: decide(['SPY?L=3&E=0.9', 'SPY?L=3&E=0.9']),
       bars: { SPY: [bar(D[0]!, 100), bar(D[1]!, 101)] },
       cashRate: () => 2.52,
@@ -129,7 +162,11 @@ describe('backtest', () => {
 
   it('gives the ex-date dividend to the overnight holder', () => {
     const r = backtest({
-      strategy: { execution: 'next_open', costs: { slippageBps: 0, feePct: 0 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'next_open',
+        costs: { slippageBps: 0, feePct: 0 },
+      },
       days: decide(['X', 'CASH_USD']).concat(decide(['CASH_USD', 'CASH_USD', 'CASH_USD']).slice(2)),
       bars: {
         X: [
@@ -201,7 +238,11 @@ describe('backtest', () => {
     // Without a safe state to take, the gap is not guessed.
     expect(() =>
       backtest({
-        strategy: { execution: 'next_close', costs: { slippageBps: 0, feePct: 0 } },
+        strategy: {
+          model: CURRENT_MODEL,
+          execution: 'next_close',
+          costs: { slippageBps: 0, feePct: 0 },
+        },
         days,
         bars: { X: x },
         cashRate: none,
@@ -296,19 +337,22 @@ describe('omitted costs', () => {
   const execution = 'same_close' as const;
 
   it('an undefined slippage or fee fails, naming the field', () => {
-    expect(() => backtest({ strategy: { execution, costs: {} }, ...input })).toThrow(
-      "costs not resolved: slippageBps; resolve with the install's broker_costs first",
-    );
     expect(() =>
-      backtest({ strategy: { execution, costs: { slippageBps: 10 } }, ...input }),
+      backtest({ strategy: { model: CURRENT_MODEL, execution, costs: {} }, ...input }),
+    ).toThrow("costs not resolved: slippageBps; resolve with the install's broker_costs first");
+    expect(() =>
+      backtest({
+        strategy: { model: CURRENT_MODEL, execution, costs: { slippageBps: 10 } },
+        ...input,
+      }),
     ).toThrow('costs not resolved: feePct');
-    expect(() => backtest({ strategy: { execution, costs: { feePct: 0.1 } }, ...input })).toThrow(
-      'costs not resolved: slippageBps',
-    );
+    expect(() =>
+      backtest({ strategy: { model: CURRENT_MODEL, execution, costs: { feePct: 0.1 } }, ...input }),
+    ).toThrow('costs not resolved: slippageBps');
     // Whole shares too, and an explicit false is no flag.
     expect(() =>
       backtest({
-        strategy: { execution, costs: { slippageBps: 10 } },
+        strategy: { model: CURRENT_MODEL, execution, costs: { slippageBps: 10 } },
         ...input,
         omittedCostsAsZero: false,
         wholeShares: { initialAmount: '1000', currency: 'USD' },
@@ -318,19 +362,23 @@ describe('omitted costs', () => {
 
   it('with the flag an omitted cost is 0: the result of explicit zeros, to the bit', () => {
     const zeros = backtest({
-      strategy: { execution, costs: { slippageBps: 0, feePct: 0 } },
-      ...input,
-    });
-    expect(
-      backtest({ strategy: { execution, costs: {} }, ...input, omittedCostsAsZero: true }),
-    ).toEqual(zeros);
-    const fee = backtest({
-      strategy: { execution, costs: { slippageBps: 0, feePct: 0.1 } },
+      strategy: { model: CURRENT_MODEL, execution, costs: { slippageBps: 0, feePct: 0 } },
       ...input,
     });
     expect(
       backtest({
-        strategy: { execution, costs: { feePct: 0.1 } },
+        strategy: { model: CURRENT_MODEL, execution, costs: {} },
+        ...input,
+        omittedCostsAsZero: true,
+      }),
+    ).toEqual(zeros);
+    const fee = backtest({
+      strategy: { model: CURRENT_MODEL, execution, costs: { slippageBps: 0, feePct: 0.1 } },
+      ...input,
+    });
+    expect(
+      backtest({
+        strategy: { model: CURRENT_MODEL, execution, costs: { feePct: 0.1 } },
         ...input,
         omittedCostsAsZero: true,
       }),
@@ -339,9 +387,13 @@ describe('omitted costs', () => {
 
   it('resolved costs give the same result with or without the flag', () => {
     const costs = { slippageBps: 10, feePct: 0.1 };
-    const plain = backtest({ strategy: { execution, costs }, ...input });
+    const plain = backtest({ strategy: { model: CURRENT_MODEL, execution, costs }, ...input });
     expect(
-      backtest({ strategy: { execution, costs }, ...input, omittedCostsAsZero: true }),
+      backtest({
+        strategy: { model: CURRENT_MODEL, execution, costs },
+        ...input,
+        omittedCostsAsZero: true,
+      }),
     ).toEqual(plain);
     // Entry turnover 1, switch 2, at 0.2%; Y is bought at D1's close, after its rise.
     expect(plain.costs).toBeCloseTo(0.002 + 0.004, 12);
@@ -366,7 +418,12 @@ describe('bars between sessions', () => {
 
   it('a 2:1 split on a date that is no session counts (Y has no bar there)', () => {
     const r = backtest({
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 }, ...yAllocation },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0 },
+        ...yAllocation,
+      },
       days: [at('2026-01-05', x100), at('2026-01-07', x100)],
       bars: {
         X: [
@@ -385,7 +442,12 @@ describe('bars between sessions', () => {
 
   it('next open: the gap bars (split, dividend) go into the night part, before the trade', () => {
     const r = backtest({
-      strategy: { execution: 'next_open', costs: { slippageBps: 0, feePct: 0 }, ...yAllocation },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'next_open',
+        costs: { slippageBps: 0, feePct: 0 },
+        ...yAllocation,
+      },
       days: [
         at('2026-01-05', x100),
         at('2026-01-06', [{ ticker: 'Y', weight: 100 }]),
@@ -414,7 +476,11 @@ describe('bars between sessions', () => {
 
   it('without a gap the return is the same as before, to the bit', () => {
     const r = backtest({
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0 },
+      },
       days: [at('2026-01-05', x100), at('2026-01-06', x100)],
       bars: { X: [bar('2026-01-05', 3), bar('2026-01-06', 7, { divCash: 0.1, splitFactor: 3 })] },
       cashRate: none,
@@ -431,7 +497,7 @@ describe('bars between sessions', () => {
     const a = [{ ticker: 'A', weight: 100 }];
     expect(() =>
       backtest({
-        strategy: { execution: 'same_close', costs: zero },
+        strategy: { model: CURRENT_MODEL, execution: 'same_close', costs: zero },
         days: [at('2026-01-05', cash), at('2026-01-06', a), at('2026-01-07', a)],
         bars: { A: [bar('2026-01-05', 100), bar('2026-01-07', 150)] },
         cashRate: none,
@@ -448,7 +514,7 @@ describe('bars between sessions', () => {
     const rates: Record<string, number> = { '2026-01-06': 2.52, '2026-01-07': 5.04 };
     const run = (y: RawBar[], cashRate: (d: string) => number) =>
       backtest({
-        strategy: { execution: 'same_close', costs: zero, ...yAllocation },
+        strategy: { model: CURRENT_MODEL, execution: 'same_close', costs: zero, ...yAllocation },
         days: [at('2026-01-05', lev), at('2026-01-08', lev)],
         bars: { X: xs, Y: y },
         cashRate,
@@ -460,7 +526,7 @@ describe('bars between sessions', () => {
     expect(gap.points[1]!.equity).toBeGreaterThan(0);
     // The same as with every day a session (no gap).
     const daily = backtest({
-      strategy: { execution: 'same_close', costs: zero, ...yAllocation },
+      strategy: { model: CURRENT_MODEL, execution: 'same_close', costs: zero, ...yAllocation },
       days: dates.map((d) => at(d, lev)),
       bars: { X: xs, Y: dates.map((d) => bar(d, 10)) },
       cashRate: (d) => rates[d] ?? 0,
@@ -485,7 +551,7 @@ describe('bars between sessions', () => {
       '2026-01-11': 2.52,
     };
     const r = backtest({
-      strategy: { execution: 'same_close', costs: zero, ...xAndY },
+      strategy: { model: CURRENT_MODEL, execution: 'same_close', costs: zero, ...xAndY },
       days: [at('2026-01-05', cash), at('2026-01-08', cash), at('2026-01-11', cash)],
       bars: {
         X: ['2026-01-05', '2026-01-06', '2026-01-07', '2026-01-08', '2026-01-11'].map((d) =>
@@ -500,7 +566,7 @@ describe('bars between sessions', () => {
     expect(r.points[2]!.equity).toBeCloseTo(1.0001 * 1.0002 * 1.0003 * 1.0001, 15);
     // Whole shares: the residual earns per covered day, and a gap dividend earns from the next.
     const w = backtest({
-      strategy: { execution: 'same_close', costs: zero, ...yAllocation },
+      strategy: { model: CURRENT_MODEL, execution: 'same_close', costs: zero, ...yAllocation },
       days: [at('2026-01-05', x100), at('2026-01-08', x100)],
       bars: {
         X: [
@@ -523,7 +589,7 @@ describe('bars between sessions', () => {
     const lev = [{ ticker: 'X?L=3', weight: 100 }];
     expect(() =>
       backtest({
-        strategy: { execution: 'same_close', costs: zero },
+        strategy: { model: CURRENT_MODEL, execution: 'same_close', costs: zero },
         days: [at('2026-01-05', lev), at('2026-01-06', lev)],
         bars: { X: [bar('2026-01-05', 100), bar('2026-01-06', 60)] },
         cashRate: none,
@@ -532,7 +598,7 @@ describe('bars between sessions', () => {
     // Inside a gap too (one covered day of -40%).
     expect(() =>
       backtest({
-        strategy: { execution: 'same_close', costs: zero, ...yAllocation },
+        strategy: { model: CURRENT_MODEL, execution: 'same_close', costs: zero, ...yAllocation },
         days: [at('2026-01-05', lev), at('2026-01-07', lev)],
         bars: {
           X: [bar('2026-01-05', 100), bar('2026-01-06', 60), bar('2026-01-07', 60)],
@@ -546,7 +612,11 @@ describe('bars between sessions', () => {
   it('a strategy that may hold only cash: the sessions are the evaluated dates', () => {
     const cash = [{ ticker: 'CASH_USD', weight: 100 }];
     const r = backtest({
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0 },
+      },
       days: [at('2026-01-05', cash), at('2026-01-07', cash)],
       bars: { X: [bar('2026-01-05', 1), bar('2026-01-06', 1), bar('2026-01-07', 1)] },
       cashRate: () => 2.52,
@@ -657,7 +727,12 @@ describe('holdings compare order-insensitively (a reorder is no trade)', () => {
   for (const execution of ['next_open', 'next_close', 'same_close'] as const) {
     it(`${execution}: alternating A and B gives no switch and no cost after entry`, () => {
       const run = (lists: Holding[][]) =>
-        backtest({ strategy: { execution, costs }, days: days(lists), bars, cashRate: none });
+        backtest({
+          strategy: { model: CURRENT_MODEL, execution, costs },
+          days: days(lists),
+          bars,
+          cashRate: none,
+        });
       const alternating = run([A, B, A, B]);
       const constant = run([A, A, A, A]);
       expect(alternating.switches).toBe(0);
@@ -669,7 +744,7 @@ describe('holdings compare order-insensitively (a reorder is no trade)', () => {
 
     it(`${execution}: a real weight change still counts`, () => {
       const r = backtest({
-        strategy: { execution, costs },
+        strategy: { model: CURRENT_MODEL, execution, costs },
         days: days([A, B, C, C]),
         bars,
         cashRate: none,

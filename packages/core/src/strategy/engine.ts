@@ -3,6 +3,7 @@
 // trading on them is the execution model's job (next_open by default).
 import { totalReturnIndex } from '../adjusted';
 import type { RawBar, TradingDate } from '../domain';
+import { type EngineModel, requireModel, unknownModelValue } from './engine-model';
 import {
   type SeriesBar,
   drawdown,
@@ -239,15 +240,43 @@ function conditionHolds(when: Condition, on: (id: string) => boolean): boolean {
   );
 }
 
+/**
+ * A ticker's total-return series by the model's `totalReturnBasis` (docs/indicators.md "Version
+ * freeze"): `first-day`, the index at 1.0 on the first stored day (`totalReturnIndex`).
+ */
+function totalReturnSeries(model: EngineModel, bars: RawBar[]): number[] {
+  const basis = model.totalReturnBasis;
+  switch (basis) {
+    case 'first-day':
+      return totalReturnIndex(bars);
+    default:
+      return unknownModelValue('totalReturnBasis', basis);
+  }
+}
+
+/**
+ * The comparison step by the model's `bands` (docs/indicators.md "Version freeze"): `relative`,
+ * `compareStep`'s band reference +- |reference| x t/100.
+ */
+function bandStep(model: EngineModel): typeof compareStep {
+  const bands = model.bands;
+  switch (bands) {
+    case 'relative':
+      return compareStep;
+    default:
+      return unknownModelValue('bands', bands);
+  }
+}
+
 /** Each indicator over its ticker's own history, looked up by date (computed once per operand). */
-function context(bars: Record<string, RawBar[]>) {
+function context(bars: Record<string, RawBar[]>, model: EngineModel) {
   const values = new Map<string, Map<TradingDate, number | undefined>>();
   const seriesCache = new Map<string, number[]>();
   const series = (ticker: string, totalReturn: boolean) => {
     const key = `${ticker}:${totalReturn}`;
     let s = seriesCache.get(key);
     if (!s) {
-      s = totalReturn ? totalReturnIndex(bars[ticker]!) : splitAdjusted(bars[ticker]!);
+      s = totalReturn ? totalReturnSeries(model, bars[ticker]!) : splitAdjusted(bars[ticker]!);
       seriesCache.set(key, s);
     }
     return s;
@@ -289,7 +318,7 @@ export function whyUndecided(
   bars: Record<string, RawBar[]>,
   date: TradingDate,
 ): string[] {
-  const { series, lookup } = context(bars);
+  const { series, lookup } = context(bars, requireModel(strategy, 'whyUndecided'));
   const out: string[] = [];
   const add = (code: string) => {
     if (!out.includes(code)) out.push(code);
@@ -413,6 +442,9 @@ function firstRead(o: IndicatorOperand, i: number): number {
  * with a data error) is not evaluated either: no decision that day, never a guessed value.
  */
 export function evaluate(strategy: Strategy, bars: Record<string, RawBar[]>): StrategyDay[] {
+  // The version's frozen model (or a draft's current one): its bands and total-return basis.
+  const model = requireModel(strategy, 'evaluate');
+  const step = bandStep(model);
   if (strategy.evaluation.frequency !== 'daily') {
     throw new Error('Only daily evaluation is supported so far.');
   }
@@ -421,7 +453,7 @@ export function evaluate(strategy: Strategy, bars: Record<string, RawBar[]>): St
     if (!bars[t]?.length) throw new Error(`No bars for ${t}.`);
   }
 
-  const { lookup } = context(bars);
+  const { lookup } = context(bars, model);
   const order = derivedOrder(strategy.signals);
 
   const dateSets = tickers.map((t) => new Set(bars[t]!.map((b) => b.date)));
@@ -444,7 +476,7 @@ export function evaluate(strategy: Strategy, bars: Record<string, RawBar[]>): St
         const value = lookup(c.left, date);
         const ref = lookup(c.right, date);
         if (value === undefined || ref === undefined) return undefined;
-        const r = compareStep(value, ref, c, state.get(key));
+        const r = step(value, ref, c, state.get(key));
         state.set(key, r.state);
         if (r.tie) ties.push(s.type === 'compare' ? s.id : key);
         return r.state;

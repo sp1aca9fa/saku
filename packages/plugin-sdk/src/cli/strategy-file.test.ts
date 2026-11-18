@@ -1,6 +1,6 @@
 // Strategy files in YAML or JSON (requirements 05 "YAML"; spec 2026-11-01 yaml-strategies): the
 // same schema, the same registered version, and anything ambiguous refused with its line.
-import { canonicalJson } from '@saku/core';
+import { REGISTRATION_MODEL, canonicalJson } from '@saku/core';
 import { registerVersion } from '@saku/db';
 import { testDb } from '@saku/db/testing';
 import { describe, expect, it } from 'vitest';
@@ -96,7 +96,13 @@ describe('strategy files', () => {
     const db = await testDb();
     const at = new Date('2026-11-02T00:00:00Z');
     const register = (strategy: typeof fromYaml) =>
-      registerVersion(db, { ownerId: null, name: strategy.name, strategy, at });
+      registerVersion(db, {
+        modelKeys: REGISTRATION_MODEL.modelKeys,
+        ownerId: null,
+        name: strategy.name,
+        strategy,
+        at,
+      });
     const [a, b] = [await register(fromYaml), await register(fromJson)];
     expect(a.canonicalJson).toBe(b.canonicalJson);
     expect(a.hash).toBe(b.hash);
@@ -123,6 +129,17 @@ describe('strategy files', () => {
     expect(error('x.yaml', '# only a comment\n')).toBe('x.yaml:\nThe file is empty.');
     expect(error('x.yaml', '---\n')).toBe('x.yaml:\nThe file is empty.');
     expect(error('x.yaml', '# a comment\n---\n...\n')).toBe('x.yaml:\nThe file is empty.');
+  });
+
+  // docs/indicators.md "Version freeze": a file never sets the engine model; drafts run with the
+  // current one and registration freezes it. Refused at `model`, from YAML and JSON.
+  it('a file that sets `model` is refused at model', () => {
+    const json = JSON.stringify({ ...JSON.parse(JSON_TEXT), model: { bands: 'relative' } });
+    expect(error('x.json', json)).toMatch(/model: the engine model is not set in a strategy file/);
+    const yaml = `${YAML_TEXT}model:\n  bands: relative\n`;
+    expect(error('x.yaml', yaml)).toMatch(/model: the engine model is not set in a strategy file/);
+    // Without it, the parsed strategy carries the current model.
+    expect(ok('x.yaml', YAML_TEXT).model).toEqual(REGISTRATION_MODEL.model);
   });
 
   it('YAML 1.2 core: on, yes, no, y stay strings; numbers stay numbers', () => {

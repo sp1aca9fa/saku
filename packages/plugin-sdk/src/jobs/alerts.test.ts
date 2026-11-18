@@ -15,7 +15,7 @@ import {
   upsertSymbols,
 } from '@saku/db';
 import { and, eq } from 'drizzle-orm';
-import { testDb } from '@saku/db/testing';
+import { storeRawVersion, testDb, testVersion } from '@saku/db/testing';
 import { describe, expect, it } from 'vitest';
 import type { Notifier } from '../types';
 import { translator } from '@saku/content';
@@ -111,7 +111,11 @@ async function setup(language: string | null = null) {
   if (language) {
     await db.update(schema.users).set({ language });
   }
-  const version = await registerVersion(db, { ownerId: owner, name: 'Trend', strategy });
+  const version = await registerVersion(db, {
+    ownerId: owner,
+    name: 'Trend',
+    ...testVersion(strategy),
+  });
   await addChannel(db, owner, { type: 'fake', target: 'chat-1', authSecret: SECRET });
   const day = async (
     date: string,
@@ -237,7 +241,8 @@ describe('strategy alerts', () => {
 
   it('a version that no longer parses gets no alert and is reported; the others are told', async () => {
     const { db, owner, day } = await setup();
-    const broken = await registerVersion(db, {
+    const broken = await storeRawVersion(db, {
+      modelKeys: 0,
       ownerId: owner,
       name: 'Old',
       strategy: {
@@ -274,6 +279,44 @@ describe('strategy alerts', () => {
         new RegExp(
           `^Old \\(${broken.id}\\): definition does not parse: .*"AAA" is listed twice`,
           's',
+        ),
+      ),
+    ]);
+  });
+
+  // docs/indicators.md "Version freeze": model_keys 1 with no model is not read under another
+  // model, so its entry gets no alert and the version is reported.
+  it('a version with model_keys 1 and no model gets no alert and is reported', async () => {
+    const { db, owner, day } = await setup();
+    const unread = await storeRawVersion(db, {
+      modelKeys: 1,
+      ownerId: owner,
+      name: 'Unread',
+      strategy,
+    });
+    await appendForward(
+      db,
+      unread,
+      {
+        date: '2026-01-05',
+        allocation: 'Calm',
+        holdings: [{ ticker: 'CASH_USD', weight: 100 }],
+        safeStateApplied: false,
+        dataStatus: 'green',
+        equity: 1,
+        detail: { reasons: [] },
+      },
+      null,
+    );
+    await day('2026-01-05', 'Calm');
+    const { notifier, sent } = fakeNotifier();
+    const r = await sendStrategyAlerts(db, options(notifier, '2026-01-05'));
+    expect(r.sent).toBe(1);
+    expect(sent.map((m) => m.text).filter((t) => t.includes('Unread'))).toEqual([]);
+    expect(r.failed).toEqual([
+      expect.stringMatching(
+        new RegExp(
+          `^Unread \\(${unread.id}\\): definition does not parse: model: no model is stored`,
         ),
       ),
     ]);
@@ -388,7 +431,11 @@ describe('admin alerts', () => {
     const { db, owner, version } = await setup();
     await addChannel(db, owner, { type: 'fake', target: 'ops', admin: true, authSecret: SECRET });
     const DAY = '2026-01-05';
-    const library = await registerVersion(db, { ownerId: null, name: 'Library', strategy });
+    const library = await registerVersion(db, {
+      ownerId: null,
+      name: 'Library',
+      ...testVersion(strategy),
+    });
     await appendForward(
       db,
       library,
@@ -1171,7 +1218,11 @@ describe('stand-in correction alerts (requirements 04, the stand-in rule 4)', ()
     const { db, owner } = await setup('ja');
     await setSetting(db, 'forward_records_from', DAY);
     await addChannel(db, owner, { type: 'fake', target: 'ops', admin: true, authSecret: SECRET });
-    const library = await registerVersion(db, { ownerId: null, name: 'Library', strategy });
+    const library = await registerVersion(db, {
+      ownerId: null,
+      name: 'Library',
+      ...testVersion(strategy),
+    });
     await appendForward(
       db,
       library,

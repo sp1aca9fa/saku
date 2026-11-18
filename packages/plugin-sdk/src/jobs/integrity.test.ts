@@ -1,8 +1,8 @@
 // Layer E on stored data: core vs reference and incremental vs full over the canonical bars.
-import type { RawBar } from '@saku/core';
+import { CURRENT_MODEL, LEGACY_MODEL, type RawBar } from '@saku/core';
 import { Sessions } from '@saku/data';
 import { createUser, registerVersion, schema, setSetting, storeFx, upsertSymbols } from '@saku/db';
-import { testDb } from '@saku/db/testing';
+import { storeRawVersion, testDb, testVersion } from '@saku/db/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { emptyPlugins } from '../registry';
 import type { BarSource } from '../types';
@@ -10,7 +10,7 @@ import { integrity } from './integrity';
 import { runJob } from './run';
 import { cashRates, fakeNotifier, quiet, testInfo } from './testkit';
 
-const reference = vi.hoisted(() => ({ flip: false }));
+const reference = vi.hoisted(() => ({ flip: false, otherModel: false, extraKey: false }));
 vi.mock('@saku/reference', async (load) => {
   const actual = await load<typeof import('@saku/reference')>();
   return {
@@ -21,9 +21,40 @@ vi.mock('@saku/reference', async (load) => {
       if (reference.flip) days[days.length - 5]!.allocation = 'Flipped';
       return days;
     },
+    // A reference that reads another model than core's, to see the model compared first.
+    refReadModel: (...args: Parameters<typeof actual.refReadModel>) => {
+      const read = actual.refReadModel(...args);
+      if (!('model' in read)) return read;
+      if (reference.otherModel) return { model: { ...read.model, bands: 'points' as never } };
+      // A key core's model does not have (as a reference a key set ahead would read).
+      if (reference.extraKey) return { model: { ...read.model, floor: 'none' } as never };
+      return read;
+    },
   };
 });
-afterEach(() => void (reference.flip = false));
+// Core's current model replaced by one that differs from the legacy model (in this build the two
+// have the same values): a version stored before the freeze must still read the legacy model,
+// which the reference reads too (docs/indicators.md "Version freeze", *No `model`*).
+const core = vi.hoisted(() => ({ otherCurrent: false }));
+vi.mock('../../../core/src/strategy/engine-model', async (load) => {
+  const actual = await load<typeof import('../../../core/src/strategy/engine-model')>();
+  const other = Object.freeze({ ...actual.CURRENT_MODEL, bands: 'points' as never });
+  return {
+    ...actual,
+    get CURRENT_MODEL() {
+      return core.otherCurrent ? other : actual.CURRENT_MODEL;
+    },
+  };
+});
+afterEach(() => {
+  reference.flip = false;
+  reference.otherModel = false;
+  reference.extraKey = false;
+  core.otherCurrent = false;
+});
+
+/** A stored strategy with its model left out (a version stored with none). */
+const withoutModel = ({ model: _model, ...s }: Record<string, unknown>) => s;
 
 const sessions = new Sessions({
   id: 't',
@@ -64,7 +95,7 @@ const source = (key: string): BarSource => ({
   },
 });
 
-async function setup(o: { cash?: boolean } = {}) {
+async function setup(o: { cash?: boolean; legacy?: boolean } = {}) {
   const db = await testDb();
   await upsertSymbols(db, [
     { ticker: 'AAA', tier: 0, assetClass: 'equity', currency: 'USD', leverageFactor: 1 },
@@ -79,30 +110,37 @@ async function setup(o: { cash?: boolean } = {}) {
     isAdmin: true,
   });
   await setSetting(db, 'forward_records_from', '2026-01-02');
-  await registerVersion(db, {
-    ownerId: owner,
+  // Frozen as registration stores it, or stored as before the freeze (no model, model_keys 0).
+  const definition = {
     name: 'Trend',
-    strategy: {
+    account: 'taxable',
+    costs: { slippageBps: 5 },
+    safeState: { holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
+    evaluation: { frequency: 'daily' },
+    signals: [
+      {
+        id: 'A',
+        type: 'compare',
+        left: { indicator: 'price', ticker: 'AAA', totalReturn: true },
+        op: '>',
+        right: { indicator: 'sma', ticker: 'AAA', length: 20, totalReturn: true },
+      },
+    ],
+    allocations: [
+      { name: 'Risk on', when: { all: ['A'] }, holdings: [{ ticker: 'AAA?L=2', weight: 100 }] },
+      { name: 'Calm', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
+    ],
+  };
+  if (o.legacy) {
+    await storeRawVersion(db, {
+      modelKeys: 0,
+      ownerId: owner,
       name: 'Trend',
-      account: 'taxable',
-      costs: { slippageBps: 5 },
-      safeState: { holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
-      evaluation: { frequency: 'daily' },
-      signals: [
-        {
-          id: 'A',
-          type: 'compare',
-          left: { indicator: 'price', ticker: 'AAA', totalReturn: true },
-          op: '>',
-          right: { indicator: 'sma', ticker: 'AAA', length: 20, totalReturn: true },
-        },
-      ],
-      allocations: [
-        { name: 'Risk on', when: { all: ['A'] }, holdings: [{ ticker: 'AAA?L=2', weight: 100 }] },
-        { name: 'Calm', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
-      ],
-    },
-  });
+      strategy: definition,
+    });
+  } else {
+    await registerVersion(db, { ownerId: owner, name: 'Trend', ...testVersion(definition) });
+  }
   const ctx = () => ({ http: null as never, now: new Date('2026-01-17T01:30:00Z'), log: quiet });
   const r = await runJob(
     db,
@@ -145,6 +183,69 @@ describe('integrity (layer E)', () => {
     expect(results[0]!.deviation).toBeLessThanOrEqual(1e-9);
   });
 
+  it('a version stored before the freeze (no model, model_keys 0) agrees too', async () => {
+    const { db, ok } = await setup({ legacy: true });
+    expect(ok).toBe(true);
+    const results = await integrity(db, { to: TARGET, sessions });
+    expect(results.map((r) => [r.check, r.status])).toEqual([
+      ['core_vs_reference', 'green'],
+      ['incremental_vs_full', 'green'],
+    ]);
+  });
+
+  it('a version stored before the freeze is green under a current model that differs', async () => {
+    const { db, ok } = await setup({ legacy: true });
+    expect(ok).toBe(true);
+    core.otherCurrent = true;
+    // The mock took effect: the current model, as the integrity module reads it, is not LEGACY.
+    expect(CURRENT_MODEL.bands).toBe('points');
+    expect(CURRENT_MODEL).not.toEqual(LEGACY_MODEL);
+    const results = await integrity(db, { to: TARGET, sessions });
+    expect(results.map((r) => [r.check, r.status, r.message])).toEqual([
+      ['core_vs_reference', 'green', expect.anything()],
+      ['incremental_vs_full', 'green', expect.anything()],
+    ]);
+  });
+
+  it('core and the reference reading different models is red, before any day is compared', async () => {
+    const { db } = await setup();
+    reference.otherModel = true;
+    const [ref, inc] = await integrity(db, { to: TARGET, sessions });
+    expect(ref).toMatchObject({ check: 'core_vs_reference', status: 'red' });
+    expect(ref!.message).toMatch(/model differs \(core bands relative, .*; reference bands points/);
+    expect(inc).toMatchObject({ check: 'incremental_vs_full', status: 'green' });
+  });
+
+  it('a key on one side only is named in the model difference', async () => {
+    const { db } = await setup();
+    reference.extraKey = true;
+    const [ref] = await integrity(db, { to: TARGET, sessions });
+    expect(ref).toMatchObject({ check: 'core_vs_reference', status: 'red' });
+    expect(ref!.message).toContain(
+      'model differs (core bands relative, floor (none), rebalance drift, synthetic saku-v0, ' +
+        'totalReturnBasis first-day; reference bands relative, floor none, rebalance drift, ' +
+        'synthetic saku-v0, totalReturnBasis first-day)',
+    );
+  });
+
+  it('a version with model_keys 1 and no model is red on both checks', async () => {
+    const { db, owner } = await setup();
+    const [stored] = await db.select().from(schema.strategyVersions);
+    const broken = await storeRawVersion(db, {
+      modelKeys: 1,
+      ownerId: owner,
+      name: 'Unread',
+      strategy: { ...withoutModel(JSON.parse(stored!.canonicalJson).strategy), name: 'Unread' },
+    });
+    const results = await integrity(db, { to: TARGET, sessions });
+    const mine = results.filter((r) => r.message?.includes('no model is stored'));
+    expect(mine.map((r) => [r.check, r.status])).toEqual([
+      ['core_vs_reference', 'red'],
+      ['incremental_vs_full', 'red'],
+    ]);
+    expect(broken.modelKeys).toBe(1);
+  });
+
   it('a disagreement is red and names the day', async () => {
     const { db } = await setup();
     reference.flip = true;
@@ -169,7 +270,7 @@ describe('integrity (layer E)', () => {
     await registerVersion(db, {
       ownerId: owner,
       name: 'Frozen',
-      strategy: definition,
+      ...testVersion(definition),
       costsResolved: true,
     });
     const results = await integrity(db, { to: TARGET, sessions });
@@ -184,12 +285,40 @@ describe('integrity (layer E)', () => {
     );
   });
 
+  // A stored strategy may leave `signals` out (core's schema reads none); the reference, given the
+  // stored text, reads it the same (never a false red).
+  it('a stored version without `signals` agrees', async () => {
+    const { db, owner } = await setup();
+    const definition = {
+      name: 'No signals',
+      account: 'taxable',
+      costs: { slippageBps: 5, feePct: 0 },
+      safeState: { holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
+      evaluation: { frequency: 'daily' },
+      allocations: [{ name: 'All', holdings: [{ ticker: 'AAA?L=2', weight: 100 }] }],
+    };
+    const v = await registerVersion(db, {
+      ownerId: owner,
+      name: 'No signals',
+      ...testVersion(definition),
+      costsResolved: true,
+    });
+    expect(JSON.parse(v.canonicalJson).strategy).not.toHaveProperty('signals');
+    const results = await integrity(db, { to: TARGET, sessions });
+    expect(results.map((r) => [r.message!.split(' (')[0], r.check, r.status])).toEqual([
+      ['Trend', 'core_vs_reference', 'green'],
+      ['Trend', 'incremental_vs_full', 'green'],
+      ['No signals', 'core_vs_reference', 'green'],
+      ['No signals', 'incremental_vs_full', 'green'],
+    ]);
+  });
+
   it('without a cash rate: a 1x strategy still agrees; one that needs cash is red alone', async () => {
     const { db, owner } = await setup({ cash: false });
     await registerVersion(db, {
       ownerId: owner,
       name: 'Always in',
-      strategy: {
+      ...testVersion({
         name: 'Always in',
         account: 'taxable',
         safeState: { holdings: [{ ticker: 'AAA', weight: 100 }] },
@@ -207,7 +336,7 @@ describe('integrity (layer E)', () => {
           { name: 'Up', when: { all: ['A'] }, holdings: [{ ticker: 'AAA', weight: 100 }] },
           { name: 'Down', holdings: [{ ticker: 'AAA', weight: 100 }] },
         ],
-      },
+      }),
     });
     const results = await integrity(db, { to: TARGET, sessions });
     expect(results.map((r) => [r.message!.split(' (')[0], r.check, r.status])).toEqual([
@@ -243,7 +372,7 @@ describe('integrity (layer E)', () => {
       ownerId: owner,
       name: 'Deposit',
       costsResolved: true,
-      strategy: {
+      ...testVersion({
         name: 'Deposit',
         account: 'taxable',
         costs: { slippageBps: 5, feePct: 0.1, fxSpreadPct: 0.3 },
@@ -268,7 +397,7 @@ describe('integrity (layer E)', () => {
             ],
           },
         ],
-      },
+      }),
     });
     const statuses = async () =>
       (await integrity(db, { to: TARGET, sessions }))
@@ -299,7 +428,7 @@ describe('integrity (layer E)', () => {
     await registerVersion(db, {
       ownerId: owner,
       name: 'Range',
-      strategy: {
+      ...testVersion({
         name: 'Range',
         account: 'taxable',
         safeState: { holdings: [{ ticker: 'BBB', weight: 100 }] },
@@ -317,7 +446,7 @@ describe('integrity (layer E)', () => {
           { name: 'In', when: { all: ['A'] }, holdings: [{ ticker: 'AAA', weight: 100 }] },
           { name: 'Out', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
         ],
-      },
+      }),
     });
     const results = await integrity(db, { to: TARGET, sessions });
     const range = results.filter((r) => r.message!.startsWith('Range'));

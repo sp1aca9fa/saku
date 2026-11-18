@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { compareStep } from './engine';
 import { type RefusalCode, strategyRefusals } from './refusals';
-import { StoredStrategy, Strategy } from './schema';
+import { Strategy, parseStoredStrategy } from './schema';
 
 const tr = (o: Record<string, unknown>) => ({ ticker: 'AAA', totalReturn: true, ...o });
 const level = (threshold: number) => ({ threshold });
@@ -568,7 +568,7 @@ describe('strategyRefusals', () => {
       expect(Strategy.safeParse(written).success).toBe(true);
       // A stored version is read with the stored schema, which knows nothing of these rules.
       const stored = JSON.parse(JSON.stringify(Strategy.parse(written)));
-      expect(StoredStrategy.parse(stored)).toEqual(Strategy.parse(written));
+      expect(parseStoredStrategy(stored, 1).data).toEqual(Strategy.parse(written));
     },
   );
 
@@ -644,10 +644,10 @@ describe('strategyRefusals', () => {
       left: { indicator: 'volatility', ticker: 'AAA', length: 20 },
       right: level(25),
     });
-    const stored = StoredStrategy.parse(written);
+    const stored = parseStoredStrategy(written, 0).data!;
     const left = (stored.signals[0] as { left: { totalReturn?: boolean } }).left;
     expect(left.totalReturn).toBeUndefined();
-    expect(StoredStrategy.parse(JSON.parse(JSON.stringify(stored)))).toEqual(stored);
+    expect(parseStoredStrategy(JSON.parse(JSON.stringify(stored)), 1).data).toEqual(stored);
   });
 
   // The drawdown breaker (C69) and delays have no field yet: refused at parse as unknown keys,

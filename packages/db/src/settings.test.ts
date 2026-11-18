@@ -18,7 +18,7 @@ import {
   userTaxDataExists,
 } from './settings';
 import { appendForward, registerVersion } from './strategies';
-import { testDb } from './testing';
+import { testDb, testVersion } from './testing';
 
 describe('settings', () => {
   it('validates values and keeps the base currency once set', async () => {
@@ -162,7 +162,7 @@ describe('settings', () => {
     await registerVersion(db, {
       ownerId: null,
       name: 'Library one',
-      strategy: { a: 1 },
+      ...testVersion(),
     });
     const logged = async () =>
       (await db.select().from(activityLog)).filter((r) => r.action === 'setting.set').length;
@@ -201,7 +201,7 @@ describe('settings', () => {
     await db.run(sql`DELETE FROM app_settings WHERE key = ${key}`);
     expect(await getSetting(db, 'forward_records_from')).toBeUndefined();
     // A version registered while it is unset: the first setting is an insert, allowed.
-    await registerVersion(db, { ownerId: null, name: 'Library one', strategy: { a: 1 } });
+    await registerVersion(db, { ownerId: null, name: 'Library one', ...testVersion() });
     await db.run(
       sql`INSERT INTO app_settings (key, value, updated_at) VALUES (${key}, '"2026-01-05"', 't')`,
     );
@@ -235,7 +235,7 @@ describe('settings', () => {
     const version = await registerVersion(db, {
       ownerId: null,
       name: 'Library one',
-      strategy: { a: 1 },
+      ...testVersion(),
     });
     await appendForward(
       db,

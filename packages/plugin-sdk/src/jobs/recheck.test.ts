@@ -20,7 +20,7 @@ import {
   upsertSymbols,
   verifyChain,
 } from '@saku/db';
-import { testDb } from '@saku/db/testing';
+import { testDb, testVersion } from '@saku/db/testing';
 import { sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { sendRecheckAlerts, sendStrategyAlerts } from './alerts';
@@ -275,7 +275,7 @@ async function setup(
   const version = await registerVersion(db, {
     ownerId: o.owner === 'library' ? null : owner,
     name: 'Trend',
-    strategy,
+    ...testVersion(strategy),
     at: new Date('2026-01-08T22:00:00Z'),
   });
   const check = async () => {

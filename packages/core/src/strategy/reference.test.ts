@@ -2,7 +2,10 @@
 // synthetic random data: signals and allocations equal, indicator values and equity within 1e-9
 // relative. Where they disagree, find the root cause against docs/indicators.md; never copy one
 // into the other.
+import { CURRENT_MODEL, LEGACY_MODEL } from './engine-model';
 import {
+  REF_CURRENT,
+  REF_LEGACY,
   refAtLeastN,
   refBacktest,
   refDrawdown,
@@ -144,26 +147,36 @@ function expectSameEquity(a: ReturnType<typeof backtest>, b: ReturnType<typeof r
   }
 }
 
+// Under each model, each side its own constant (docs/indicators.md "Version freeze"): the
+// current one (a draft, a new version) and the legacy one (a version stored before the freeze).
+const MODELS = [
+  ['current', CURRENT_MODEL, REF_CURRENT],
+  ['legacy', LEGACY_MODEL, REF_LEGACY],
+] as const;
+
 describe('core vs reference', () => {
   for (const seed of [1, 2, 3]) {
     for (const execution of ['next_open', 'next_close', 'same_close']) {
-      it(`agrees on seed ${seed}, ${execution}`, () => {
-        const bars = { X: walk(seed, 700, 0.04), Y: walk(seed + 100, 700, 0.02) };
-        const strategy = setup(execution, [20, 40, 60]);
-        const cashRate = (date: string) => 1 + (Date.parse(date) % 7) / 10;
+      for (const [label, coreModel, refModel] of MODELS) {
+        it(`agrees on seed ${seed}, ${execution}, the ${label} model`, () => {
+          const bars = { X: walk(seed, 700, 0.04), Y: walk(seed + 100, 700, 0.02) };
+          const strategy = { ...setup(execution, [20, 40, 60]), model: coreModel };
+          const refStrategy = { ...strategy, model: refModel };
+          const cashRate = (date: string) => 1 + (Date.parse(date) % 7) / 10;
 
-        const core = evaluate(strategy, bars);
-        const ref = refEvaluate(strategy, bars);
-        expect(core.map((d) => d.date)).toEqual(ref.map((d) => d.date));
-        expect(core.map((d) => d.allocation)).toEqual(ref.map((d) => d.allocation));
-        expect(core.map((d) => d.signals)).toEqual(ref.map((d) => d.signals));
-        expect(new Set(core.map((d) => d.allocation)).size).toBeGreaterThan(2);
+          const core = evaluate(strategy, bars);
+          const ref = refEvaluate(refStrategy, bars);
+          expect(core.map((d) => d.date)).toEqual(ref.map((d) => d.date));
+          expect(core.map((d) => d.allocation)).toEqual(ref.map((d) => d.allocation));
+          expect(core.map((d) => d.signals)).toEqual(ref.map((d) => d.signals));
+          expect(new Set(core.map((d) => d.allocation)).size).toBeGreaterThan(2);
 
-        const a = backtest({ strategy, days: core, bars, cashRate });
-        const b = refBacktest(strategy, ref, bars, cashRate);
-        expect(a.switches).toBe(b.switches);
-        expectSameEquity(a, b);
-      });
+          const a = backtest({ strategy, days: core, bars, cashRate });
+          const b = refBacktest(refStrategy, ref, bars, cashRate);
+          expect(a.switches).toBe(b.switches);
+          expectSameEquity(a, b);
+        });
+      }
     }
   }
 });
@@ -281,7 +294,7 @@ describe('core vs reference: a reorder of the same holdings', () => {
         holdings: cycle[i % cycle.length]!,
         ties: [],
       }));
-      const strategy = { execution, costs: { slippageBps: 5, feePct: 0.1 } };
+      const strategy = { execution, costs: { slippageBps: 5, feePct: 0.1 }, model: CURRENT_MODEL };
       const cashRate = (date: string) => 1 + (Date.parse(date) % 7) / 10;
       const a = backtest({ strategy, days, bars, cashRate });
       const b = refBacktest(strategy, days, bars, cashRate);
@@ -446,7 +459,7 @@ describe('core vs reference: B1 indicators per indicator (random OHLC)', () => {
           const cs = tr ? totalReturnIndex(bars) : splitAdjusted(bars);
           const rs = tr ? refTotalReturn(bars) : refPrice(bars);
           const cb = onSeriesBasis(bars, cs);
-          const rb = refOhlc(bars, tr);
+          const rb = refOhlc(bars, tr, REF_CURRENT);
           const pairs: [
             string,
             'level' | 'percent',
@@ -505,7 +518,7 @@ describe('core vs reference: B1 indicators per indicator (random OHLC)', () => {
     const n = 5;
     for (const tr of [false, true]) {
       const cb = onSeriesBasis(bars, tr ? totalReturnIndex(bars) : splitAdjusted(bars));
-      const rb = refOhlc(bars, tr);
+      const rb = refOhlc(bars, tr, REF_CURRENT);
       for (const [c, r] of [
         [parkinson(cb, n), refParkinson(rb, n)],
         [garmanKlass(cb, n), refGarmanKlass(rb, n)],
@@ -1068,7 +1081,11 @@ describe('core vs reference: core numerics', () => {
     const run = (seed: number, crash: boolean) => {
       const list = sessions(seed, 120, crash);
       const days = plan(seed, list);
-      const strategy = { execution: 'next_open' as const, costs: { slippageBps: 5, feePct: 0.1 } };
+      const strategy = {
+        execution: 'next_open' as const,
+        costs: { slippageBps: 5, feePct: 0.1 },
+        model: CURRENT_MODEL,
+      };
       const cashRate = (date: string) => 1 + (Date.parse(date) % 5) / 10;
       const outcome = <T>(f: () => T): T | Error => {
         try {
@@ -1160,7 +1177,11 @@ describe('core vs reference: core numerics', () => {
           mk([100, 0, 104, 106], [100, 0, 102, 105]).filter((_, i) => i !== 1),
         ],
       ];
-      const strategy = { execution: 'next_open' as const, costs: { slippageBps: 5, feePct: 0.1 } };
+      const strategy = {
+        execution: 'next_open' as const,
+        costs: { slippageBps: 5, feePct: 0.1 },
+        model: CURRENT_MODEL,
+      };
       for (const [name, targets, list] of cases) {
         const days: StrategyDay[] = targets.map((holdings, i) => ({
           date: day(i),

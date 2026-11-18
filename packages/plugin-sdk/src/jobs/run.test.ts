@@ -18,7 +18,7 @@ import {
   setSetting,
   upsertSymbols,
 } from '@saku/db';
-import { testDb } from '@saku/db/testing';
+import { storeRawVersion, testDb, testVersion } from '@saku/db/testing';
 import { describe, expect, it } from 'vitest';
 import { emptyPlugins } from '../registry';
 import type { BarSource, IssuerSource, Notifier, PluginInfo, SeriesSource } from '../types';
@@ -94,7 +94,7 @@ async function setup(gate = true) {
     ownerId: owner,
     name: 'Trend',
     at: new Date('2026-01-14T22:00:00Z'),
-    strategy: {
+    ...testVersion({
       name: 'Trend',
       account: 'taxable',
       safeState: { holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
@@ -112,7 +112,7 @@ async function setup(gate = true) {
         { name: 'Risk on', when: { all: ['A'] }, holdings: [{ ticker: 'AAA', weight: 100 }] },
         { name: 'Calm', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
       ],
-    },
+    }),
   });
   await addChannel(db, owner, { type: 'fake', target: 'me', authSecret: SECRET });
   await addChannel(db, owner, { type: 'fake', target: 'ops', admin: true, authSecret: SECRET });
@@ -310,7 +310,8 @@ describe('a daily run', () => {
   it('keeps what failed before a throw; the alert names the thrown error right after "incomplete:"', async () => {
     const { db, version } = await setup();
     // A version that does not parse adds a per-item failure line before the throw.
-    const broken = await registerVersion(db, {
+    const broken = await storeRawVersion(db, {
+      modelKeys: 0,
       ownerId: version.ownerId,
       name: 'Old',
       at: new Date('2026-01-13T22:00:00Z'),
@@ -365,7 +366,8 @@ describe('a daily run', () => {
   it('a run that cannot be recorded still tells the admins, the reason right after "incomplete:"', async () => {
     const { db, version } = await setup();
     // A version that does not parse adds a per-item failure line, listed after the run's own.
-    const broken = await registerVersion(db, {
+    const broken = await storeRawVersion(db, {
+      modelKeys: 0,
       ownerId: version.ownerId,
       name: 'Old',
       at: new Date('2026-01-13T22:00:00Z'),
@@ -463,7 +465,8 @@ describe('a daily run', () => {
   it('a version that no longer parses fails the run, named to the admins; the others still run', async () => {
     const { db, version } = await setup();
     // Stored directly with a rule added after registration (a ticker twice), as an old version.
-    const broken = await registerVersion(db, {
+    const broken = await storeRawVersion(db, {
+      modelKeys: 0,
       ownerId: version.ownerId,
       name: 'Old',
       at: new Date('2026-01-13T22:00:00Z'),
@@ -507,6 +510,38 @@ describe('a daily run', () => {
     const [run] = await db.select().from(schema.jobRuns);
     expect(run).toMatchObject({ status: 'failed', heartbeatSent: false });
     expect(run!.error).toContain(`Old (${broken.id})`);
+  });
+
+  // docs/indicators.md "Version freeze", *No `model`*: model_keys 1 with no model fails the run
+  // (no heartbeat), never run under the legacy or current model.
+  it('a version with model_keys 1 and no model fails the run with no heartbeat; the others still run', async () => {
+    const { db, version } = await setup();
+    const { model: _model, ...unfrozen } = JSON.parse(version.canonicalJson).strategy as {
+      model?: unknown;
+    };
+    const broken = await storeRawVersion(db, {
+      modelKeys: 1,
+      ownerId: version.ownerId,
+      name: 'Unread',
+      at: new Date('2026-01-13T22:00:00Z'),
+      strategy: { ...unfrozen, name: 'Unread' } as never,
+    });
+    const { notifier, sent } = fakeNotifier();
+    const o = options(notifier);
+    const r = await runJob(db, plugins([barSource('p'), barSource('s')]), o);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain(`Unread (${broken.id}): definition does not parse:`);
+    expect(r.error).toContain('no model is stored, but model_keys is 1');
+    expect(
+      sent.find((m) => m.target === 'ops' && m.text.includes('did not finish'))?.text,
+    ).toContain(`Unread (${broken.id})`);
+    expect(await forwardRecord(db, broken.id)).toEqual([]);
+    expect((await forwardRecord(db, version.id)).map((e) => e.date)).toEqual([
+      '2026-01-15',
+      '2026-01-16',
+    ]);
+    const [run] = await db.select().from(schema.jobRuns);
+    expect(run).toMatchObject({ status: 'failed', heartbeatSent: false });
   });
 
   it('without the cash calendar it fails before any request', async () => {
@@ -562,7 +597,7 @@ describe('a weekly run whose recompute cannot evaluate a version', () => {
       ownerId: version.ownerId,
       name: 'Gone',
       at: new Date('2026-01-12T22:00:00Z'),
-      strategy: {
+      ...testVersion({
         name: 'Gone',
         account: 'taxable',
         safeState: { holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
@@ -580,7 +615,7 @@ describe('a weekly run whose recompute cannot evaluate a version', () => {
           { name: 'Risk on', when: { all: ['A'] }, holdings: [{ ticker: 'ZZZ', weight: 100 }] },
           { name: 'Calm', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
         ],
-      },
+      }),
     });
     await appendForward(
       db,
@@ -645,6 +680,7 @@ describe('a stand-in the primary later corrects', () => {
     // Registered after run 1 (as of before 01-15's close): run 2, which resolves the stand-in,
     // catches up 01-15 on the primary's bar.
     const late = await registerVersion(db, {
+      modelKeys: version.modelKeys,
       ownerId: version.ownerId,
       name: 'Late',
       at: new Date('2026-01-14T22:00:00Z'),
@@ -732,7 +768,7 @@ describe('a stand-in the primary later corrects', () => {
       ownerId: version.ownerId,
       name: 'Quiet',
       at: new Date('2026-01-14T22:00:00Z'),
-      strategy: {
+      ...testVersion({
         name: 'Quiet',
         account: 'taxable',
         safeState: { holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
@@ -750,7 +786,7 @@ describe('a stand-in the primary later corrects', () => {
           { name: 'Still', when: { all: ['V'] }, holdings: [{ ticker: 'AAA', weight: 100 }] },
           { name: 'Calm', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
         ],
-      },
+      }),
     });
     // A hole the primary never fills, years before the record: it holds nothing back.
     const [aaa] = await db.select().from(schema.symbols).where(eq(schema.symbols.ticker, 'AAA'));
@@ -814,7 +850,7 @@ describe('a stand-in the primary later corrects', () => {
       ownerId: version.ownerId,
       name: 'Quiet',
       at: new Date('2026-01-12T22:00:00Z'),
-      strategy: {
+      ...testVersion({
         name: 'Quiet',
         account: 'taxable',
         safeState: { holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
@@ -832,7 +868,7 @@ describe('a stand-in the primary later corrects', () => {
           { name: 'Still', when: { all: ['V'] }, holdings: [{ ticker: 'BBB', weight: 100 }] },
           { name: 'Calm', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
         ],
-      },
+      }),
     });
     const [D, D1, D2] = ['2026-01-13', '2026-01-14', '2026-01-15'];
     /** A source without the listed `ticker date` bars, and with closes scaled for others. */
@@ -1043,7 +1079,7 @@ describe('a stand-in the primary later corrects', () => {
         ownerId: version.ownerId,
         name: 'Quiet',
         at: new Date('2026-01-12T22:00:00Z'),
-        strategy: {
+        ...testVersion({
           name: 'Quiet',
           account: 'taxable',
           safeState: { holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
@@ -1061,7 +1097,7 @@ describe('a stand-in the primary later corrects', () => {
             { name: 'Still', when: { all: ['V'] }, holdings: [{ ticker: 'BBB', weight: 100 }] },
             { name: 'Calm', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
           ],
-        },
+        }),
       });
       const [D, D1, D2] = ['2026-01-13', '2026-01-14', '2026-01-15'];
       // The secondary is 1% low on AAA's D and BBB's D+1, the days the primary lacks.

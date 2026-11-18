@@ -10,6 +10,8 @@
 // registered versions are immutable; spec 2026-11-01 yaml-strategies). Registration stores the
 // parsed output, so stored versions carry only known keys and re-parse unchanged.
 import { z } from 'zod';
+import { CURRENT_MODEL, type EngineModel } from './engine-model';
+import { readModel } from './model';
 import { CASH_BASE, tickerProblem } from './ticker';
 
 /**
@@ -370,7 +372,7 @@ const limitedCosts = z
 
 /**
  * Costs as versions registered before the limits stored them (any value >= 0): a registered
- * version is immutable and is read as registered (`StoredStrategy`), never refused by a limit
+ * version is immutable and is read as registered (`parseStoredStrategy`), never refused by a limit
  * added after it.
  */
 const storedCosts = z
@@ -464,15 +466,63 @@ function refineStrategy(s: StrategyShape, ctx: z.RefinementCtx): void {
   });
 }
 
-/** A strategy as written (files, drafts, registration): costs within the limits. */
-export const Strategy = StrategyObject.superRefine(refineStrategy);
 /**
- * A registered version's strategy as stored (forward.ts `parseVersion`, integrity, the version
- * list): the same rules except the cost limits, which came after versions could be registered.
+ * The engine model is never written in a file or a draft (docs/indicators.md "Version freeze";
+ * requirements 05 "Registering": a draft made from a registered version does not carry it):
+ * drafts run with CURRENT_MODEL, and registration freezes it into the version.
  */
-export const StoredStrategy = StrategyObject.extend({ costs: storedCosts }).superRefine(
-  refineStrategy,
-);
+export const DRAFT_MODEL_REFUSED =
+  'the engine model is not set in a strategy file or draft: drafts run with the current model, ' +
+  'and registration freezes it into the version; remove `model`';
+
+/**
+ * A strategy as written (files, drafts, registration, parity cases): costs within the limits, no
+ * `model` key (refused at its path), and the parsed output carries CURRENT_MODEL.
+ */
+export const Strategy = StrategyObject.extend({ model: z.unknown().optional() })
+  .superRefine((s, ctx) => {
+    if (s.model !== undefined) {
+      ctx.addIssue({ code: 'custom', message: DRAFT_MODEL_REFUSED, path: ['model'] });
+    }
+    refineStrategy(s, ctx);
+  })
+  .transform(({ model: _refused, ...s }): StrategyShape & { model: EngineModel } => ({
+    ...s,
+    model: { ...CURRENT_MODEL },
+  }));
+
+/**
+ * A registered version's strategy as stored: the same rules except the cost limits, which came
+ * after versions could be registered, and with the stored `model` read by the version's
+ * `model_keys` (`readModel`, docs/indicators.md "Version freeze"). Used only through
+ * `parseStoredStrategy`, which every reader of stored versions calls with the row's
+ * `model_keys` (forward.ts `parseVersion`, integrity, drill, alerts, the version list,
+ * registration's own check).
+ */
+const storedStrategy = (modelKeys: number) =>
+  StrategyObject.extend({ costs: storedCosts, model: z.unknown().optional() })
+    .superRefine((s, ctx) => {
+      refineStrategy(s, ctx);
+      const read = readModel(s.model, modelKeys);
+      if ('issues' in read) {
+        for (const i of read.issues) ctx.addIssue({ code: 'custom', ...i });
+      }
+    })
+    .transform(({ model, ...s }): StrategyShape & { model: EngineModel } => {
+      const read = readModel(model, modelKeys);
+      // The refinement above failed the parse otherwise.
+      if (!('model' in read)) throw new Error('unreachable: an unreadable model passed parse');
+      return { ...s, model: read.model };
+    });
+
+/**
+ * Parses a registered version's stored strategy (`json`: the `strategy` of its hashed
+ * registration text) with its row's `model_keys`. A failure is reported and the version skipped,
+ * never run under another model.
+ */
+export function parseStoredStrategy(json: unknown, modelKeys: number) {
+  return storedStrategy(modelKeys).safeParse(json);
+}
 
 export type IndicatorOperand = z.infer<typeof IndicatorOperand>;
 export type Operand = z.infer<typeof Operand>;

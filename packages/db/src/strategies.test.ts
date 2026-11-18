@@ -12,7 +12,7 @@ import {
   visibleVersion,
   visibleVersions,
 } from './strategies';
-import { testDb } from './testing';
+import { testDb, testVersion } from './testing';
 import { createUser } from './users';
 
 const user = (username: string) => ({
@@ -41,7 +41,7 @@ async function setup() {
   const version = await registerVersion(db, {
     ownerId: alice,
     name: 'Setup',
-    strategy: { name: 'Setup', allocations: [] },
+    ...testVersion('Setup'),
     at: new Date('2026-02-02T00:00:00Z'),
   });
   return { db, alice, bob, version };
@@ -96,7 +96,7 @@ describe('who sees what', () => {
     const library = await registerVersion(db, {
       ownerId: null,
       name: 'Buy and hold',
-      strategy: {},
+      ...testVersion('Buy and hold'),
     });
     expect((await visibleVersions(db, bob)).map((v) => v.id)).toEqual([library.id]);
     expect(await visibleVersion(db, bob, version.id)).toBeUndefined();

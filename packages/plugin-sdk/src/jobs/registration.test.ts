@@ -49,6 +49,11 @@ const strategy = (o: { execution?: string; ticker?: string; safe?: string } = {}
     costs: { slippageBps: 5, feePct: 0.1, fxSpreadPct: 0.2 },
     allocations: [{ name: 'All', holdings: [{ ticker: o.ticker ?? 'AAA', weight: 100 }] }],
   });
+/** The strategy as a file writes it: the parsed one without the model parse adds (re-parsed). */
+const draft = (o: Parameters<typeof strategy>[0] = {}) => {
+  const { model: _model, ...written } = strategy(o);
+  return written;
+};
 /** What the report says about a strategy stating every cost: registered as it is. */
 const ownCosts = () => ({ strategy: strategy(), fromInstall: [] });
 
@@ -292,7 +297,7 @@ describe('registrationProblems', () => {
       const { db, pass } = await setup();
       await pass();
       const vol = { indicator: 'volatility', ticker: 'AAA', length: 5, method, totalReturn: true };
-      const base = strategy();
+      const base = draft();
       const withSignals = (signals: unknown[]) =>
         Strategy.parse({
           ...base,
@@ -740,7 +745,7 @@ describe('registrationProblems on what verify stores', () => {
 // Requirements 05 "Costs": a cost the strategy omits is the install's broker_costs; with none set,
 // registration refuses (never 0). Spec 2026-11-02 c2-settings.
 describe('registration costs', () => {
-  const omitting = (costs: object) => Strategy.parse({ ...strategy(), costs });
+  const omitting = (costs: object) => Strategy.parse({ ...draft(), costs });
 
   it('refuses a strategy omitting a cost when the install has no broker costs', async () => {
     const { db, pass } = await setup();
@@ -756,7 +761,10 @@ describe('registration costs', () => {
     ]);
     expect(report.costs).toBeUndefined();
     // Listed with every other reason at once.
-    const same = await check(db, Strategy.parse({ ...omitting({}), execution: 'same_close' }));
+    const same = await check(
+      db,
+      Strategy.parse({ ...draft(), costs: {}, execution: 'same_close' }),
+    );
     expect(same).toEqual([
       expect.stringMatching(/leaves out costs\.slippageBps/),
       SAME_CLOSE_REFUSAL,

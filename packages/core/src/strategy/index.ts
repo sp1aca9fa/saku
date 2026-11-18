@@ -1,6 +1,8 @@
 export * from './engine';
 export * from './indicators';
 export * from './schema';
+export * from './engine-model';
+export { type ModelIssue, highestKeySet, readModel } from './model';
 export * from './backtest';
 export * from './forward';
 export * from './costs';

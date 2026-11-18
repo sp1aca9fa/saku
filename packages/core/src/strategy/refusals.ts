@@ -1,6 +1,6 @@
 // What `pnpm strategy check` and registration refuse in a strategy that parses: meanings not
 // settled or not built yet, and comparisons that can never change. Refused there and not at parse,
-// so a stored version (registered versions are immutable, `StoredStrategy`) and a library strategy
+// so a stored version (registered versions are immutable, `parseStoredStrategy`) and a library strategy
 // still parse and run as registered (docs/indicators.md "Version freeze": a refusal added later
 // applies to new strategies only). Nothing here reads data: each rule is on the definition alone.
 //

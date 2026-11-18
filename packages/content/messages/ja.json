@@ -511,7 +511,8 @@
   "benchmarkHolding": "{ticker} {weight}%",
   "benchmarkDeposit": "預金金利",
   "registration": {
-    "cashBaseNote": "この戦略は基準通貨建ての現金(CASH_BASE)を保有することがあります。両替時の税金はまだ反映されておらず、為替スプレッドはUSD建ての保有とCASH_BASEの間の両替にのみかかります。"
+    "cashBaseNote": "この戦略は基準通貨建ての現金(CASH_BASE)を保有することがあります。両替時の税金はまだ反映されておらず、為替スプレッドはUSD建ての保有とCASH_BASEの間の両替にのみかかります。",
+    "modelLine": "バージョンに固定されるエンジンモデル: バンド {bands}、合成レバレッジ {synthetic}、リバランス {rebalance}、トータルリターンの基準 {totalReturnBasis}(キーセット {modelKeys})。後のエンジン変更はこのバージョンに及びません。"
   },
   "strategyCheck": {
     "refused": "戦略チェックで拒否されました(戦略の読み込み自体は可能です。何も登録されていません):",

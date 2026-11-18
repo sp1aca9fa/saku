@@ -169,6 +169,13 @@
       "when": 1794999389228,
       "tag": "0023_forward_records_from_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1795010318656,
+      "tag": "0024_strategy_versions_model_keys",
+      "breakpoints": true
     }
   ]
 }

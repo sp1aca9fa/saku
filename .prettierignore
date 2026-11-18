@@ -23,3 +23,7 @@ LICENSE.md
 .vscode
 .zprofile
 .zshrc
+
+# Replay fixtures: generated output pinned by its sha256 in the replay tests, kept byte for byte
+packages/core/src/strategy/fixtures/
+packages/plugin-sdk/src/jobs/fixtures/

@@ -8,6 +8,7 @@
 // and equity within 1e-9 relative, weights within 1e-9. Refused inputs: both throw, each for the
 // contract's reason. Where they disagree, find the root cause against the contract; never copy
 // one into the other.
+import { CURRENT_MODEL } from './engine-model';
 import { type RefBacktestResult, refBacktest } from '@saku/reference';
 import { describe, expect, it } from 'vitest';
 import type { RawBar } from '../domain';
@@ -180,7 +181,7 @@ function makeCase(seed: number, execution: Execution): Case {
   }
   return {
     execution,
-    strategy: { execution, costs, allocations, safeState },
+    strategy: { model: CURRENT_MODEL, execution, costs, allocations, safeState },
     days,
     bars,
     rates,
@@ -407,7 +408,7 @@ describe('whole shares: core vs reference at exact whole-share boundaries', () =
               const dates = ['2026-01-05', '2026-01-06'];
               const c: Case = {
                 execution,
-                strategy: { execution, costs: { slippageBps: 0, feePct: 0 } },
+                strategy: { model: CURRENT_MODEL, execution, costs: { slippageBps: 0, feePct: 0 } },
                 days: dates.map((date) => ({
                   date,
                   signals: {},

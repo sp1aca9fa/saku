@@ -27,7 +27,7 @@ import {
   volatility,
   yangZhang,
 } from './indicators';
-import { PLAIN_PRICE_AGAINST_PERCENTAGE, Strategy } from './schema';
+import { PLAIN_PRICE_AGAINST_PERCENTAGE, Strategy, parseStoredStrategy } from './schema';
 import { parsePlainAgainstLevel } from './testkit';
 
 const relClose = (a: number | undefined, b: number) =>
@@ -457,7 +457,8 @@ describe('B1 operands: schema', () => {
     const left = (once.signals[0] as { left: object }).left;
     // Neither is an omitted totalReturn (strategy check refuses it, `strategyRefusals`).
     expect(left).toEqual({ indicator: 'volatility', ticker: 'X', length: 20 });
-    expect(Strategy.parse(JSON.parse(JSON.stringify(once)))).toEqual(once);
+    // Stored with its model (registration writes it), read back as a stored version.
+    expect(parseStoredStrategy(JSON.parse(JSON.stringify(once)), 1).data).toEqual(once);
   });
 
   // docs/indicators.md B1 "Fixed levels" (decisions log 2026-11-01, C18 (a)).

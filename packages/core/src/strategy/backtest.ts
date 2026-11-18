@@ -6,6 +6,7 @@
 import { totalReturn } from '../adjusted';
 import type { RawBar, TradingDate } from '../domain';
 import type { StrategyDay } from './engine';
+import { type EngineModel, requireModel, unknownModelValue } from './engine-model';
 import type { Holding, Strategy } from './schema';
 import { CASH_BASE, CASH_USD, isCash, parseTicker } from './ticker';
 
@@ -27,7 +28,7 @@ export interface BacktestInput {
    * The safe state is the decision of a session without an evaluated day (`sessions`); a
    * backtest that meets one without it fails rather than guess.
    */
-  strategy: Pick<Strategy, 'execution' | 'costs'> &
+  strategy: Pick<Strategy, 'execution' | 'costs' | 'model'> &
     Partial<Pick<Strategy, 'safeState' | 'allocations'>>;
   days: StrategyDay[];
   /**
@@ -305,6 +306,8 @@ type FxRead = { fx: number } | { reason: string };
  * needs only its own FX (docs/indicators.md "Base-currency cash").
  */
 function fractionalBook(
+  /** The model's `rebalance` (docs/indicators.md "Version freeze"): `drift`. */
+  rebalance: EngineModel['rebalance'],
   costRate: number,
   /** A holding's return over part of a session; null when the holding is worthless from that open. */
   holdingReturn: (
@@ -388,6 +391,14 @@ function fractionalBook(
       }
       const entries = Object.entries(weights);
       if (entries.length === 0) return;
+      // `drift`: each holding grows by its own return and the weights follow, until the
+      // allocation changes (a trade); no other rebalancing rule is built yet.
+      switch (rebalance) {
+        case 'drift':
+          break;
+        default:
+          unknownModelValue('rebalance', rebalance);
+      }
       let total = 0;
       const next: Record<string, number> = {};
       for (const [ticker, w] of entries) {
@@ -759,6 +770,8 @@ function allHoldings(input: {
 
 export function backtest(input: BacktestInput): BacktestResult {
   const { strategy } = input;
+  // The version's frozen model (or a draft's current one): synthetic leverage and rebalancing.
+  const model = requireModel(strategy, 'backtest');
   const baseCurrency = input.baseCurrency;
   if (baseCurrency !== undefined && !CURRENCY_CODE.test(baseCurrency)) {
     throw new Error(
@@ -865,15 +878,24 @@ export function backtest(input: BacktestInput): BacktestResult {
   // return that day, minus (L - 1) x that day's cash rate / 100 / 252 and E / 100 / 252. Not built
   // yet: the -100% floor (a day whose growth is at or below 0 fails the run, except the open value
   // under `next_open`, which is 0; docs/indicators.md "Synthetic leverage").
+  // The model's `synthetic` (docs/indicators.md "Version freeze"): `saku-v0` is this formula
+  // with SW 1, SP 0 and E 0 unless written.
+  const synthetic = model.synthetic;
   const dayReturn = (
     ticker: string,
     t: ReturnType<typeof parseTicker>,
     r: number,
     date: TradingDate,
   ): number => {
-    const lr = t.leverage * r;
-    const financing = readsCashRate(ticker) ? (t.leverage - 1) * cashDay(date) : 0;
-    return lr - financing - t.expensePct / 100 / 252;
+    switch (synthetic) {
+      case 'saku-v0': {
+        const lr = t.leverage * r;
+        const financing = readsCashRate(ticker) ? (t.leverage - 1) * cashDay(date) : 0;
+        return lr - financing - t.expensePct / 100 / 252;
+      }
+      default:
+        return unknownModelValue('synthetic', synthetic);
+    }
   };
   /**
    * A synthetic ticker's value at the open of `date` per 1 at the close before, and at the close
@@ -1033,6 +1055,15 @@ export function backtest(input: BacktestInput): BacktestResult {
     if (!(costRate >= 0 && costRate < 1)) {
       throw new Error(`Whole shares need a cost rate from 0 to below 100% (${costRate}).`);
     }
+    // `drift` (docs/indicators.md "Version freeze"): share counts are kept until the allocation
+    // changes, so the weights drift; no other rebalancing rule is built yet.
+    const rebalance = model.rebalance;
+    switch (rebalance) {
+      case 'drift':
+        break;
+      default:
+        unknownModelValue('rebalance', rebalance);
+    }
     if (days.length > 0) {
       whole = wholeBook({ initial, costRate, cashDay, barOn, span, covered });
     }
@@ -1043,6 +1074,7 @@ export function backtest(input: BacktestInput): BacktestResult {
   const book: Book =
     whole ??
     fractionalBook(
+      model.rebalance,
       costRate,
       holdingReturn,
       spreadRate,

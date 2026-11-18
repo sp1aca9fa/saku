@@ -1,0 +1,2206 @@
+{
+ "registration": "{\"strategy\":{\"account\":\"taxable\",\"allocations\":[{\"holdings\":[{\"ticker\":\"X?L=2\",\"weight\":60},{\"ticker\":\"Y\",\"weight\":40}],\"name\":\"Levered\",\"when\":{\"all\":[\"go\",\"votes\"]}},{\"holdings\":[{\"ticker\":\"Y\",\"weight\":50},{\"ticker\":\"CASH_USD\",\"weight\":50}],\"name\":\"Half\",\"when\":{\"any\":[\"trend\"]}},{\"holdings\":[{\"ticker\":\"CASH_USD\",\"weight\":100}],\"name\":\"Cash\"}],\"costs\":{\"feePct\":0.1,\"slippageBps\":5},\"evaluation\":{\"frequency\":\"daily\"},\"execution\":\"next_open\",\"name\":\"Replay\",\"safeState\":{\"holdings\":[{\"ticker\":\"CASH_USD\",\"weight\":100}]},\"signals\":[{\"id\":\"trend\",\"left\":{\"indicator\":\"price\",\"ticker\":\"SIG\",\"totalReturn\":true},\"op\":\">\",\"right\":{\"indicator\":\"sma\",\"length\":10,\"ticker\":\"SIG\",\"totalReturn\":true},\"tolerancePct\":1,\"type\":\"compare\"},{\"id\":\"calm\",\"left\":{\"indicator\":\"volatility\",\"length\":10,\"ticker\":\"SIG\",\"totalReturn\":true},\"op\":\"<\",\"right\":{\"threshold\":30},\"tolerancePct\":2,\"type\":\"compare\"},{\"id\":\"votes\",\"members\":[{\"left\":{\"indicator\":\"return\",\"length\":5,\"ticker\":\"SIG\",\"totalReturn\":true},\"op\":\">\",\"right\":{\"threshold\":0},\"tolerancePct\":0},{\"left\":{\"indicator\":\"ema\",\"length\":5,\"ticker\":\"SIG\",\"totalReturn\":true},\"op\":\">\",\"right\":{\"indicator\":\"sma\",\"length\":15,\"ticker\":\"SIG\",\"totalReturn\":true},\"tolerancePct\":0.5}],\"threshold\":1,\"type\":\"ensemble\"},{\"id\":\"go\",\"of\":[\"trend\",\"calm\"],\"type\":\"and\"}]}}",
+ "days": [
+  {
+   "date": "2025-01-22",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-01-23",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-01-24",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-01-27",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-01-28",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-01-29",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-01-30",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-01-31",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-03",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-04",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-05",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-06",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-07",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-10",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-11",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-12",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-13",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-14",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-17",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-18",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-19",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-20",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-21",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-24",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-25",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-26",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-27",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-02-28",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-03",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-04",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-05",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-06",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-07",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-10",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0.5,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-11",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0.5,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-12",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0.5,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-13",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0.5,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-14",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 1,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-17",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 1,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-18",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-19",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-20",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-21",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-24",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-25",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-26",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-28",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-03-31",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-01",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0.5,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-02",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0.5,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-03",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-04",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-07",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-08",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-09",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-10",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-11",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-14",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-15",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0.5,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-16",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0.5,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-17",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-18",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-21",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-22",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-23",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 1,
+    "go": true
+   },
+   "allocation": "Levered",
+   "holdings": [
+    {
+     "ticker": "X?L=2",
+     "weight": 60
+    },
+    {
+     "ticker": "Y",
+     "weight": 40
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-24",
+   "signals": {
+    "trend": true,
+    "calm": true,
+    "votes": 0.5,
+    "go": true
+   },
+   "allocation": "Half",
+   "holdings": [
+    {
+     "ticker": "Y",
+     "weight": 50
+    },
+    {
+     "ticker": "CASH_USD",
+     "weight": 50
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-25",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0.5,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-28",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0.5,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-29",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-04-30",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-05-01",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-05-02",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-05-05",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-05-06",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  },
+  {
+   "date": "2025-05-07",
+   "signals": {
+    "trend": false,
+    "calm": true,
+    "votes": 0,
+    "go": false
+   },
+   "allocation": "Cash",
+   "holdings": [
+    {
+     "ticker": "CASH_USD",
+     "weight": 100
+    }
+   ],
+   "ties": []
+  }
+ ],
+ "points": [
+  {
+   "date": "2025-01-22",
+   "decided": true,
+   "equity": 1,
+   "weights": {},
+   "traded": false
+  },
+  {
+   "date": "2025-01-23",
+   "decided": true,
+   "equity": 0.9985601578503435,
+   "weights": {
+    "Y": 0.5000301222965239,
+    "CASH_USD": 0.4999698777034761
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-01-24",
+   "decided": true,
+   "equity": 0.9934197968634527,
+   "weights": {
+    "X?L=2": 0.5966384132384827,
+    "Y": 0.40336158676151734
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-01-27",
+   "decided": true,
+   "equity": 1.0075062505189347,
+   "weights": {
+    "X?L=2": 0.6019447951761908,
+    "Y": 0.39805520482380913
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-01-28",
+   "decided": true,
+   "equity": 1.0232564756955882,
+   "weights": {
+    "X?L=2": 0.6085873343222399,
+    "Y": 0.3914126656777602
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-01-29",
+   "decided": true,
+   "equity": 1.0443523870335363,
+   "weights": {
+    "X?L=2": 0.6132333077291034,
+    "Y": 0.3867666922708966
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-01-30",
+   "decided": true,
+   "equity": 1.0417996802541298,
+   "weights": {
+    "X?L=2": 0.611595080307455,
+    "Y": 0.38840491969254504
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-01-31",
+   "decided": true,
+   "equity": 1.040082403866175,
+   "weights": {
+    "X?L=2": 0.6104004433534468,
+    "Y": 0.38959955664655327
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-03",
+   "decided": true,
+   "equity": 1.0221910302316504,
+   "weights": {
+    "X?L=2": 0.606490274557741,
+    "Y": 0.39350972544225893
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-04",
+   "decided": true,
+   "equity": 1.0177638849078312,
+   "weights": {
+    "X?L=2": 0.6007730930403369,
+    "Y": 0.39922690695966306
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-05",
+   "decided": true,
+   "equity": 1.0233851034554473,
+   "weights": {
+    "X?L=2": 0.602731633123106,
+    "Y": 0.39726836687689393
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-06",
+   "decided": true,
+   "equity": 1.0339958302463874,
+   "weights": {
+    "X?L=2": 0.6091738987371085,
+    "Y": 0.3908261012628915
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-07",
+   "decided": true,
+   "equity": 1.0396228651545947,
+   "weights": {
+    "X?L=2": 0.6087981296518151,
+    "Y": 0.391201870348185
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-10",
+   "decided": true,
+   "equity": 1.0366815444796185,
+   "weights": {
+    "X?L=2": 0.6048198762166568,
+    "Y": 0.39518012378334316
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-11",
+   "decided": true,
+   "equity": 1.0523772168546306,
+   "weights": {
+    "X?L=2": 0.6073869442366256,
+    "Y": 0.39261305576337435
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-12",
+   "decided": true,
+   "equity": 1.0724702768687333,
+   "weights": {
+    "X?L=2": 0.6145190735905725,
+    "Y": 0.38548092640942755
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-13",
+   "decided": true,
+   "equity": 1.0852001378397755,
+   "weights": {
+    "Y": 0.5005203515263644,
+    "CASH_USD": 0.4994796484736356
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-02-14",
+   "decided": true,
+   "equity": 1.0895612919688193,
+   "weights": {
+    "Y": 0.5024327419976385,
+    "CASH_USD": 0.49756725800236157
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-17",
+   "decided": true,
+   "equity": 1.0859498194906738,
+   "weights": {
+    "Y": 0.5006948113598623,
+    "CASH_USD": 0.4993051886401377
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-18",
+   "decided": true,
+   "equity": 1.0862305697381376,
+   "weights": {
+    "Y": 0.5007386863208328,
+    "CASH_USD": 0.4992613136791671
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-19",
+   "decided": true,
+   "equity": 1.0988223627370248,
+   "weights": {
+    "X?L=2": 0.6025773517162784,
+    "Y": 0.39742264828372165
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-02-20",
+   "decided": true,
+   "equity": 1.0863282476790344,
+   "weights": {
+    "X?L=2": 0.6007177053985757,
+    "Y": 0.3992822946014243
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-21",
+   "decided": true,
+   "equity": 1.0871537213560516,
+   "weights": {
+    "X?L=2": 0.5975770502151,
+    "Y": 0.4024229497849
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-24",
+   "decided": true,
+   "equity": 1.097170718932736,
+   "weights": {
+    "X?L=2": 0.5994766673301927,
+    "Y": 0.4005233326698072
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-25",
+   "decided": true,
+   "equity": 1.098205602788753,
+   "weights": {
+    "X?L=2": 0.6026723457810091,
+    "Y": 0.397327654218991
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-26",
+   "decided": true,
+   "equity": 1.0844577120775964,
+   "weights": {
+    "X?L=2": 0.5984639162246417,
+    "Y": 0.4015360837753584
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-02-27",
+   "decided": true,
+   "equity": 1.0774823772382844,
+   "weights": {
+    "Y": 0.500171781951443,
+    "CASH_USD": 0.4998282180485571
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-02-28",
+   "decided": true,
+   "equity": 1.080165562070788,
+   "weights": {
+    "Y": 0.5013283037482779,
+    "CASH_USD": 0.49867169625172214
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-03",
+   "decided": true,
+   "equity": 1.077912975239842,
+   "weights": {
+    "Y": 0.5002009275301564,
+    "CASH_USD": 0.49979907246984356
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-04",
+   "decided": true,
+   "equity": 1.0816966544322597,
+   "weights": {
+    "X?L=2": 0.6021957705787739,
+    "Y": 0.39780422942122595
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-03-05",
+   "decided": true,
+   "equity": 1.0810579577362318,
+   "weights": {
+    "X?L=2": 0.598133444494696,
+    "Y": 0.40186655550530404
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-06",
+   "decided": true,
+   "equity": 1.0934388515864415,
+   "weights": {
+    "X?L=2": 0.597863687610455,
+    "Y": 0.4021363123895449
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-07",
+   "decided": true,
+   "equity": 1.0889459187160777,
+   "weights": {
+    "X?L=2": 0.5959323340713668,
+    "Y": 0.4040676659286332
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-10",
+   "decided": true,
+   "equity": 1.0840972843474512,
+   "weights": {
+    "X?L=2": 0.5901155973608182,
+    "Y": 0.40988440263918186
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-11",
+   "decided": true,
+   "equity": 1.0854028546278518,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-03-12",
+   "decided": true,
+   "equity": 1.0855837551036231,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-13",
+   "decided": true,
+   "equity": 1.0857689936015178,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-14",
+   "decided": true,
+   "equity": 1.0859585723146865,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-17",
+   "decided": true,
+   "equity": 1.0861395654100723,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-18",
+   "decided": true,
+   "equity": 1.0863248987486145,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-19",
+   "decided": true,
+   "equity": 1.08861826579199,
+   "weights": {
+    "X?L=2": 0.600651514965705,
+    "Y": 0.399348485034295
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-03-20",
+   "decided": true,
+   "equity": 1.0697844962264171,
+   "weights": {
+    "X?L=2": 0.5950527628182238,
+    "Y": 0.40494723718177617
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-21",
+   "decided": true,
+   "equity": 1.0770150136985526,
+   "weights": {
+    "X?L=2": 0.5947935422790895,
+    "Y": 0.40520645772091046
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-24",
+   "decided": true,
+   "equity": 1.0951358547737942,
+   "weights": {
+    "X?L=2": 0.598919481624021,
+    "Y": 0.40108051837597897
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-25",
+   "decided": true,
+   "equity": 1.0931370299656697,
+   "weights": {
+    "X?L=2": 0.5992808386352887,
+    "Y": 0.40071916136471125
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-26",
+   "decided": true,
+   "equity": 1.0913344133315952,
+   "weights": {
+    "X?L=2": 0.5963381255486894,
+    "Y": 0.4036618744513106
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-03-27",
+   "decided": false,
+   "equity": 1.0987714731422071,
+   "weights": {
+    "Y": 0.5008109861591695,
+    "CASH_USD": 0.4991890138408305
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-03-28",
+   "decided": true,
+   "equity": 1.0998202529027585,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-03-31",
+   "decided": true,
+   "equity": 1.1002219112711356,
+   "weights": {
+    "Y": 0.5008510638297872,
+    "CASH_USD": 0.4991489361702128
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-04-01",
+   "decided": true,
+   "equity": 1.099433424474957,
+   "weights": {
+    "Y": 0.5004118174235009,
+    "CASH_USD": 0.49958818257649906
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-02",
+   "decided": true,
+   "equity": 1.0960657069141488,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-04-03",
+   "decided": true,
+   "equity": 1.0962527339990589,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-04",
+   "decided": true,
+   "equity": 1.0964441432065826,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-07",
+   "decided": true,
+   "equity": 1.096626883897117,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-08",
+   "decided": true,
+   "equity": 1.096814006738417,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-09",
+   "decided": true,
+   "equity": 1.0970055139459427,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-10",
+   "decided": true,
+   "equity": 1.0971796418052993,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-11",
+   "decided": true,
+   "equity": 1.0973581511914658,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-14",
+   "decided": true,
+   "equity": 1.0975497534083407,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-15",
+   "decided": true,
+   "equity": 1.0977239676549135,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-16",
+   "decided": true,
+   "equity": 1.0979025656020318,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-17",
+   "decided": true,
+   "equity": 1.0980855493629655,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-18",
+   "decided": true,
+   "equity": 1.0948753912116276,
+   "weights": {
+    "Y": 0.4992007672634271,
+    "CASH_USD": 0.5007992327365729
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-04-21",
+   "decided": true,
+   "equity": 1.0976481189423832,
+   "weights": {
+    "Y": 0.5003845439972322,
+    "CASH_USD": 0.49961545600276774
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-22",
+   "decided": true,
+   "equity": 1.0969811337155213,
+   "weights": {
+    "Y": 0.49999744850142663,
+    "CASH_USD": 0.5000025514985734
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-23",
+   "decided": true,
+   "equity": 1.0972176445525663,
+   "weights": {
+    "X?L=2": 0.5993507145751724,
+    "Y": 0.4006492854248276
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-04-24",
+   "decided": true,
+   "equity": 1.1055010278369362,
+   "weights": {
+    "X?L=2": 0.6049624616197317,
+    "Y": 0.39503753838026845
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-25",
+   "decided": true,
+   "equity": 1.1138874770215494,
+   "weights": {
+    "Y": 0.5003455792439789,
+    "CASH_USD": 0.49965442075602107
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-04-28",
+   "decided": true,
+   "equity": 1.114908365464245,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": true
+  },
+  {
+   "date": "2025-04-29",
+   "decided": true,
+   "equity": 1.115103032004247,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-04-30",
+   "decided": true,
+   "equity": 1.1152800324855177,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-05-01",
+   "decided": true,
+   "equity": 1.1154614867765171,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-05-02",
+   "decided": true,
+   "equity": 1.1156473970243133,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-05-05",
+   "decided": true,
+   "equity": 1.1158244839127298,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-05-06",
+   "decided": true,
+   "equity": 1.1160060267851124,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  },
+  {
+   "date": "2025-05-07",
+   "decided": true,
+   "equity": 1.1161920277895765,
+   "weights": {
+    "CASH_USD": 1
+   },
+   "traded": false
+  }
+ ],
+ "switches": 15,
+ "costs": 0.02946337697796481
+}

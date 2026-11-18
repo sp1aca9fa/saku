@@ -19,6 +19,7 @@ import {
   upsertSymbols,
 } from '@saku/db';
 import { migrateDb } from '@saku/db/migrate';
+import { storeRawVersion, testVersion } from '@saku/db/testing';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -127,7 +128,7 @@ async function live(
           ownerId: owner,
           name: 'Trend',
           at: new Date('2026-01-14T22:00:00Z'),
-          strategy,
+          ...testVersion(strategy),
         });
   await addChannel(db, owner, { type: 'fake', target: 'me', authSecret: SECRET });
   await addChannel(db, owner, { type: 'fake', target: 'ops', admin: true, authSecret: SECRET });
@@ -363,7 +364,7 @@ describe("pnpm drill red: the forward step's rules", () => {
           ownerId: owner,
           name: 'Late',
           at: new Date(`${TARGET}T21:00:00Z`),
-          strategy,
+          ...testVersion(strategy),
         });
       },
     });
@@ -389,6 +390,32 @@ describe("pnpm drill red: the forward step's rules", () => {
     expect(drillSummary(r)).toMatch(/Drill FAILED: Late does not record 2026-01-16/);
   });
 
+  // docs/indicators.md "Version freeze": a version stored with model_keys 1 and no model is a
+  // problem of the drill (it fails), never drilled under another model.
+  it('a version with model_keys 1 and no model is a problem; the drill fails', async () => {
+    const { dir, url } = await live({
+      after: async (db, owner) => {
+        await storeRawVersion(db, {
+          modelKeys: 1,
+          ownerId: owner,
+          name: 'Unread',
+          at: new Date('2026-01-14T22:00:00Z'),
+          strategy,
+        });
+      },
+    });
+    const { run, sent } = drill(url, dir);
+    const r = (await run) as DrillReport;
+    expect(r.ok).toBe(false);
+    expect(r.versions.map((v) => v.name)).toEqual(['Trend']);
+    expect(r.problems).toEqual([
+      expect.stringMatching(
+        /^Unread \(.+\): definition does not parse: model: no model is stored, but model_keys is 1/,
+      ),
+    ]);
+    expect(sent.filter((m) => m.text.includes('Unread'))).toEqual([]);
+  });
+
   it('refuses when no registered version records the date', async () => {
     const late = await live({
       registered: false,
@@ -397,7 +424,7 @@ describe("pnpm drill red: the forward step's rules", () => {
           ownerId: owner,
           name: 'Late',
           at: new Date('2026-01-17T00:00:00Z'),
-          strategy,
+          ...testVersion(strategy),
         });
       },
     });
@@ -462,7 +489,7 @@ describe("pnpm drill red: the forward step's rules", () => {
           ownerId: owner,
           name: 'Trend 2',
           at: new Date('2026-01-14T22:00:00Z'),
-          strategy,
+          ...testVersion(strategy),
         });
       },
     });

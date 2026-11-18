@@ -1,6 +1,6 @@
 // The anchoring flow against a throwaway local timestamp authority made with openssl (no network).
 import { createUser, registerVersion, schema } from '@saku/db';
-import { testDb } from '@saku/db/testing';
+import { testDb, testVersion } from '@saku/db/testing';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -80,7 +80,7 @@ async function setup() {
     backupCodeHashes: ['a'],
     isAdmin: true,
   });
-  await registerVersion(db, { ownerId: owner, name: 'S', strategy: {} });
+  await registerVersion(db, { ownerId: owner, name: 'S', ...testVersion('S') });
   return db;
 }
 

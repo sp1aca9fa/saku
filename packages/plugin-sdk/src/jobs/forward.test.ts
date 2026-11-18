@@ -1,4 +1,4 @@
-import { type RawBar, Strategy } from '@saku/core';
+import { CURRENT_MODEL, REGISTRATION_MODEL, type RawBar, Strategy } from '@saku/core';
 import { Sessions } from '@saku/data';
 import {
   addChannel,
@@ -18,7 +18,7 @@ import {
   upsertSymbols,
   verifyChain,
 } from '@saku/db';
-import { testDb } from '@saku/db/testing';
+import { storeRawVersion, testDb, testVersion } from '@saku/db/testing';
 import { and, desc, eq, lte, sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import type { Notifier } from '../types';
@@ -131,7 +131,7 @@ async function setup() {
   const version = await registerVersion(db, {
     ownerId: owner,
     name: 'Trend',
-    strategy,
+    ...testVersion(strategy),
     at: new Date('2026-01-06T22:00:00Z'),
   });
   const runId = await startRun(db, 'daily');
@@ -171,7 +171,7 @@ describe('forward', () => {
     const frozen = await registerVersion(db, {
       ownerId: version.ownerId,
       name: 'Frozen',
-      strategy,
+      ...testVersion(strategy),
       at: new Date('2026-01-06T22:00:00Z'),
       costsResolved: true,
     });
@@ -238,7 +238,8 @@ describe('forward', () => {
   it('a stored version that no longer parses is reported and skipped; the others still run', async () => {
     const { db, version, runId } = await setup();
     // Registered before the good one (so read first), with a rule added later: a ticker twice.
-    const broken = await registerVersion(db, {
+    const broken = await storeRawVersion(db, {
+      modelKeys: 0,
       ownerId: version.ownerId,
       name: 'Old',
       strategy: {
@@ -275,6 +276,55 @@ describe('forward', () => {
         error: expect.stringContaining('"AAA" is listed twice'),
       },
     ]);
+  });
+
+  // docs/indicators.md "Version freeze": a version stored with model_keys 1 and no model, or with a
+  // model value this build does not compute, is skipped and reported, never run under another model.
+  it.each([
+    ['no model with model_keys 1', undefined, /no model is stored, but model_keys is 1/],
+    [
+      'a model value this build does not compute',
+      { ...CURRENT_MODEL, bands: 'points' },
+      /"points" is not a value this build computes/,
+    ],
+  ])('a version with %s is reported and skipped', async (_, model, error) => {
+    const { db, version, runId } = await setup();
+    const broken = await storeRawVersion(db, {
+      modelKeys: 1,
+      ownerId: version.ownerId,
+      name: 'Unread',
+      strategy: { ...strategy, ...(model ? { model } : {}) },
+      at: new Date('2026-01-06T21:30:00Z'),
+    });
+    await setSetting(db, 'forward_records_from', '2026-01-05');
+    const f = await forward(db, { runId, sessions, to: D[3]! });
+    expect(f.errors).toEqual([
+      { version: `Unread (${broken.id})`, error: expect.stringMatching(error) },
+    ]);
+    expect(await forwardRecord(db, broken.id)).toEqual([]);
+    expect((await forwardRecord(db, version.id)).map((e) => e.date)).toEqual([D[2], D[3]]);
+  });
+
+  it('a frozen version (its model stored, model_keys 1) records the same days as a legacy one', async () => {
+    const { db, version, runId } = await setup();
+    const frozen = await registerVersion(db, {
+      modelKeys: REGISTRATION_MODEL.modelKeys,
+      ownerId: version.ownerId,
+      name: 'Frozen',
+      strategy: { ...strategy, model: { ...REGISTRATION_MODEL.model } },
+      at: new Date('2026-01-06T22:00:00Z'),
+    });
+    await setSetting(db, 'forward_records_from', '2026-01-05');
+    const f = await forward(db, { runId, sessions, to: D[3]! });
+    expect(f.errors).toEqual([]);
+    const strip = (e: { allocation: string; holdings: unknown; equity: number | null }) => ({
+      allocation: e.allocation,
+      holdings: e.holdings,
+      equity: e.equity,
+    });
+    const legacy = (await forwardRecord(db, version.id)).map(strip);
+    expect(legacy).toHaveLength(2);
+    expect((await forwardRecord(db, frozen.id)).map(strip)).toEqual(legacy);
   });
 
   it('recompute skips a day a correction explains only when it now decides that allocation', async () => {
@@ -936,7 +986,7 @@ describe('forward: red and stand-ins in the lookback', () => {
     const version = await registerVersion(db, {
       ownerId: owner,
       name: 'Trend',
-      strategy: lookback,
+      ...testVersion(lookback),
       at: new Date('2026-01-02T00:00:00Z'),
     });
     const runId = await startRun(db, 'daily');

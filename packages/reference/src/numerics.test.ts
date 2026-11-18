@@ -1,6 +1,7 @@
 // The reference's own checks for the core-numerics rules (docs/indicators.md "Near-ties",
 // "ensemble", data errors, "Synthetic leverage"), written from the doc and against the reference
 // only (no @saku/core).
+import { REF_CURRENT } from './model';
 import { describe, expect, it } from 'vitest';
 import {
   type RefBar,
@@ -26,7 +27,11 @@ const mk = (closes: number[], opens?: number[], divs?: number[]): RefBar[] =>
     splitFactor: 1,
     closeIsSplitAdjusted: false,
   }));
-const withSignals = (signals: RefStrategy['signals']): RefStrategy => ({
+/** The declared signals (left out of RefStrategy means none). */
+type Signals = NonNullable<RefStrategy['signals']>;
+
+const withSignals = (signals: Signals): RefStrategy => ({
+  model: REF_CURRENT,
   signals,
   allocations: [
     { name: 'On', when: { all: [signals[0]!.id] }, holdings: [{ ticker: 'X', weight: 100 }] },
@@ -39,7 +44,7 @@ describe('reference: near-tie at a bound of 0 (C27)', () => {
   it('within 1e-9 points of 0 keeps the state; beyond it the state follows', () => {
     const s = withSignals([
       { id: 'R', type: 'compare', left: ret1, op: '>', right: { threshold: 0 } },
-    ] as RefStrategy['signals']);
+    ] as Signals);
     // Returns in percent: +1, ~+2e-10 (tie), ~-1e-10 (tie), -1, ~+1e-10 (tie), +1.
     const steps = [1.01, 1 + 2e-12, 1 - 1e-12, 0.99, 1 + 1e-12, 1.01];
     const closes = [100];
@@ -51,7 +56,7 @@ describe('reference: near-tie at a bound of 0 (C27)', () => {
   it('the first day: a value within 1e-9 of a reference of 0 is false', () => {
     const s = withSignals([
       { id: 'R', type: 'compare', left: ret1, op: '>', right: { threshold: 0 } },
-    ] as RefStrategy['signals']);
+    ] as Signals);
     expect(refEvaluate(s, { X: mk([100, 100 * (1 + 5e-12)]) })[0]!.signals.R).toBe(false);
     expect(refEvaluate(s, { X: mk([100, 100 * (1 + 2e-11)]) })[0]!.signals.R).toBe(true);
   });
@@ -97,7 +102,7 @@ describe("reference: ensemble's N (a whole number within 1e-9 of threshold x M, 
         threshold: 0.8333333333333334,
         members: [-5, 0, 1, 2, 3, 50].map(member),
       },
-    ] as RefStrategy['signals']);
+    ] as Signals);
     const [d] = refEvaluate(s, { X: mk([100, 110]) });
     expect(d!.signals.E).toBe(5 / 6);
     expect(d!.allocation).toBe('On');
@@ -124,7 +129,7 @@ describe('reference: price, sma and close volatility on a bad value', () => {
         op: '>',
         right: { indicator: 'sma', ticker: 'X', length: 2 },
       },
-    ] as RefStrategy['signals']);
+    ] as Signals);
     const days = refEvaluate(s, { X: mk([10, 11, 12, 0, 13, 14]) });
     expect(days.map((d) => d.date)).toEqual([dateOf(1), dateOf(2), dateOf(5)]);
   });
@@ -142,7 +147,7 @@ describe('reference: synthetic leverage under next_open', () => {
     }));
   const run = (days: RefDay[], X: RefBar[]) =>
     refBacktest(
-      { execution: 'next_open', costs: { slippageBps: 0, feePct: 0 } },
+      { model: REF_CURRENT, execution: 'next_open', costs: { slippageBps: 0, feePct: 0 } },
       days,
       { X },
       () => rate,

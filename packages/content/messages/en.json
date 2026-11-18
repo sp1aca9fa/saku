@@ -511,7 +511,8 @@
   "benchmarkHolding": "{ticker} {weight}%",
   "benchmarkDeposit": "deposit rate",
   "registration": {
-    "cashBaseNote": "This strategy may hold cash in the base currency (CASH_BASE): tax on currency conversion is not applied yet, and the FX spread is charged only on conversions between USD holdings and CASH_BASE."
+    "cashBaseNote": "This strategy may hold cash in the base currency (CASH_BASE): tax on currency conversion is not applied yet, and the FX spread is charged only on conversions between USD holdings and CASH_BASE.",
+    "modelLine": "Engine model frozen into the version: bands {bands}, synthetic leverage {synthetic}, rebalancing {rebalance}, total-return basis {totalReturnBasis} (key set {modelKeys}). A later engine change does not reach this version."
   },
   "strategyCheck": {
     "refused": "Refused by strategy check (the strategy still parses; nothing is registered):",

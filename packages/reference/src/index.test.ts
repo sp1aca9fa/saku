@@ -1,5 +1,6 @@
 // The reference's own checks for holdings identity (requirements 05, 13): a reorder of the same
 // tickers and weights is no trade. Written against the reference only (no @saku/core).
+import { REF_CURRENT } from './model';
 import { describe, expect, it } from 'vitest';
 import {
   refMetrics,
@@ -58,14 +59,29 @@ const costs = { slippageBps: 10, feePct: 0.1 };
 describe('reference: holdings identity ignores order', () => {
   for (const execution of ['next_open', 'next_close', 'same_close'] as const) {
     it(`${execution}: alternating A and B gives no switch and the same equity as holding A`, () => {
-      const alternating = refBacktest({ execution, costs }, days([A, B, A, B]), bars, () => 0);
-      const constant = refBacktest({ execution, costs }, days([A, A, A, A]), bars, () => 0);
+      const alternating = refBacktest(
+        { model: REF_CURRENT, execution, costs },
+        days([A, B, A, B]),
+        bars,
+        () => 0,
+      );
+      const constant = refBacktest(
+        { model: REF_CURRENT, execution, costs },
+        days([A, A, A, A]),
+        bars,
+        () => 0,
+      );
       expect(alternating.switches).toBe(0);
       expect(alternating.equity).toEqual(constant.equity);
     });
 
     it(`${execution}: a weight change still counts`, () => {
-      const r = refBacktest({ execution, costs }, days([A, B, C, C]), bars, () => 0);
+      const r = refBacktest(
+        { model: REF_CURRENT, execution, costs },
+        days([A, B, C, C]),
+        bars,
+        () => 0,
+      );
       expect(r.switches).toBe(1);
     });
 
@@ -78,7 +94,12 @@ describe('reference: holdings identity ignores order', () => {
         { ticker: 'SPY', weight: 60 },
         { ticker: 'SSO', weight: 40 },
       ];
-      const r = refBacktest({ execution, costs }, days([x, y, y, y]), bars, () => 0);
+      const r = refBacktest(
+        { model: REF_CURRENT, execution, costs },
+        days([x, y, y, y]),
+        bars,
+        () => 0,
+      );
       expect(r.switches).toBe(1);
     });
 
@@ -89,7 +110,12 @@ describe('reference: holdings identity ignores order', () => {
         { ticker: 'SPY', weight: 50 },
         { ticker: 'SPY', weight: 50 },
       ];
-      const r = refBacktest({ execution, costs }, days([one, split, split, split]), bars, () => 0);
+      const r = refBacktest(
+        { model: REF_CURRENT, execution, costs },
+        days([one, split, split, split]),
+        bars,
+        () => 0,
+      );
       expect(r.switches).toBe(1);
     });
   }
@@ -219,7 +245,7 @@ describe('reference B1: OHLC on the series basis', () => {
       day('2026-01-05', { open: 198, high: 204, low: 196, close: 200 }),
       day('2026-01-06', { open: 101, high: 103, low: 99, close: 100, splitFactor: 2 }),
     ];
-    const d = refOhlc(bars, false);
+    const d = refOhlc(bars, false, REF_CURRENT);
     expect(d[0]).toEqual({ open: 99, high: 102, low: 98, close: 100 });
     expect(d[1]).toEqual({ open: 101, high: 103, low: 99, close: 100 });
     // Overnight ratio across the split: 101 / 100.
@@ -232,7 +258,7 @@ describe('reference B1: OHLC on the series basis', () => {
       day('2026-01-05', { open: 100, high: 100, low: 100, close: 100 }),
       day('2026-01-06', { open: 99.5, high: 99.5, low: 99, close: 99, divCash: 1 }),
     ];
-    const d = refOhlc(bars, true);
+    const d = refOhlc(bars, true, REF_CURRENT);
     expect(d[0]!.close).toBe(1);
     expect(d[1]!.close).toBeCloseTo(1, 12);
     expect(d[1]!.open!).toBeCloseTo(99.5 / 99, 12);
@@ -240,7 +266,7 @@ describe('reference B1: OHLC on the series basis', () => {
   });
 
   it('a missing open stays missing on the basis', () => {
-    const d = refOhlc([day('2026-01-05', { high: 101, low: 99 })], false);
+    const d = refOhlc([day('2026-01-05', { high: 101, low: 99 })], false, REF_CURRENT);
     expect(d[0]!.open).toBeUndefined();
   });
 });
@@ -264,6 +290,7 @@ describe('reference B1: refEvaluate with the new operands', () => {
 
   it('drawdown, return, ema, high and range volatility drive allocations', () => {
     const s: RefStrategy = {
+      model: REF_CURRENT,
       signals: [
         {
           id: 'dd',
@@ -397,7 +424,7 @@ describe('reference B1: data-error rules (contract clarification)', () => {
       { date: '2026-01-05', open: 37.1, high: 37.1, low: 37.1, close: 37.1 },
       { date: '2026-01-06', open: 36.3, high: 36.3, low: 36.3, close: 36.3, divCash: 0.7 },
     ].map((b) => ({ divCash: 0, splitFactor: 1, closeIsSplitAdjusted: false, ...b }));
-    const d = refOhlc(bars, true);
+    const d = refOhlc(bars, true, REF_CURRENT);
     // Raw close x factor, with factor = (series value / raw close).
     const factor = (36.3 + 0.7) / 37.1 / 36.3;
     expect(d[1]!.close).toBe(36.3 * factor);
@@ -410,7 +437,7 @@ describe('reference B1: data-error rules (contract clarification)', () => {
       { date: '2026-01-05', open: 30.3, high: 30.3, low: 30.3, close: 30.3 },
       { date: '2026-01-06', open: 10.1, high: 10.1, low: 10.1, close: 10.1, splitFactor: 3 },
     ].map((b) => ({ divCash: 0, splitFactor: 1, closeIsSplitAdjusted: false, ...b }));
-    expect(refGarmanKlass(refOhlc(split, false), 1)).toEqual([0, 0]);
+    expect(refGarmanKlass(refOhlc(split, false, REF_CURRENT), 1)).toEqual([0, 0]);
   });
 });
 
@@ -433,6 +460,7 @@ describe('reference: days without a decision (docs/indicators.md, equity curves)
     })),
   };
   const s: RefStrategy = {
+    model: REF_CURRENT,
     execution: 'next_close',
     costs: { slippageBps: 0, feePct: 0.1 },
     signals: [
@@ -510,6 +538,7 @@ describe('reference: a signal ticker without a bar is a session without a decisi
     S: ss.flatMap((c, i) => (c === undefined ? [] : [bar(ds[i]!, c)])),
   };
   const s: RefStrategy = {
+    model: REF_CURRENT,
     execution: 'next_close',
     costs: { slippageBps: 0, feePct: 0.1 },
     signals: [
@@ -578,6 +607,7 @@ describe('reference: derived signals not / and / or', () => {
     })),
   };
   const s: RefStrategy = {
+    model: REF_CURRENT,
     signals: [
       // Declared before the signals it reads.
       { id: 'neither', type: 'not', of: 'either' },
@@ -622,6 +652,7 @@ describe('reference: derived signals not / and / or', () => {
 
   it('a derived signal is defined only when its inputs are (warm-up)', () => {
     const warm: RefStrategy = {
+      model: REF_CURRENT,
       signals: [
         { id: 'n', type: 'not', of: 'up' },
         {
@@ -645,7 +676,7 @@ describe('reference: derived signals not / and / or', () => {
   });
 
   it('an unknown id or a cycle throws (no parser in the reference)', () => {
-    const base = s.signals.filter((x) => x.id === 'a');
+    const base = (s.signals ?? []).filter((x) => x.id === 'a');
     const unknown = { ...s, signals: [...base, { id: 'z', type: 'not' as const, of: 'nope' }] };
     expect(() => refEvaluate(unknown, bars)).toThrow(/unknown signal nope/);
     const cycle = {
@@ -671,7 +702,8 @@ describe('reference: tolerance band right +- |right| x t/100', () => {
     })),
   });
   const dd = { indicator: 'drawdown' as const, ticker: 'Q' };
-  const one = (sig: RefStrategy['signals'][number]): RefStrategy => ({
+  const one = (sig: NonNullable<RefStrategy['signals']>[number]): RefStrategy => ({
+    model: REF_CURRENT,
     signals: [sig],
     allocations: [{ name: 'x', holdings: [{ ticker: 'CASH_USD', weight: 100 }] }],
   });
@@ -820,9 +852,10 @@ describe('reference: one ticker grammar', () => {
         allocation: 'a',
         holdings: [{ ticker, weight: 100 }],
       }));
-      expect(() => refBacktest({ costs: ZERO }, days, bars, () => 0), ticker).toThrow(
-        /malformed ticker/,
-      );
+      expect(
+        () => refBacktest({ costs: ZERO, model: REF_CURRENT }, days, bars, () => 0),
+        ticker,
+      ).toThrow(/malformed ticker/);
     }
     const ok: RefDay[] = ['2026-06-01', '2026-06-02'].map((date) => ({
       date,
@@ -830,7 +863,9 @@ describe('reference: one ticker grammar', () => {
       allocation: 'a',
       holdings: [{ ticker: 'X?L=2&E=0', weight: 100 }],
     }));
-    expect(refBacktest({ costs: ZERO }, ok, bars, () => 0).equity).toEqual([1, 1]);
+    expect(refBacktest({ costs: ZERO, model: REF_CURRENT }, ok, bars, () => 0).equity).toEqual([
+      1, 1,
+    ]);
   });
 });
 
@@ -858,7 +893,7 @@ describe('reference: whole shares (docs/indicators.md "Whole shares")', () => {
     xs.forEach((x, i) => expect(x).toBeCloseTo(ys[i]!, 9));
   };
   const X = hold(['X', 100]);
-  const nextClose = { execution: 'next_close' as const, costs: ZERO };
+  const nextClose = { execution: 'next_close' as const, costs: ZERO, model: REF_CURRENT };
 
   it('buys floor(x) shares and keeps the rest as USD cash (next_close, no costs)', () => {
     const bars = { X: mk([{ close: 100 }, { close: 110 }, { close: 121 }]) };
@@ -924,7 +959,7 @@ describe('reference: whole shares (docs/indicators.md "Whole shares")', () => {
     };
     const Y = hold(['Y', 100]);
     const r = refBacktest(
-      { execution: 'next_close', costs: { slippageBps: 0, feePct: 25 } },
+      { model: REF_CURRENT, execution: 'next_close', costs: { slippageBps: 0, feePct: 25 } },
       decide([X, Y, Y, Y]),
       bars,
       () => 0,
@@ -1007,7 +1042,7 @@ describe('reference: whole shares (docs/indicators.md "Whole shares")', () => {
     // Day-0 decision trades at day 1 open: floor(1010 / 100) = 10, residual 10. Day 2 (no trade,
     // whole day): 25 shares, no fraction: 10 + 25 x 52.
     const r = refBacktest(
-      { execution: 'next_open', costs: ZERO },
+      { execution: 'next_open', costs: ZERO, model: REF_CURRENT },
       decide([X, X, X]),
       bars,
       () => 0,
@@ -1017,7 +1052,7 @@ describe('reference: whole shares (docs/indicators.md "Whole shares")', () => {
     near(amounts(r), [1010, 1010, 10 + 25 * 52]);
     // 3 shares x 2.5 = 7.5 -> 7 kept, 0.5 x 52 at the close.
     const r2 = refBacktest(
-      { execution: 'next_open', costs: ZERO },
+      { execution: 'next_open', costs: ZERO, model: REF_CURRENT },
       decide([X, X, X]),
       bars,
       () => 0,
@@ -1035,7 +1070,7 @@ describe('reference: whole shares (docs/indicators.md "Whole shares")', () => {
       Y: mk([{ close: 10 }, { open: 10, close: 10 }, { open: 10, close: 10 }]),
     };
     const r = refBacktest(
-      { execution: 'next_open', costs: ZERO },
+      { execution: 'next_open', costs: ZERO, model: REF_CURRENT },
       decide([X, Y, Y]),
       bars,
       () => 0,
@@ -1062,6 +1097,7 @@ describe('reference: whole shares (docs/indicators.md "Whole shares")', () => {
     const withAllocation = {
       execution: 'next_close' as const,
       costs: ZERO,
+      model: REF_CURRENT,
       allocations: [{ name: 'lev', holdings: hold(['X?L=3', 100]) }],
     };
     expect(() =>
@@ -1070,6 +1106,7 @@ describe('reference: whole shares (docs/indicators.md "Whole shares")', () => {
     const withSafe = {
       execution: 'next_close' as const,
       costs: ZERO,
+      model: REF_CURRENT,
       safeState: { holdings: hold(['X?E=1', 100]) },
     };
     expect(() => refBacktest(withSafe, decide([X, X, X]), bars, () => 0, usd('1000'))).toThrow(
@@ -1083,7 +1120,7 @@ describe('reference: whole shares (docs/indicators.md "Whole shares")', () => {
     const noOpen = { X: mk([{ close: 100 }, { close: 100 }, { close: 100 }]) };
     expect(() =>
       refBacktest(
-        { execution: 'next_open', costs: ZERO },
+        { execution: 'next_open', costs: ZERO, model: REF_CURRENT },
         decide([X, X, X]),
         noOpen,
         () => 0,
@@ -1126,6 +1163,7 @@ describe('reference: bars between sessions (docs/indicators.md "Returns")', () =
   const strategy = (t: string, execution: 'next_close' | 'next_open' = 'next_close') => ({
     execution,
     costs: ZERO,
+    model: REF_CURRENT,
     allocations: [
       { name: 'a', holdings: hold(t) },
       { name: 'g', holdings: hold('G') },
@@ -1173,7 +1211,12 @@ describe('reference: bars between sessions (docs/indicators.md "Returns")', () =
     const S = mk([{ close: 1 }, { close: 1 }, { close: 1 }, { close: 1 }]);
     const days = decide('CASH_USD', [D[0]!, D[1]!, D[3]!]);
     // Z is loaded but not held: its dates do not make sessions.
-    const r = refBacktest({ execution: 'next_close', costs: ZERO }, days, { S, Z: S }, () => 25.2);
+    const r = refBacktest(
+      { execution: 'next_close', costs: ZERO, model: REF_CURRENT },
+      days,
+      { S, Z: S },
+      () => 25.2,
+    );
     expect(r.dates).toEqual([D[0], D[1], D[3]]);
     // Bought at D[1]'s close; one night to D[3]: 1.001.
     expect(r.equity[2]).toBeCloseTo(1.001, 12);
@@ -1255,6 +1298,7 @@ describe('reference: bars between sessions (docs/indicators.md "Returns")', () =
       const s = {
         execution: 'next_close' as const,
         costs: ZERO,
+        model: REF_CURRENT,
         allocations: [
           { name: 'a', holdings: hold('H') },
           {
@@ -1292,7 +1336,7 @@ describe('reference: omitted costs (docs/indicators.md "Costs")', () => {
     holdings: [{ ticker: 'X', weight: 100 }],
   }));
   const run = (costs: { slippageBps?: number; feePct?: number } | undefined, o?: object) =>
-    refBacktest({ execution: 'next_close', costs }, days, bars, () => 0, o);
+    refBacktest({ model: REF_CURRENT, execution: 'next_close', costs }, days, bars, () => 0, o);
 
   it('throws when slippageBps or feePct is undefined', () => {
     expect(() => run(undefined)).toThrow(/slippageBps/);
@@ -1339,6 +1383,7 @@ describe('reference: covered days (docs/indicators.md "Returns", "Cash", "Synthe
   const strategy = (t: string, execution: 'next_close' | 'same_close' = 'next_close') => ({
     execution,
     costs: ZERO,
+    model: REF_CURRENT,
     allocations: [
       { name: 'a', holdings: hold(t) },
       { name: 'g', holdings: hold('G') },
@@ -1380,6 +1425,7 @@ describe('reference: covered days (docs/indicators.md "Returns", "Cash", "Synthe
     const s = {
       execution: 'next_close' as const,
       costs: ZERO,
+      model: REF_CURRENT,
       allocations: [
         { name: 'c', holdings: hold('CASH_USD') },
         { name: 'h', holdings: hold('H') },
@@ -1397,6 +1443,7 @@ describe('reference: covered days (docs/indicators.md "Returns", "Cash", "Synthe
     const s = {
       execution: 'next_close' as const,
       costs: ZERO,
+      model: REF_CURRENT,
       allocations: [
         { name: 'a', holdings: hold('H') },
         { name: 'b', holdings: hold('H2') },
@@ -1412,7 +1459,7 @@ describe('reference: covered days (docs/indicators.md "Returns", "Cash", "Synthe
     // fractional book needs no price), so the whole-day step to D[2] starts without H's bar.
     const H = mk([100, undefined, 100, 100, 100, 100]);
     const S = mk([1, 1, 1, 1, 1, 1]);
-    const s = { execution: 'next_close' as const, costs: ZERO };
+    const s = { execution: 'next_close' as const, costs: ZERO, model: REF_CURRENT };
     const days = decide('H', [D[0]!, D[1]!, D[2]!]);
     expect(() => refBacktest(s, days, { H, S }, () => 0)).toThrow(
       /H is held from 2026-10-02 without a bar that day/,
@@ -1448,7 +1495,7 @@ describe('reference: covered days (docs/indicators.md "Returns", "Cash", "Synthe
     // step to D[1] holds H from a session where H has no bar: its move before entry is unknown.
     const H = mk([undefined, 100, 100, 100, 100, 100]);
     const S = mk([1, 1, 1, 1, 1, 1]);
-    const s = { execution: 'same_close' as const, costs: ZERO };
+    const s = { execution: 'same_close' as const, costs: ZERO, model: REF_CURRENT };
     const days = decide('H', [D[0]!, D[1]!]);
     expect(() => refBacktest(s, days, { H, S }, () => 0)).toThrow(/without a bar that day/);
   });
@@ -1513,6 +1560,7 @@ describe('reference: base currency, CASH_BASE, FX spread (docs/indicators.md)', 
   ) => ({
     execution,
     costs,
+    model: REF_CURRENT,
     allocations: [
       { name: 'cb', holdings: CB },
       { name: 'h', holdings: HH },
@@ -1585,7 +1633,7 @@ describe('reference: base currency, CASH_BASE, FX spread (docs/indicators.md)', 
   });
 
   it('base series: unknown FX and invalid FX give null and are listed; the USD curve is unchanged', () => {
-    const usdOnly = { execution: 'next_close' as const, costs: ZERO };
+    const usdOnly = { execution: 'next_close' as const, costs: ZERO, model: REF_CURRENT };
     const plain = refBacktest(usdOnly, decide([HH, HH, HH, HH]), { H }, () => 0);
     const r = refBacktest(usdOnly, decide([HH, HH, HH, HH]), { H }, () => 0, {
       baseCurrency: 'EUR',
@@ -1600,7 +1648,7 @@ describe('reference: base currency, CASH_BASE, FX spread (docs/indicators.md)', 
   });
 
   it('whole shares: the base series converts value with its currency; CASH_BASE is refused', () => {
-    const s = { execution: 'next_close' as const, costs: ZERO };
+    const s = { execution: 'next_close' as const, costs: ZERO, model: REF_CURRENT };
     const ws = { wholeShares: { initialAmount: '1000', currency: 'USD' } };
     const r = refBacktest(s, decide([HH, HH, HH, HH]), { H }, () => 0, {
       ...ws,

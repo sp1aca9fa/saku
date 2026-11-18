@@ -19,7 +19,7 @@ import {
   symbolId,
   upsertSymbols,
 } from '@saku/db';
-import { testDb } from '@saku/db/testing';
+import { testDb, testVersion } from '@saku/db/testing';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { BlockedError, type PoliteHttp } from '../http';
@@ -377,7 +377,7 @@ async function run(
     ownerId: owner,
     name: 'Trend 2x',
     at: new Date('2026-01-14T22:00:00Z'),
-    strategy: {
+    ...testVersion({
       name: 'Trend 2x',
       account: 'taxable',
       safeState: { holdings: [{ ticker: 'SPY', weight: 100 }] },
@@ -395,7 +395,7 @@ async function run(
         { name: 'Risk on', when: { all: ['A'] }, holdings: [{ ticker: 'SSO', weight: 100 }] },
         { name: 'Calm', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
       ],
-    },
+    }),
   });
   await addChannel(db, owner, { type: 'fake', target: 'me', authSecret: SECRET });
   await addChannel(db, owner, { type: 'fake', target: 'ops', admin: true, authSecret: SECRET });

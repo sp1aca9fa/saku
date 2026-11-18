@@ -1,5 +1,6 @@
 // Base currency, CASH_BASE and the FX spread (docs/indicators.md "Base currency", "Base-currency
 // cash", "FX spread"; spec 2026-11-02 base-currency). Hand-worked values.
+import { CURRENT_MODEL } from './engine-model';
 import { describe, expect, it } from 'vitest';
 import type { RawBar, TradingDate } from '../domain';
 import { type BacktestInput, backtest, heldTickers, summary } from './backtest';
@@ -36,7 +37,7 @@ const costs = { slippageBps: 0, feePct: 0, fxSpreadPct: 0 };
 describe('base-currency series', () => {
   it('whole shares: USD 1000 is JPY 150,000 at 150; each point is value x its own FX', () => {
     const r = backtest({
-      strategy: { execution: 'next_open', costs },
+      strategy: { model: CURRENT_MODEL, execution: 'next_open', costs },
       days: decide(['X', 'X', 'X']),
       bars: {
         X: [bar(D[0]!, 100), bar(D[1]!, 110, { open: 100 }), bar(D[2]!, 120, { open: 115 })],
@@ -60,7 +61,7 @@ describe('base-currency series', () => {
 
   it('an unknown FX on a session gives no base value there, listed; the USD curve is unchanged', () => {
     const input: BacktestInput = {
-      strategy: { execution: 'same_close', costs },
+      strategy: { model: CURRENT_MODEL, execution: 'same_close', costs },
       days: decide(['X', 'X', 'X']),
       bars: { X: [bar(D[0]!, 100), bar(D[1]!, 110), bar(D[2]!, 99)] },
       cashRate: none,
@@ -96,7 +97,11 @@ describe('base-currency series', () => {
 
   it('without base inputs the result is bit-identical; base USD equals the USD series', () => {
     const input: BacktestInput = {
-      strategy: { execution: 'next_open', costs: { slippageBps: 7, feePct: 0.03 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'next_open',
+        costs: { slippageBps: 7, feePct: 0.03 },
+      },
       days: decide(['X', 'CASH_USD', 'X', 'X']),
       bars: {
         X: [
@@ -123,7 +128,7 @@ describe('base-currency series', () => {
     for (const code of ['jpy', 'JP', 'JPYY', ' JPY', '']) {
       expect(() =>
         backtest({
-          strategy: { execution: 'same_close', costs },
+          strategy: { model: CURRENT_MODEL, execution: 'same_close', costs },
           days: decide(['X']),
           bars: { X: [bar(D[0]!, 100)] },
           cashRate: none,
@@ -137,7 +142,7 @@ describe('base-currency series', () => {
 describe('CASH_BASE', () => {
   it('accrues the deposit rate / 252 per day and moves with FX between sessions', () => {
     const r = backtest({
-      strategy: { execution: 'same_close', costs },
+      strategy: { model: CURRENT_MODEL, execution: 'same_close', costs },
       days: decide(['CASH_BASE', 'CASH_BASE', 'CASH_BASE']),
       bars: {},
       cashRate: none,
@@ -160,6 +165,7 @@ describe('CASH_BASE', () => {
     const fx = at({ [D[0]!]: 150, [D[1]!]: 150, [D[2]!]: 152, [D[3]!]: 160 });
     const r = backtest({
       strategy: {
+        model: CURRENT_MODEL,
         execution: 'next_open',
         costs: { slippageBps: 10, feePct: 0.1, fxSpreadPct: 0.5 },
       },
@@ -223,7 +229,11 @@ describe('CASH_BASE', () => {
     ];
     const flat = [bar(D[0]!, 100), bar(D[1]!, 100), bar(D[2]!, 100)];
     const r = backtest({
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0, fxSpreadPct: 1 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0, fxSpreadPct: 1 },
+      },
       days,
       bars: { X: flat, Y: flat },
       cashRate: none,
@@ -253,7 +263,11 @@ describe('CASH_BASE', () => {
       },
     ];
     const r = backtest({
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0, fxSpreadPct: 1 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0, fxSpreadPct: 1 },
+      },
       days,
       bars: { X: [bar(D[0]!, 100), bar(D[1]!, 110), bar(D[2]!, 110)] },
       cashRate: none,
@@ -281,6 +295,7 @@ describe('CASH_BASE', () => {
     const read: string[] = [];
     const r = backtest({
       strategy: {
+        model: CURRENT_MODEL,
         execution: 'same_close',
         costs,
         allocations: [
@@ -310,7 +325,7 @@ describe('CASH_BASE', () => {
   it('fails on an unknown deposit rate while held (never 0); an unusable FX leaves its point without a value', () => {
     const run = (o: Partial<BacktestInput>, tickers = ['CASH_BASE', 'CASH_BASE']) =>
       backtest({
-        strategy: { execution: 'same_close', costs },
+        strategy: { model: CURRENT_MODEL, execution: 'same_close', costs },
         days: decide(tickers),
         bars: { X: [bar(D[0]!, 100), bar(D[1]!, 100)] },
         cashRate: none,
@@ -348,7 +363,7 @@ describe('CASH_BASE', () => {
 
   it('a session without FX costs only that session: the next one with FX is valued', () => {
     const r = backtest({
-      strategy: { execution: 'same_close', costs },
+      strategy: { model: CURRENT_MODEL, execution: 'same_close', costs },
       days: decide(['CASH_BASE', 'CASH_BASE', 'CASH_BASE', 'CASH_BASE']),
       bars: {},
       cashRate: none,
@@ -368,7 +383,11 @@ describe('CASH_BASE', () => {
 
   it('a conversion on a session without FX leaves every later point unknown', () => {
     const r = backtest({
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0.1, fxSpreadPct: 1 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0.1, fxSpreadPct: 1 },
+      },
       days: decide(['X', 'CASH_BASE', 'X', 'X']),
       bars: { X: D.map((d) => bar(d, 100)) },
       cashRate: none,
@@ -389,7 +408,11 @@ describe('CASH_BASE', () => {
     // CASH_BASE from D[0] (held in base units), sold on D[1] whose FX is unknown: lost there.
     // Later changes (back to CASH_BASE on D[2], to X on D[3]) still count, as with every FX known.
     const input: BacktestInput = {
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0.1, fxSpreadPct: 1 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0.1, fxSpreadPct: 1 },
+      },
       days: decide(['CASH_BASE', 'X', 'CASH_BASE', 'X']),
       bars: { X: D.map((d) => bar(d, 100)) },
       cashRate: none,
@@ -406,7 +429,11 @@ describe('CASH_BASE', () => {
 
   it('needs the base currency; with base USD nothing converts and no FX is read', () => {
     const input: BacktestInput = {
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0, fxSpreadPct: 1 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0, fxSpreadPct: 1 },
+      },
       days: decide(['CASH_BASE', 'CASH_BASE']),
       bars: {},
       cashRate: none,
@@ -427,7 +454,11 @@ describe('CASH_BASE', () => {
 
   it('an omitted FX spread fails where a trade can convert, and only there', () => {
     const input: BacktestInput = {
-      strategy: { execution: 'same_close', costs: { slippageBps: 0, feePct: 0 } },
+      strategy: {
+        model: CURRENT_MODEL,
+        execution: 'same_close',
+        costs: { slippageBps: 0, feePct: 0 },
+      },
       days: decide(['CASH_BASE', 'CASH_BASE']),
       bars: {},
       cashRate: none,
@@ -452,6 +483,7 @@ describe('CASH_BASE', () => {
     expect(() =>
       backtest({
         strategy: {
+          model: CURRENT_MODEL,
           execution: 'next_open',
           costs,
           safeState: { holdings: [{ ticker: 'CASH_BASE', weight: 100 }] },

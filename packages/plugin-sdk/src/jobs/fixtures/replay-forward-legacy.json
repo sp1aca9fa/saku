@@ -1,0 +1,123 @@
+{
+ "summary": {
+  "appended": 28,
+  "errors": [],
+  "problems": []
+ },
+ "chain": [],
+ "registration": "{\"kind\":\"registration\",\"name\":\"Replay\",\"owner\":null,\"registeredAt\":\"2026-01-06T22:00:00.000Z\",\"strategy\":{\"account\":\"taxable\",\"allocations\":[{\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"name\":\"Risk on\",\"when\":{\"all\":[\"up\"]}},{\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"name\":\"Calm\"}],\"costs\":{\"feePct\":0.05,\"slippageBps\":3},\"evaluation\":{\"frequency\":\"daily\"},\"execution\":\"next_open\",\"name\":\"Replay\",\"safeState\":{\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}]},\"signals\":[{\"id\":\"up\",\"left\":{\"indicator\":\"price\",\"ticker\":\"AAA\",\"totalReturn\":true},\"op\":\">\",\"right\":{\"indicator\":\"sma\",\"length\":4,\"ticker\":\"AAA\",\"totalReturn\":true},\"tolerancePct\":0.5,\"type\":\"compare\"}]}}",
+ "entries": [
+  {
+   "payload": "{\"allocation\":\"Safe state\",\"dataStatus\":\"red\",\"date\":\"2026-01-07\",\"equity\":1,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"8dad39f3f39c2c8df52a0ba91d75213bd0936469c6f39090ceadf64efd10b6df\",\"reasons\":[\"AAA:warm_up(sma)\"],\"safeStateApplied\":true,\"signals\":null,\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "eeef8096b0a02be8a55ab23fb88a2e0abb4a27cb73122460aba2e9e7e9586b71"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-01-08\",\"equity\":1.005265560501821,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"eeef8096b0a02be8a55ab23fb88a2e0abb4a27cb73122460aba2e9e7e9586b71\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "caf58224f767dc4dbe9d50b93aac609f1fb0454513bd3d336c826d9918f1f7bc"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-01-09\",\"equity\":1.0065239481286805,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"caf58224f767dc4dbe9d50b93aac609f1fb0454513bd3d336c826d9918f1f7bc\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "aa70b604591b0e5395da565db3aee77156cd067fd5e79c42579bdecc8e47bc49"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-01-12\",\"equity\":1.0120400985649811,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"aa70b604591b0e5395da565db3aee77156cd067fd5e79c42579bdecc8e47bc49\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "58e703e86aa9a9d12b6f4e4b4dd73e37d6c94426e0429184f929063ee42c9e5e"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-01-13\",\"equity\":1.0124778135740051,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"58e703e86aa9a9d12b6f4e4b4dd73e37d6c94426e0429184f929063ee42c9e5e\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "c929b32e5a469b4e737503432ba1fec4023480cb7c46af738d0b33b7d43aa068"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-01-14\",\"equity\":1.0062229243294183,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"c929b32e5a469b4e737503432ba1fec4023480cb7c46af738d0b33b7d43aa068\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "2de52750e96ecd2c96f4d2fbeb983f193315aa6ad23ce926fb78e0d146ef5fa5"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-01-15\",\"equity\":0.9956982259508849,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"2de52750e96ecd2c96f4d2fbeb983f193315aa6ad23ce926fb78e0d146ef5fa5\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "6b95165de1e39dd65eef3517db8ef1178114f86dc9c70703062430f25de313f3"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-01-16\",\"equity\":0.9893876014251514,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"6b95165de1e39dd65eef3517db8ef1178114f86dc9c70703062430f25de313f3\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "4d23eeb4c961ead2dc74b6ad888b9b32ffa9a2d9777597eb080a1c5d212b0cb7"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-01-19\",\"equity\":0.9915568786058723,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"4d23eeb4c961ead2dc74b6ad888b9b32ffa9a2d9777597eb080a1c5d212b0cb7\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "9dcf26fca2bf662120e2b5bb4230c95fe11d0c9933c4d4fb57c2d9019e20d298"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-01-20\",\"equity\":1.0012200224109018,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"9dcf26fca2bf662120e2b5bb4230c95fe11d0c9933c4d4fb57c2d9019e20d298\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "c63270c19658f7a8adb920cd908ed1f8b3bac7ad6ed912a701f5722c1203041b"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-01-21\",\"equity\":1.010883166215931,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"c63270c19658f7a8adb920cd908ed1f8b3bac7ad6ed912a701f5722c1203041b\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "838923ba81eeded0a114d6be2d1da91366abcb82d86ef1238f37f1a1e5329998"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-01-22\",\"equity\":1.0128552363802228,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"838923ba81eeded0a114d6be2d1da91366abcb82d86ef1238f37f1a1e5329998\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "491c60e942749b32b188ba763d6f40b697fd28ff63fb780a55bb84766195aec9"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-01-23\",\"equity\":1.0146300995280852,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"491c60e942749b32b188ba763d6f40b697fd28ff63fb780a55bb84766195aec9\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "6cb17f31c6dfa1a9a3f99950118805270890c2bf9cc82e381fc71d658355f0e0"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-01-26\",\"equity\":1.0070775150458,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"6cb17f31c6dfa1a9a3f99950118805270890c2bf9cc82e381fc71d658355f0e0\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "81b0a885c9e50a24b0223dbe0945de71645950e60e8d4cf86c9d81603332843c"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-01-27\",\"equity\":1.0064812583761458,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"81b0a885c9e50a24b0223dbe0945de71645950e60e8d4cf86c9d81603332843c\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "622833606fd436dbc56a70a59c2831f6dcd6e68ef9310858dfae4d221b8014d2"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-01-28\",\"equity\":1.011448278856412,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"622833606fd436dbc56a70a59c2831f6dcd6e68ef9310858dfae4d221b8014d2\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "bd4f2bc2ccf82bc56813ae29854c6997abfd23f304d39e5fa1d44c4a00541ef2"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-01-29\",\"equity\":1.028751582976949,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"bd4f2bc2ccf82bc56813ae29854c6997abfd23f304d39e5fa1d44c4a00541ef2\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "53d9afd8b463a3e099258d45e076012bde8536eeeebe158d26176ef5ac4ee674"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-01-30\",\"equity\":1.0455535634389368,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"53d9afd8b463a3e099258d45e076012bde8536eeeebe158d26176ef5ac4ee674\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "bf1a38ce0dfb573550046b524a4867e9ae7b8f182e13be55111da17abc570aaa"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-02-02\",\"equity\":1.059392235744418,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"bf1a38ce0dfb573550046b524a4867e9ae7b8f182e13be55111da17abc570aaa\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "e9ae0360037af38d0ccdfaa615bca0d5edec898a74f5cc99422a7599227848ee"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-02-03\",\"equity\":1.073291481204681,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"e9ae0360037af38d0ccdfaa615bca0d5edec898a74f5cc99422a7599227848ee\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "ea402f90930280e531aee9f92debac872182ff5651a43a4b2119bf90a499ca4c"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-02-04\",\"equity\":1.0827120453715797,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"ea402f90930280e531aee9f92debac872182ff5651a43a4b2119bf90a499ca4c\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "7c6a2d8674f2e4d8cb188ffc320668311472d715b66d9a96ab2fc05b982a02c2"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-02-05\",\"equity\":1.0908934391579634,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"7c6a2d8674f2e4d8cb188ffc320668311472d715b66d9a96ab2fc05b982a02c2\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "8aace0204555b7365107636628dafb62f812daa9866deee587527d9fe7799297"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-02-06\",\"equity\":1.095874411819931,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"8aace0204555b7365107636628dafb62f812daa9866deee587527d9fe7799297\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "78447f36305e60ff01b961dde74c1e8d45de439dfad3fb8bd58102b18acebff8"
+  },
+  {
+   "payload": "{\"allocation\":\"Risk on\",\"dataStatus\":\"green\",\"date\":\"2026-02-09\",\"equity\":1.0950343723638725,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"AAA\",\"weight\":70},{\"ticker\":\"BBB\",\"weight\":30}],\"kind\":\"forward\",\"prevHash\":\"78447f36305e60ff01b961dde74c1e8d45de439dfad3fb8bd58102b18acebff8\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":true},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "5e787e36cb0b5e920b2d98d895609919abbe32e3f3bcce151d46e5ce3816136b"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-02-10\",\"equity\":1.0873451346956553,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"5e787e36cb0b5e920b2d98d895609919abbe32e3f3bcce151d46e5ce3816136b\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "081f8026bf6994b5c28a996e77e10111ae792203ca6c66bc1508e36598fcde13"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-02-11\",\"equity\":1.0756851449709806,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"081f8026bf6994b5c28a996e77e10111ae792203ca6c66bc1508e36598fcde13\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "91c5c07778996eda56675dc3c99a260b179a543315340763a0b0c3ca188cfcba"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-02-12\",\"equity\":1.0702796919811766,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"91c5c07778996eda56675dc3c99a260b179a543315340763a0b0c3ca188cfcba\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "9d452db1cb48eda48e129d9165bf09c0893e7f393d56f495006a3586ec86732a"
+  },
+  {
+   "payload": "{\"allocation\":\"Calm\",\"dataStatus\":\"green\",\"date\":\"2026-02-13\",\"equity\":1.0740219286664254,\"execution\":\"next_open\",\"holdings\":[{\"ticker\":\"BBB\",\"weight\":100}],\"kind\":\"forward\",\"prevHash\":\"9d452db1cb48eda48e129d9165bf09c0893e7f393d56f495006a3586ec86732a\",\"reasons\":[],\"safeStateApplied\":false,\"signals\":{\"up\":false},\"ties\":[],\"version\":\"replay-legacy-version\"}",
+   "hash": "221321855fcf51338be4c7cb0923e8cd82031b4d992bd589e778c01bffff7435"
+  }
+ ]
+}

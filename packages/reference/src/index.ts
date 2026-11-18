@@ -4,6 +4,7 @@
 // state machines). It never imports @saku/core. When the two disagree, find the root cause;
 // never copy one into the other.
 
+import { type RefModel, refModelOf, refUnknownModel } from './model';
 import { refParseTicker } from './ticker';
 
 export interface RefBar {
@@ -54,7 +55,11 @@ const isDerived = (sig: RefSignal) => sig.type === 'not' || sig.type === 'and' |
 export interface RefStrategy {
   execution?: 'next_open' | 'next_close' | 'same_close';
   costs?: { slippageBps?: number; feePct?: number; fxSpreadPct?: number };
-  signals: RefSignal[];
+  /**
+   * Left out: none (core's schema default, `signals` `.default([])` in core's strategy schema;
+   * a stored version may omit it).
+   */
+  signals?: RefSignal[];
   allocations: {
     name: string;
     when?: { all?: string[]; any?: string[]; none?: string[] };
@@ -62,6 +67,8 @@ export interface RefStrategy {
   }[];
   /** Held on a date that is not evaluated (docs/indicators.md "Days without a decision"). */
   safeState?: { holdings: { ticker: string; weight: number }[] };
+  /** The engine model it is computed with (docs/indicators.md "Version freeze"; `refReadModel`). */
+  model: RefModel;
 }
 
 export interface RefDay {
@@ -82,6 +89,20 @@ export function refTotalReturn(bars: RefBar[]): number[] {
     out.push(out[i - 1]! * (((b.close + b.divCash) * shares) / bars[i - 1]!.close));
   }
   return out;
+}
+
+/**
+ * The total-return series by the model's `totalReturnBasis` (docs/indicators.md "Version
+ * freeze"): `first-day` is the index at 1 on the first stored date.
+ */
+export function refTotalReturnOf(model: RefModel, bars: RefBar[]): number[] {
+  const basis = model.totalReturnBasis;
+  switch (basis) {
+    case 'first-day':
+      return refTotalReturn(bars);
+    default:
+      return refUnknownModel('totalReturnBasis', basis);
+  }
 }
 
 /** Closes on the latest share basis: close x (splits up to the date) / (all splits). */
@@ -257,8 +278,8 @@ export interface RefOhlc {
  * factor (series value / raw close), so equal raw values stay exactly equal and a flat day gives
  * exactly 0. A missing open, high or low stays missing.
  */
-export function refOhlc(bars: RefBar[], totalReturn: boolean): RefOhlc[] {
-  const series = totalReturn ? refTotalReturn(bars) : refPrice(bars);
+export function refOhlc(bars: RefBar[], totalReturn: boolean, model: RefModel): RefOhlc[] {
+  const series = totalReturn ? refTotalReturnOf(model, bars) : refPrice(bars);
   return bars.map((b, i) => {
     const factor = series[i]! / b.close;
     return {
@@ -376,7 +397,20 @@ export function refAtLeastN(threshold: number, members: number): number {
  * is right +- |right| x t/100 (docs/indicators.md "Signals", compare), so it stays symmetric and
  * ordered for a negative reference and has zero width at a reference of 0.
  */
-function refStep(value: number, ref: number, c: RefComparison, state: State): State {
+function refStep(
+  bands: RefModel['bands'],
+  value: number,
+  ref: number,
+  c: RefComparison,
+  state: State,
+): State {
+  // The model's band mode (docs/indicators.md "Version freeze"): only `relative` is computed.
+  switch (bands) {
+    case 'relative':
+      break;
+    default:
+      refUnknownModel('bands', bands);
+  }
   const t = (c.tolerancePct ?? 0) / 100;
   const hi = ref + Math.abs(ref) * t;
   const lo = ref - Math.abs(ref) * t;
@@ -404,12 +438,15 @@ function refStep(value: number, ref: number, c: RefComparison, state: State): St
 
 /** Signals and allocations per date (daily evaluation). */
 export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): RefDay[] {
+  const model = refModelOf(s);
+  // An omitted `signals` is none, as core's schema reads it (its default is []).
+  const declared = s.signals ?? [];
   const comparisons = (sig: RefSignal): RefComparison[] => {
     if (isDerived(sig)) return [];
     return sig.type === 'compare' ? [sig as RefComparison] : sig.members!;
   };
   const tickers = new Set<string>();
-  for (const sig of s.signals) {
+  for (const sig of declared) {
     for (const c of comparisons(sig)) {
       if (c.left.ticker) tickers.add(c.left.ticker);
       if (c.right.ticker) tickers.add(c.right.ticker);
@@ -418,7 +455,7 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
   // An operand's whole array over its ticker's bars, computed once per evaluation.
   const operandValues = (o: RefOperand): (number | undefined)[] => {
     const list = bars[o.ticker!]!;
-    const series = o.totalReturn ? refTotalReturn(list) : refPrice(list);
+    const series = o.totalReturn ? refTotalReturnOf(model, list) : refPrice(list);
     switch (o.indicator) {
       case 'price':
         return refPriceValue(series);
@@ -437,7 +474,7 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
       case 'volatility': {
         const method = o.method ?? 'close';
         if (method === 'close') return refVolatility(series, o.length!);
-        const d = refOhlc(list, o.totalReturn ?? false);
+        const d = refOhlc(list, o.totalReturn ?? false, model);
         if (method === 'parkinson') return refParkinson(d, o.length!);
         if (method === 'garman_klass') return refGarmanKlass(d, o.length!);
         return refYangZhang(d, o.length!);
@@ -481,7 +518,7 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
     const signals: Record<string, boolean | number> = {};
     const on: Record<string, boolean> = {};
     let ready = true;
-    for (const sig of s.signals) {
+    for (const sig of declared) {
       if (isDerived(sig)) continue;
       let trues = 0;
       const list = comparisons(sig);
@@ -494,7 +531,7 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
           continue;
         }
         const key = `${sig.id}/${k}`;
-        states[key] = refStep(v, r, c, states[key] ?? 'unset');
+        states[key] = refStep(model.bands, v, r, c, states[key] ?? 'unset');
         if (states[key] === 'true') trues++;
       }
       if (sig.type === 'compare') {
@@ -507,7 +544,7 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
     if (!ready) continue;
     // Derived signals (docs/indicators.md "not / and / or"): read the other signals' states on the
     // same date, keep no state of their own, and may name signals declared later in the list.
-    const byId = new Map(s.signals.map((sig) => [sig.id, sig]));
+    const byId = new Map(declared.map((sig) => [sig.id, sig]));
     const resolve = (id: string, path: string[]): boolean => {
       if (path.includes(id))
         throw new Error(`reference: signal cycle ${[...path, id].join(' -> ')}`);
@@ -525,7 +562,7 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
       }
       return on[id];
     };
-    for (const sig of s.signals) if (isDerived(sig)) resolve(sig.id, []);
+    for (const sig of declared) if (isDerived(sig)) resolve(sig.id, []);
     let chosen = s.allocations[s.allocations.length - 1]!;
     for (const a of s.allocations) {
       const w = a.when;
@@ -563,7 +600,7 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
  * cash). Without the option the result is exactly the fractional one.
  */
 export function refBacktest(
-  s: Pick<RefStrategy, 'execution' | 'costs' | 'safeState'> & {
+  s: Pick<RefStrategy, 'execution' | 'costs' | 'safeState' | 'model'> & {
     allocations?: RefStrategy['allocations'];
   },
   days: RefDay[],
@@ -572,6 +609,9 @@ export function refBacktest(
   options?: RefBacktestOptions,
 ): RefBacktestResult {
   const execution = s.execution ?? 'next_open';
+  // The model (docs/indicators.md "Version freeze"): `synthetic` read in `fundValues` and
+  // `dailyReturn`, `rebalance` in `doMove`.
+  const model = refModelOf(s);
   // Costs (docs/indicators.md "Costs"): an omitted slippageBps or feePct throws, unless the
   // caller passes omittedCostsAsZero: true (then 0, the pre-C2 reading).
   const costOf = (name: 'slippageBps' | 'feePct'): number => {
@@ -629,7 +669,18 @@ export function refBacktest(
    * base's move from its previous close (with the ex-date dividend and split) - financing -
    * expense, the move taken to the open or to the close.
    */
+  /** `saku-v0` (SW 1, SP 0, E 0 unless written): the only synthetic rule computed. */
+  const syntheticRule = (): void => {
+    const rule = model.synthetic;
+    switch (rule) {
+      case 'saku-v0':
+        return;
+      default:
+        refUnknownModel('synthetic', rule);
+    }
+  };
   const fundValues = (ticker: string, day: string): { atOpen: number; atClose: number } => {
+    syntheticRule();
     const { base, L, E } = parse(ticker);
     const b = steps().barOn(base, day)!;
     const prev = steps().prevBar(base, day);
@@ -667,6 +718,7 @@ export function refBacktest(
       }
       return v.atClose / v.atOpen - 1;
     }
+    syntheticRule();
     const { base, L, E } = parse(ticker);
     const b = steps().barOn(base, day);
     let r = 0;
@@ -882,8 +934,22 @@ export function refBacktest(
   const ws = options?.wholeShares
     ? refWholeShareBook(options.wholeShares, { costRate, bars, cashRate, targets, mayHold })
     : undefined;
-  const doMove = (prevDate: string, date: string, part: 'night' | 'day' | 'whole') =>
-    ws ? ws.move(prevDate, date, part) : move(prevDate, date, part);
+  // `drift` (the model's `rebalance`): each holding (its value, or its whole shares) grows by its
+  // own return and the weights move until the next trade; no other rule is computed.
+  const rebalanceRule = (): void => {
+    const rule = model.rebalance;
+    switch (rule) {
+      case 'drift':
+        return;
+      default:
+        refUnknownModel('rebalance', rule);
+    }
+  };
+  const doMove = (prevDate: string, date: string, part: 'night' | 'day' | 'whole') => {
+    rebalanceRule();
+    if (ws) ws.move(prevDate, date, part);
+    else move(prevDate, date, part);
+  };
   const doTrade = (h: RefDay['holdings'], date: string, time: 'open' | 'close') => {
     if (ws) {
       if (ws.trade(h, date, time)) switches++;
@@ -1324,6 +1390,7 @@ export function refWholeShareBook(
 }
 
 export * from './metrics';
+export * from './model';
 export * from './ticker';
 export * from './statistics';
 export * from './statistics-lab';

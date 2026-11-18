@@ -1161,10 +1161,13 @@ const SWEEP_PARAMETERS: SweepParameter[] = [
 ];
 
 describe('parameter sweep: core vs reference', () => {
+  // A variant is validated as written (`Strategy` refuses a `model` key) and keeps the base's
+  // model (docs/indicators.md "Version freeze"; core `sweepVariants`).
   const validate = (s: unknown) => {
-    const r = Strategy.safeParse(s);
+    const { model, ...written } = s as Strategy;
+    const r = Strategy.safeParse(written);
     return r.success
-      ? { ok: true as const, strategy: r.data }
+      ? { ok: true as const, strategy: { ...r.data, model } }
       : { ok: false as const, error: 'invalid' };
   };
   /** A cheap evaluation that depends on the whole variant. */
