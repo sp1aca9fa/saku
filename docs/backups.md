@@ -68,14 +68,16 @@ timestamped in time).
 ```bash
 # Stop every Saku timer (daily, weekly, monthly, update) and wait for a running job; nothing is powered off.
 sudo ops/safe-shutdown.sh --no-poweroff
-# Move the broken database aside first (see below), then:
-pnpm restore ~/saku-backups/saku-2026-01-15.db.gz
+# Copy the backups folder aside (the next run replaces the backup file of its date; SAKU_BACKUP_DIR or SAKU_DATA_DIR/backups when set):
+cp -a ~/.local/share/saku/backups ~/saku-backups-before-restore
+# Move the broken database aside (see below), then:
+pnpm restore ~/saku-backups-before-restore/saku-2026-01-15.db.gz
 ```
 
 `pnpm restore <file>` writes to the configured database (`DATABASE_URL`, else `saku.db` in the
 data folder), which must not exist: move the broken one aside first, together with any `-wal`,
 `-shm` or `-journal` file beside it (never delete them before the restored copy works).
-`pnpm restore <file> <target>` writes to another path instead; the commands below read the
+Give `pnpm restore` absolute paths (not built yet: today a relative path is read from `packages/db`). `pnpm restore <file> <target>` writes to another path instead; the commands below read the
 configured database, so point `DATABASE_URL` at that path before running them. The restored file
 is checked with SQLite's integrity check. Then:
 

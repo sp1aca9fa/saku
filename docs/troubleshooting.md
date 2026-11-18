@@ -176,7 +176,7 @@ incomplete: `pnpm channel test <id> --user <name>`, or `pnpm channel disable`.
 
 The daily run tells the admins once a day while the disk holding the database is 70% full or
 more (`pnpm health` prints the same numbers). Backups prune themselves (the newest 30 days plus
-the first of each month for 12 months, in the data folder's `backups/`); if they are the cause,
+the first backup of each of the 12 newest months, in the data folder's `backups/`); if they are the cause,
 copy older ones to the main PC and delete them here and the logs
 (`journalctl --vacuum-size=200M`, and the state folder's log files), then check `pnpm health`
 again. Other programs on the same disk count too. Never delete `saku.db` or its `-wal` file.

@@ -13,14 +13,21 @@ Related guides: `docs/running.md` (jobs, schedule, logs), `docs/backups.md`, `do
 
 ```bash
 git clone https://github.com/<you>/saku.git ~/code/saku && cd ~/code/saku
-# Optional: your private plug-ins (see "Private plug-ins" below). The submodule's folder is
-# private/; its git name stays plugins (the url setting below uses the name).
-git config submodule.plugins.url git@github-saku-private:<you>/saku-private.git
-git submodule update --init
+# Private plug-ins: with a private repo, "Private plug-ins" below sets up its deploy key and then
+# fetches it. Without one, run the line below now (without the #). Every self-update runs
+# `git submodule update --init --force`, which fails, and stops every update, when the submodule
+# cannot be fetched (not tested yet that the update respects this setting). The submodule's folder
+# is private/; its git name stays plugins (the setting uses the name):
+# git config submodule.plugins.update none
 
-# Node with nvm, the version in .nvmrc (the machine's default Node is left alone).
+# Node with nvm, installed in ~/.nvm (the install script in nvm's README). The self-update loads
+# it from $NVM_DIR, else ~/.nvm (not built yet: today it skips the Node step silently when it
+# finds no nvm). The version in .nvmrc; the machine's default Node is left alone. Corepack ships
+# with Node 24 and earlier only (read: https://github.com/nodejs/corepack "Corepack is distributed
+# with Node.js from version 14.19.0 up to (but not including) 25.0.0."): from Node 25, run
+# `npm install -g corepack` before `corepack enable`.
 nvm install && nvm use && corepack enable
-# A stable path the services run Node through (move the link when .nvmrc changes).
+# A stable path the services run Node through (the self-update moves the link when .nvmrc changes).
 mkdir -p ~/.local/share/saku
 ln -sfn "$(dirname "$(dirname "$(nvm which "$(cat .nvmrc)")")")" ~/.local/share/saku/node
 pnpm --version   # corepack fetches the pinned pnpm once
@@ -42,6 +49,9 @@ Host github-saku-private
 EOF
 chmod 600 ~/.ssh/config
 ssh -T github-saku-private          # "Hi <you>/saku-private! ..."
+# The submodule's folder is private/; its git name stays plugins (the url setting uses the name).
+git config submodule.plugins.url git@github-saku-private:<you>/saku-private.git
+git submodule update --init
 ```
 
 "Repository not found" means GitHub got another key: check the key is on the private repo, and
@@ -53,8 +63,10 @@ that no earlier block in `~/.ssh/config` (`Host *`) offers a different key first
 cp .env.example .env && chmod 600 .env
 ```
 
-Fill in `AUTH_SECRET` (`openssl rand -base64 48`, kept in a password manager) and the keys of the
-sources you use (free accounts: Tiingo, Alpaca, Massive, FRED; ECB needs none). Then:
+Fill in `AUTH_SECRET` (`openssl rand -base64 48`, kept in a password manager) and the key of every
+source plug-in installed (free accounts: Tiingo, Alpaca, Massive, FRED; ECB needs none). The
+first run gives every loaded source a role, and a source with a role but no key fails every run
+(`<NAME> is not set in .env`). Then:
 
 ```bash
 pnpm db:migrate
@@ -69,26 +81,32 @@ pnpm user create <your username>                         # the first account is 
 
 `red_recheck_minutes_before_open` (whole minutes, 0 to 600; default 60): a day red at its first
 grading is checked again every hour until this many minutes before the next session's regular US
-open (09:30 New York, daylight saving followed), then its final instruction is sent (requirements
+open (09:30 New York, daylight saving followed). Its final instruction goes out when the day turns
+not red, or at the last hourly check before that deadline. A day first graded with no check left
+before the deadline gets the safe state at once, without a re-check (requirements
 04 "Red re-check before execution"; `docs/running.md`, "Red re-check runs"). A later deadline gives a
 corrected source more time but leaves you less time to read the final message before the open.
 A re-check already open keeps the deadline it opened with.
 
 ### Settings
 
-`pnpm settings list` shows every setting. Rates are decimal text in quotes (`"0.1"`, never `0.1`,
-no sign, exponent or comma; at most 15 significant digits); JSON values are checked strictly: an
-unknown or missing key, or a key given twice, is refused with every reason.
+`pnpm settings list` shows every setting. Rates and costs in JSON values (`broker_costs`, a benchmark's `feePctPerYear`) are decimal text
+in quotes (`"0.1"`, never `0.1`, no sign, exponent or comma; at most 15 significant digits); the
+deposit-rate commands take the same decimal text as a plain argument (`0.5`). `issuer_nav_tolerance`
+fractions and benchmark weights are JSON numbers. JSON values are checked strictly: an unknown or
+missing key, or a key given twice, is refused with every reason (not built yet for
+`issuer_nav_tolerance`: a ticker given twice keeps its last value and a refusal gives no reason,
+so check the map with `pnpm settings list` after setting it).
 
 | Setting | Value | Notes |
 |---|---|---|
 | `base_currency` | ISO 4217 code | Once, before any data; never changed |
-| `time_zone` | IANA zone | Display only; trading dates stay America/New_York |
+| `time_zone` | IANA zone | Times shown, and the month the monthly audit report covers (unset: the machine's zone); trading dates stay America/New_York |
 | `primary_language` | language code | Default for users who chose none |
 | `red_recheck_minutes_before_open` | 0 to 600 | Default 60 (above) |
 | `issuer_nav_tolerance` | JSON map | `docs/data-pipeline.md` |
-| `forward_records_from` | date | Set when the A1 gate passes |
-| `tax_regime` | regime key | `pnpm plugins tax-regime <key>`; refused while the stored benchmarks name an account type the regime does not define |
+| `forward_records_from` | date | Set once, when the A1 gate passes. It can be changed only while no version is registered (not built yet: today any `YYYY-MM-DD` shape is accepted at any time, so never change it once a version is registered). Use the date the gate passed: with a later date, alerts already work as after the gate while nothing is recorded until that date (C107) |
+| `tax_regime` | regime key | `pnpm plugins tax-regime <key>`; refused while the stored benchmarks name an account type the regime does not define; refused once users have tax data (a change of regime, or a new declaration of the same one), since that data was computed under it |
 | `broker_costs` | `{"slippageBps":"5","feePct":"0.1","fxSpreadPct":"0.2"}` | Your broker's costs: slippage in basis points (at most 1000), fee and FX spread in percent of the amount traded (each below 100; a strategy's own costs have the same limits). All three required (write `"0"` for none). The FX spread applies only to conversions between USD holdings and `CASH_BASE` (none with base currency USD); while backtests are in dollars no other conversion is modeled, so the spread is stored and shown but not applied to it, and results say "FX spread not applied yet" for it until base-currency conversion exists (C45; that wording is not built yet) |
 | `benchmarks` | JSON list | `pnpm plugins benchmarks <file>` (below) |
 
@@ -118,7 +136,7 @@ rate (unknown, never a guess).
 
 **Benchmarks.** A JSON list; each benchmark has exactly `id` (unique; lowercase letters, digits and
 `_`, starting with a letter), `holdings` (`[{ "ticker": "SPY", "weight": 100 }]`: tickers as in a
-strategy, or `DEPOSIT` for the deposit rate; weights add up to 100), `feePctPerYear` (decimal text,
+strategy, or `DEPOSIT` for the deposit rate; weights are JSON numbers above 0 and at most 100, adding up to 100 within 1e-9 relative), `feePctPerYear` (decimal text,
 the fee of the fund the benchmark models, percent a year) and `account` (an account type key of
 the install's tax regime: requirements 01 assume index benchmarks in the regime's best
 tax-advantaged account). Start from `templates/benchmarks/example.json` (made-up compositions and fees, all in `taxable`), then `pnpm plugins benchmarks <your file>`. A benchmark's name is the text
@@ -134,8 +152,10 @@ pnpm bootstrap   # full history from every source, then layers A-C over it
 pnpm spike       # (after daily runs) the A1 gate, day by day (--from <YYYY-MM-DD>: count from that date)
 ```
 
-The bootstrap takes a few minutes (the slowest source sets the pace: 5 calls per minute on
-Massive's free plan). Source roles are set from the plug-ins' suggestions the first time (one
+The bootstrap takes about 10 minutes for Tier 0 (the slowest source sets the pace: Massive's free
+plan allows 5 calls a minute, 4 under the 80% quota guard, and each fund takes 3: prices, dividends, splits). A
+bootstrap that reports a failure (a missing key, a source down) is run again once the cause is
+fixed; one stopped by a quota cap (`requests per hour used (80% cap)`) is run again an hour later. Source roles are set from the plug-ins' suggestions the first time (one
 primary per data kind, logged in the activity log).
 
 ## 4. The hourly check
@@ -167,7 +187,7 @@ sudo sed -i "s/<user>/$USER/g" /etc/systemd/system/saku-weekly.service
 sudo systemctl daemon-reload && sudo systemctl enable --now saku-weekly.timer
 ```
 
-`pnpm verify` runs the checks and layer E without fetching, any time.
+`pnpm verify` runs the checks and layer E without fetching. Never run it while a red re-check is open and its deadline is ahead (`pnpm strategy list` shows it): it holds the jobs lock, and an hourly check that finds the lock held exits. When that was the last check, the day is recorded late, on the safe state (`docs/running.md`, "Red re-check runs").
 
 ### The monthly audit report
 
@@ -177,10 +197,12 @@ the reasons, revisions and re-adjustments, quota use per provider, the forward r
 verified, failed runs and stand-ins. It is stored in the activity log and, after the A1 gate, its
 short form goes to the admin channels once. The timer also fires on the 2nd and 3rd (through the 7th once built); those runs
 only retry a month that is not done (another job held the lock, an alert was not delivered, no
-daily run had yet graded the month's last trading day) and
-change nothing otherwise. Set the server's time zone to the install's (`pnpm settings set
-time_zone`), or the month may be judged in another zone; a month missed is caught up by the next
-run. It can be installed before the gate.
+daily run had yet graded the month's last trading day, a red re-check of one of its days is still
+open) and change nothing otherwise. The month is judged in the install's `time_zone` (and in UTC), but the timer
+fires at 11:47 in the machine's own zone (`timedatectl` shows it). When the two differ, the report
+can come a day later, from the retry on the 2nd. Change the machine's zone only if nothing else on
+it needs its own (`sudo timedatectl set-timezone <IANA zone>` moves every app's timers). A month
+that none of the three runs could do is caught up at the next 1st, with that month's report. It can be installed before the gate.
 
 ```bash
 sudo cp ops/systemd/saku-monthly.* /etc/systemd/system/
@@ -230,13 +252,17 @@ After the gate, an alert that could not be delivered leaves the run incomplete; 
 the next hourly check, so a broken channel also stops the healthchecks.io ping. Before the gate an
 undelivered disk warning is only logged (the run still completes and pings) and is tried again at
 the next daily run, so a channel problem never fails an A1 gate day. `pnpm channel disable` turns
-one off.
+one off. From setting `forward_records_from` on, keep at least one enabled admin channel (added
+with `--admin`: the data alerts go only to those), and give every strategy owner an enabled channel
+before registering. A message that reaches no channel counts as told: the run completes and
+pings, and nothing reports it (C106).
 Users' languages: `pnpm settings set primary_language ja` (the default for users who chose none).
 
 ## 6. Backups
 
 Each daily run writes `~/.local/share/saku/backups/saku-<date>.db.gz` (checked with SQLite's
-integrity check before it is kept) and keeps 30 days plus the first of each month for 12 months.
+integrity check before it is kept) and keeps the newest 30 days plus the first backup of each of the 12 newest months. A second
+backup on the same date (`pnpm backup`, the weekly run) replaces that date's file.
 `pnpm backup` makes one now. Copy them off the machine with `ops/copy-backups.sh` from another
 computer (a Windows scheduled task can run it; see `docs/backups.md`):
 
@@ -244,8 +270,27 @@ computer (a Windows scheduled task can run it; see `docs/backups.md`):
 ops/copy-backups.sh <server>
 ```
 
-`pnpm restore <file> [target.db]` unpacks a backup into a new database file only (never over an
-existing one); then `pnpm db:migrate`. A restored database needs the same `AUTH_SECRET`.
+To restore, follow `docs/backups.md`, "Restore", step by step: stop every timer first, copy the
+backups folder aside (`cp -a ~/.local/share/saku/backups ~/saku-backups-before-restore`, or your `SAKU_BACKUP_DIR`: the first
+run after the restore writes that date's backup again, replacing the file of the same date),
+restore the newest backup that passes the integrity check (an older one loses every forward entry
+recorded after it), and run its checks before starting the timers again. `pnpm restore` writes
+only a new database file, never over an existing one, and needs the same `AUTH_SECRET`. Give it
+absolute paths (not built yet: today a relative path is read from `packages/db`, not from where
+you run it).
+
+Moving to a new machine: on the old one, run `sudo ops/safe-shutdown.sh --no-poweroff` (it waits
+for a running job), then turn its timers off for good (`sudo systemctl disable saku-daily.timer
+saku-weekly.timer saku-monthly.timer saku-update.timer`, leaving out any you never installed, such as the weekly before the gate): two machines running would write two
+forward records. Then run `pnpm backup` there and copy its whole backups folder (that backup included) and the old
+`.env` (the same `AUTH_SECRET`) to the same places on the new machine: the PC's copy mirrors the
+server's folder and deletes what the new server does not hold. There, after section 1 only, put the old `.env` in `~/code/saku` (`chmod 600 .env`) and restore it: before `pnpm
+db:migrate` or any other step of section 2, because those steps create a new database, which the
+restore then refuses, and `pnpm restore <file> <target>` would leave every later command reading
+that new database. Then run the checks in `docs/backups.md`, "Restore", except their last line (the timers are installed below). Skip the rest of
+sections 2 and 3 (the settings, symbols and users come with the backup), install the timers
+(sections 4 to 7; the weekly only after the gate), and on the PC point the backup copy at the new server (`ops/copy-backups.sh
+install <new server>`).
 
 ## 7. Updates
 
@@ -261,8 +306,9 @@ its check runs; the repo is public, so no token), and updates to that commit eve
 arrived meanwhile (that one waits for its own CI). While CI runs, or when GitHub gives no usable
 answer (no network, an error, its rate limit), nothing changes and the next check asks again; the
 update log notes it once per commit and status. When the server has gone 24 hours without updating
-because CI is not green (counted from the server's own version, so newer pushes do not restart it;
-an update or a reported CI failure does), the admins are told once and it keeps waiting. An alert no admin channel took is
+because CI is not green (counted from the first check that found a newer commit waiting on the server's current version,
+so newer pushes do not restart it; an update restarts it, and after a CI failure it starts again
+at the first check that finds a newer commit not failed), the admins are told once and it keeps waiting. An alert no admin channel took is
 sent again at each check until one does. Only a passed run counts: a failed or unanswered check
 never updates the server. When CI failed, the server stays where it is, does not ask about that
 commit again until a newer push, and the admins get the failed-update alert with the step `ci` (in
@@ -283,14 +329,15 @@ sudo sed -i "s/<user>/$USER/g" /etc/systemd/system/saku-update.service
 sudo systemctl daemon-reload && sudo systemctl enable --now saku-update.timer
 ```
 
-By hand, any time: `ssh -t <server> code/saku/ops/update-server.sh`.
+By hand: `ssh -t <server> code/saku/ops/update-server.sh`. While a red re-check is open and its deadline is ahead, never run it, and stop the automatic one too (`sudo systemctl stop saku-update.timer`; `sudo systemctl start saku-update.timer` once the re-check closes). The update holds the jobs lock, and an hourly check that finds it held exits. When that was the last check, the day is recorded late, on the safe state (not built yet: the update waits by itself; `docs/running.md`, "Red re-check runs").
 
 Installs from before 2026-11-04 have the private checkout at `plugins/`. The update that brings the
 move checks the same private commit out in `private/` (same submodule url, same module folder) and
 leaves the old `plugins/` folder untracked (`git status`: `?? plugins/`); nothing reads it any
 more. Git commands inside the leftover `plugins/` act on `private/`: never run git there.
-Once `update.log` shows that update as up, move the old folder away (it is kept, not deleted; any
-`diff` line means it holds something the private repo does not: look before moving):
+Once `update.log` shows that update as up, move the old folder away (it is kept, not deleted). Any `diff` line stops the move: `Only in plugins` or `Files ...
+differ` can be work kept only there, `Only in private` is newer private-repo content. Look before
+moving it by hand:
 
 ```bash
 cd ~/code/saku
