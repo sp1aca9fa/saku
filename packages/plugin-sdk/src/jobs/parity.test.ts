@@ -1,5 +1,5 @@
 // testfol parity on synthetic cases in a temporary folder, over synthetic stored bars.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PointInTime, type RawBar, type StrategyDay, Strategy } from '@saku/core';
@@ -8,6 +8,7 @@ import { type Db, addChannel, createUser, schema, setSetting, upsertSymbols } fr
 import { testDb } from '@saku/db/testing';
 import { and, between, eq } from 'drizzle-orm';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { stringify } from 'yaml';
 import { emptyPlugins } from '../registry';
 import type { BarSource } from '../types';
 import {
@@ -17,6 +18,7 @@ import {
   compareStats,
   parity,
   parseCase,
+  parseRemoved,
   usesCashRate,
 } from './parity';
 import { type RunOptions, runJob } from './run';
@@ -239,8 +241,10 @@ const validCase = (stats: Record<string, number>, extra: Record<string, unknown>
 /** A case that can never hold cash or a financed ticker: AAA in every allocation and the safe state. */
 const plainCase = (stats: Record<string, number>) =>
   validCase(stats, { strategy: alwaysIn({ safe: 'AAA' }) });
-const run = (dir: string | undefined, on: Db = db, seriesSessions = sessions) =>
+const runFull = (dir: string | undefined, on: Db = db, seriesSessions = sessions) =>
   parity(on, { dir, to: TARGET, sessions, seriesSessions });
+const run = async (dir: string | undefined, on: Db = db, seriesSessions = sessions) =>
+  (await runFull(dir, on, seriesSessions)).results;
 const STATS = { cagr: 0.1, maxDrawdown: -0.2, switches: 4 };
 /** A leveraged case as testfol ran it: SW and SP written, FR=CASHX on testfol's side. */
 const LEVERAGED_CASE = {
@@ -574,8 +578,8 @@ describe('parity on stored bars', () => {
     ]);
     const message = (name: string) => results.find((r) => r.caseName === name)!.message;
     expect(message('a_invalid')).toMatch(/cannot run: invalid case: .*same_close/);
-    expect(message('b_empty')).toMatch(/no case.json/);
-    expect(message('c_garbled')).toMatch(/not valid JSON/);
+    expect(message('b_empty')).toMatch(/cannot run: no case\.yaml or case\.json in the folder$/);
+    expect(message('c_garbled')).toMatch(/cannot run: case\.json cannot be read \(.*JSON/);
     expect(message('d_early')).toMatch(/stored AAA starts 2024-06-03, after from \(2024-05-01\)/);
     expect(message('e_unstored')).toMatch(/no stored bars for BBB/);
     expect(message('f_weekend')).toMatch(/no decision on 2026-01-17 \(the last is 2026-01-16\)/);
@@ -837,6 +841,8 @@ describe('parity on stored bars', () => {
   });
 
   it('runJob stores every case in full and fails the checks run on a red one', async () => {
+    // Its own database: the rows it stores make past cases (docs/parity.md).
+    const db = await seeded();
     const e = expected();
     const good = validCase(e);
     const green = await runJob(db, plugins(), options('checks', casesDir({ good })));
@@ -870,9 +876,14 @@ describe('parity on stored bars', () => {
       /good: same_close \(not achievable\), 2024-07-01 to 2026-01-16: CAGR ours .* testfol .*; max drawdown .*; switches/,
     );
 
-    // No cases folder: no parity results, and the run is not failed for it.
+    // No cases folder: every past case is missing (red), and the run fails for it.
     const none = await runJob(db, plugins(), options('checks'));
-    expect(none.ok).toBe(true);
+    expect(none.ok).toBe(false);
+    expect(none.error).toMatch(/testfol_parity failed: bad: missing: .*no cases folder is set/);
+    expect(none.error).toMatch(/testfol_parity failed: good: missing: /);
+    // With no past case, no cases folder gives no results and the run is not failed for it.
+    const fresh = await runJob(await seeded(), plugins(), options('checks'));
+    expect(fresh.ok).toBe(true);
   });
 
   it('a red case sends one admin alert with subject parity:<case>, labeled not achievable', async () => {
@@ -925,6 +936,402 @@ describe('parity on stored bars', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]!.text).toMatch(/^Saku: the checks run for .* did not finish/);
     expect(sent[0]!.text).toContain('\n- testfol_parity failed: bad: same_close (not achievable)');
+  });
+});
+
+// docs/parity.md, opening paragraphs and "A case": removed.json, past cases, the cases folder's
+// entries and names, and the one case file of a case folder.
+describe('parseRemoved', () => {
+  const errorsOf = (value: unknown) => {
+    const r = parseRemoved(typeof value === 'string' ? value : JSON.stringify(value));
+    return 'errors' in r ? r.errors.join('; ') : '';
+  };
+  const entry = { name: 'alpha', reason: 'exported again as beta', date: '2026-01-10' };
+
+  it('reads a list of name, reason and date', () => {
+    expect(parseRemoved(JSON.stringify([entry]))).toEqual({ removals: [entry] });
+    expect(parseRemoved('[]')).toEqual({ removals: [] });
+  });
+
+  it('refuses anything else, every reason named', () => {
+    expect(errorsOf('[{')).toMatch(/^not valid JSON/);
+    expect(errorsOf({ alpha: entry })).toMatch(/^must be a list/);
+    expect(errorsOf(['alpha'])).toMatch(/entry 1: must be an object/);
+    expect(errorsOf([{ reason: 'x', date: '2026-01-10' }])).toMatch(
+      /entry 1: name must be a case name/,
+    );
+    expect(errorsOf([{ ...entry, name: 'al pha' }])).toMatch(/entry 1: name must be a case name/);
+    expect(errorsOf([{ ...entry, name: 'a: b' }])).toMatch(/entry 1: name must be a case name/);
+    expect(errorsOf([{ ...entry, reason: '  ' }])).toMatch(
+      /entry 1: reason must be a non-empty text/,
+    );
+    expect(errorsOf([{ name: 'alpha', date: '2026-01-10' }])).toMatch(/reason must be/);
+    for (const date of ['2026-1-10', '2026-13-01', '2026-02-30', 20260110, undefined]) {
+      expect(errorsOf([{ ...entry, date }]), String(date)).toMatch(
+        /entry 1: date must be a date written YYYY-MM-DD/,
+      );
+    }
+    expect(errorsOf([entry, { ...entry, reason: 'again' }])).toMatch(
+      /entry 2: alpha is listed twice/,
+    );
+    expect(errorsOf([{ ...entry, note: 'x' }])).toMatch(/entry 1: unknown key "note"/);
+    // A duplicate key, which JSON.parse would resolve silently (the last one winning).
+    expect(
+      errorsOf('[{"name": "alpha", "name": "beta", "reason": "x", "date": "2026-01-10"}]'),
+    ).toMatch(/^not valid JSON \(.*[Uu]nique/);
+  });
+});
+
+describe('the cases folder (docs/parity.md)', () => {
+  const REASON = { reason: 'exported again as beta', date: '2026-01-10' };
+  /** Adds removed.json (text or value) to a cases folder. */
+  const withRemoved = (dir: string, value: unknown) => {
+    writeFileSync(
+      join(dir, 'removed.json'),
+      typeof value === 'string' ? value : JSON.stringify(value),
+    );
+    return dir;
+  };
+  const statusOf = (rs: { caseName: string; status: string }[]) =>
+    rs.map((r) => [r.caseName, r.status]);
+  /** A database whose earlier checks run stored alpha and beta (both green): the past cases. */
+  async function withPast(cases: Record<string, unknown>) {
+    const own = await seeded();
+    const r = await runJob(own, plugins(), options('checks', casesDir(cases)));
+    return { own, r };
+  }
+
+  it('a past case missing from this run is red; removed.json lists it as removed, never a pass', async () => {
+    const e = expected();
+    const { own, r: first } = await withPast({ alpha: validCase(e), beta: validCase(e) });
+    expect(first.ok).toBe(true);
+
+    const onlyBeta = () => casesDir({ beta: validCase(e) });
+    const missing = await runFull(onlyBeta(), own);
+    expect(statusOf(missing.results)).toEqual([
+      ['alpha', 'red'],
+      ['beta', 'green'],
+    ]);
+    expect(missing.results[0]!.message).toBe(
+      'alpha: missing: stored by an earlier run, not in this run (not in the cases folder); restore it, or record its removal with the reason in removed.json',
+    );
+    expect(missing.removed).toEqual([]);
+
+    const honored = await runFull(withRemoved(onlyBeta(), [{ name: 'alpha', ...REASON }]), own);
+    expect(statusOf(honored.results)).toEqual([['beta', 'green']]);
+    expect(honored.removed).toEqual([
+      { name: 'alpha', reason: 'exported again as beta', date: '2026-01-10' },
+    ]);
+
+    // Through runJob: logged, in the summary line, and not counted as checked or passed.
+    const lines: string[] = [];
+    const log = { info: (m: string) => void lines.push(m), warn() {} };
+    const dir = withRemoved(onlyBeta(), [{ name: 'alpha', ...REASON }]);
+    const r = await runJob(own, plugins(), { ...options('checks', dir), log });
+    expect(r.ok).toBe(true);
+    expect(lines).toContain('testfol parity: alpha: removed 2026-01-10: exported again as beta');
+    expect(lines).toContain(
+      'testfol parity summary: 1 of 1 green; 1 removed (not checked, not a pass)',
+    );
+    const [summary] = await own
+      .select()
+      .from(schema.checkSummaries)
+      .where(
+        and(
+          eq(schema.checkSummaries.runId, r.runId),
+          eq(schema.checkSummaries.checkName, 'testfol_parity'),
+        ),
+      );
+    expect(summary).toMatchObject({ checked: 1, passed: 1 });
+    // No check result for the removal.
+    const rows = await own
+      .select({ message: schema.checkResults.message })
+      .from(schema.checkResults)
+      .where(eq(schema.checkResults.runId, r.runId));
+    expect(rows.filter((x) => x.message?.startsWith('alpha'))).toEqual([]);
+
+    // The first run that honors it appends one activity log row; later runs log the line again
+    // but append nothing, and a new date for the same name is a new removal on record.
+    const removals = () =>
+      own
+        .select({ actor: schema.activityLog.actor, detail: schema.activityLog.detail })
+        .from(schema.activityLog)
+        .where(eq(schema.activityLog.action, 'parity.case_removed'));
+    expect(await removals()).toEqual([
+      {
+        actor: 'system',
+        detail: { name: 'alpha', date: '2026-01-10', reason: 'exported again as beta' },
+      },
+    ]);
+    lines.length = 0;
+    const again = await runJob(own, plugins(), { ...options('checks', dir), log });
+    expect(again.ok).toBe(true);
+    expect(lines).toContain('testfol parity: alpha: removed 2026-01-10: exported again as beta');
+    expect(await removals()).toHaveLength(1);
+    const redated = withRemoved(onlyBeta(), [
+      { name: 'alpha', reason: 'dropped', date: '2026-01-12' },
+    ]);
+    await runJob(own, plugins(), options('checks', redated));
+    expect((await removals()).map((x) => (x.detail as { date: string }).date)).toEqual([
+      '2026-01-10',
+      '2026-01-12',
+    ]);
+  });
+
+  it('a removed.json that is a symlink is invalid, never followed, and removes nothing', async () => {
+    const e = expected();
+    const { own } = await withPast({ alpha: validCase(e), beta: validCase(e) });
+    const dir = casesDir({ beta: validCase(e) });
+    const target = join(mkdtempSync(join(tmpdir(), 'saku-removed-')), 'removed.json');
+    writeFileSync(target, JSON.stringify([{ name: 'alpha', ...REASON }]));
+    symlinkSync(target, join(dir, 'removed.json'));
+    const r = await runFull(dir, own);
+    expect(statusOf(r.results)).toEqual([
+      ['removed.json', 'red'],
+      ['alpha', 'red'],
+      ['beta', 'green'],
+    ]);
+    expect(r.results[0]!.message).toBe(
+      'removed.json is invalid: not a file (a symlink or a folder) (it removes nothing)',
+    );
+  });
+
+  it('an invalid removed.json is red and removes nothing', async () => {
+    const e = expected();
+    const { own } = await withPast({ alpha: validCase(e), beta: validCase(e) });
+    const dir = withRemoved(casesDir({ beta: validCase(e) }), [
+      { name: 'alpha', ...REASON },
+      { name: 'gamma', reason: '', date: '2026-01-10' },
+    ]);
+    const r = await runFull(dir, own);
+    expect(statusOf(r.results)).toEqual([
+      ['removed.json', 'red'],
+      ['alpha', 'red'],
+      ['beta', 'green'],
+    ]);
+    expect(r.results[0]!.message).toBe(
+      'removed.json is invalid: entry 2: reason must be a non-empty text (it removes nothing)',
+    );
+    expect(r.results[1]!.message).toMatch(/^alpha: missing: /);
+    expect(r.removed).toEqual([]);
+    // Not JSON at all: the same.
+    const garbled = await runFull(withRemoved(casesDir({ beta: validCase(e) }), '[{'), own);
+    expect(garbled.results[0]!.message).toMatch(/^removed\.json is invalid: not valid JSON/);
+    expect(statusOf(garbled.results.slice(1))).toEqual([
+      ['alpha', 'red'],
+      ['beta', 'green'],
+    ]);
+  });
+
+  it('a removed case that reappears is red until its entry is deleted', async () => {
+    const e = expected();
+    const { own } = await withPast({ alpha: validCase(e) });
+    const dir = withRemoved(casesDir({ alpha: validCase(e) }), [{ name: 'alpha', ...REASON }]);
+    const r = await runFull(dir, own);
+    expect(r.results.map((x) => [x.status, x.message])).toEqual([
+      ['red', 'alpha: listed in removed.json: delete the entry to run it'],
+    ]);
+    expect(r.removed).toEqual([]);
+    // Names are compared exactly: an entry for Alpha removes nothing of alpha.
+    const other = withRemoved(casesDir({ alpha: validCase(e) }), [{ name: 'Alpha', ...REASON }]);
+    expect(statusOf((await runFull(other, own)).results)).toEqual([['alpha', 'green']]);
+  });
+
+  it('past names come from every stored run, the missing ones included', async () => {
+    const e = expected();
+    // Run 1 stores alpha; run 2 stores only beta (alpha honored as removed, so not stored);
+    // run 3 deletes the removal: alpha is missing again, though the latest run never named it.
+    const { own } = await withPast({ alpha: validCase(e) });
+    const removedDir = withRemoved(casesDir({ beta: validCase(e) }), [
+      { name: 'alpha', ...REASON },
+    ]);
+    expect((await runJob(own, plugins(), options('checks', removedDir))).ok).toBe(true);
+    const latest = await own
+      .select({ message: schema.checkResults.message })
+      .from(schema.checkResults)
+      .where(eq(schema.checkResults.checkName, 'testfol_parity'));
+    expect(latest.filter((x) => x.message!.startsWith('alpha: '))).toHaveLength(1);
+    const r = await runJob(own, plugins(), options('checks', casesDir({ beta: validCase(e) })));
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/testfol_parity failed: alpha: missing: /);
+    // Run 4 without the folder: both missing; their missing rows keep them past cases (run 5).
+    for (let i = 0; i < 2; i++) {
+      const gone = await runFull(join(tmpdir(), 'saku-parity-none'), own);
+      expect(statusOf(gone.results)).toEqual([
+        ['alpha', 'red'],
+        ['beta', 'red'],
+      ]);
+      expect(gone.results[0]!.message).toMatch(
+        /^alpha: missing: stored by an earlier run, not in this run \(the cases folder .*saku-parity-none is missing\)/,
+      );
+      await runJob(own, plugins(), options('checks'));
+    }
+  });
+
+  it('a stored prefix that fails the name rule is no past case', async () => {
+    const e = expected();
+    const dir = withRemoved(casesDir({ 'two words': validCase(e), beta: validCase(e) }), '[{');
+    writeFileSync(join(dir, 'gamma'), 'x');
+    const { own, r } = await withPast({});
+    expect(r.ok).toBe(true);
+    const bad = await runJob(own, plugins(), options('checks', dir));
+    expect(bad.ok).toBe(false);
+    const stored = (
+      await own
+        .select({ message: schema.checkResults.message })
+        .from(schema.checkResults)
+        .where(eq(schema.checkResults.checkName, 'testfol_parity'))
+    ).map((x) => x.message!);
+    expect(stored).toEqual([
+      expect.stringMatching(/^removed\.json is invalid: /),
+      expect.stringMatching(/^beta: same_close/),
+      'not a case folder: gamma (a symlink or not a folder; a case is a folder)',
+      'invalid case name: two words (a case folder name holds only A-Z, a-z, 0-9, _ and -)',
+    ]);
+    // Only beta is a past case now.
+    const next = await runFull(casesDir({ beta: validCase(e) }), own);
+    expect(statusOf(next.results)).toEqual([['beta', 'green']]);
+  });
+
+  it('a missing cases folder with no past case gives no results', async () => {
+    const fresh = await seeded();
+    expect(await runFull(undefined, fresh)).toEqual({ results: [], removed: [] });
+    expect(await runFull(join(tmpdir(), 'saku-parity-none'), fresh)).toEqual({
+      results: [],
+      removed: [],
+    });
+  });
+
+  it('entries: a symlink or a non-folder is red, so is an invalid name; dot-names are skipped', async () => {
+    const e = expected();
+    const dir = casesDir({ real: validCase(e), '.hidden': validCase(e) });
+    symlinkSync(join(dir, 'real'), join(dir, 'linked'));
+    writeFileSync(join(dir, 'plain'), JSON.stringify(validCase(e)));
+    writeFileSync(join(dir, '.DS_Store'), 'x');
+    mkdirSync(join(dir, 'my case'));
+    mkdirSync(join(dir, 'café'));
+    const r = await run(dir);
+    expect(r.map((x) => [x.caseName, x.status, x.message])).toEqual([
+      [
+        'café',
+        'red',
+        'invalid case name: café (a case folder name holds only A-Z, a-z, 0-9, _ and -)',
+      ],
+      [
+        'linked',
+        'red',
+        'not a case folder: linked (a symlink or not a folder; a case is a folder)',
+      ],
+      [
+        'my case',
+        'red',
+        'invalid case name: my case (a case folder name holds only A-Z, a-z, 0-9, _ and -)',
+      ],
+      ['plain', 'red', 'not a case folder: plain (a symlink or not a folder; a case is a folder)'],
+      ['real', 'green', expect.stringMatching(/^real: same_close \(not achievable\)/)],
+    ]);
+  });
+
+  it('two names equal ignoring letter case are both red', async () => {
+    const e = expected();
+    const r = await run(casesDir({ Alpha: validCase(e), alpha: validCase(e), beta: validCase(e) }));
+    expect(r.map((x) => [x.status, x.message!.split(': ').slice(0, 2).join(': ')])).toEqual([
+      ['red', 'Alpha: names equal ignoring letter case (Alpha, alpha)'],
+      ['red', 'alpha: names equal ignoring letter case (Alpha, alpha)'],
+      ['green', 'beta: same_close (not achievable), 2024-07-01 to 2026-01-16'],
+    ]);
+  });
+
+  describe('the case file', () => {
+    /** A cases folder of one case `c` holding the given files. */
+    const folderWith = (files: Record<string, string>) => {
+      const dir = casesDir({ c: undefined });
+      for (const [f, text] of Object.entries(files)) writeFileSync(join(dir, 'c', f), text);
+      return dir;
+    };
+    const messageOf = async (files: Record<string, string>) =>
+      (await run(folderWith(files)))[0]!.message;
+
+    it('a YAML case equals its JSON twin', async () => {
+      const e = expected();
+      const json = JSON.stringify(validCase(e));
+      const yaml = stringify(validCase(e));
+      expect(yaml).toMatch(/^strategy:\n/);
+      const fromJson = await messageOf({ 'case.json': json });
+      const fromYaml = await messageOf({ 'case.yaml': yaml });
+      expect(fromJson).toMatch(/^c: same_close \(not achievable\)/);
+      expect(fromYaml).toBe(fromJson);
+      // The schema's refusals read the same either way.
+      const off = { ...validCase(e), strategy: alwaysIn({ execution: 'next_open' }) };
+      expect(await messageOf({ 'case.yaml': stringify(off) })).toBe(
+        await messageOf({ 'case.json': JSON.stringify(off) }),
+      );
+    });
+
+    it('a leveraged ticker without E, SW and SP is refused in case.yaml as in case.json', async () => {
+      const holding = 'SPY?L=3';
+      const c = validCase(expected(), {
+        strategy: alwaysIn({ holding }),
+        testfolTickers: { [holding]: 'SPY?L=3&FR=CASHX' },
+      });
+      const fromYaml = await messageOf({ 'case.yaml': stringify(c) });
+      expect(fromYaml).toMatch(
+        /^c: cannot run: invalid case: .*strategy: SPY\?L=3 must write E, SW and SP as testfol ran them/,
+      );
+      expect(fromYaml).toBe(await messageOf({ 'case.json': JSON.stringify(c) }));
+    });
+
+    it('refuses both files, or any other file named case.*, naming them', async () => {
+      const e = expected();
+      const json = JSON.stringify(validCase(e));
+      const yaml = stringify(validCase(e));
+      expect(await messageOf({ 'case.json': json, 'case.yaml': yaml })).toBe(
+        'c: cannot run: the folder holds case.json, case.yaml: exactly one case file, case.yaml or case.json, is read (which one counts would be a guess)',
+      );
+      expect(await messageOf({ 'Case.JSON': json, 'case.yaml': yaml })).toMatch(
+        /^c: cannot run: the folder holds Case\.JSON, case\.yaml: exactly one case file/,
+      );
+      expect(await messageOf({ 'case.yml': yaml })).toMatch(
+        /the folder holds case\.yml: exactly one/,
+      );
+      expect(await messageOf({ 'CASE.json': json })).toMatch(
+        /the folder holds CASE\.json: exactly one/,
+      );
+      // Other files are not case files.
+      expect(await messageOf({ 'case.json': json, 'notes.txt': 'x', 'mycase.yaml': yaml })).toMatch(
+        /^c: same_close/,
+      );
+    });
+
+    it('a case.json that is a folder is refused', async () => {
+      const dir = casesDir({ c: undefined });
+      mkdirSync(join(dir, 'c', 'case.json'));
+      expect((await run(dir))[0]!.message).toBe(
+        'c: cannot run: case.json is not a file (a symlink or a folder)',
+      );
+    });
+
+    it('a case.json that is a symlink is refused, not followed', async () => {
+      const dir = casesDir({ c: undefined });
+      const target = join(mkdtempSync(join(tmpdir(), 'saku-target-')), 'case.json');
+      writeFileSync(target, JSON.stringify(validCase(expected())));
+      symlinkSync(target, join(dir, 'c', 'case.json'));
+      expect((await run(dir))[0]!.message).toBe(
+        'c: cannot run: case.json is not a file (a symlink or a folder)',
+      );
+    });
+
+    it('refuses duplicate keys in either format', async () => {
+      const json = JSON.stringify(validCase(expected()));
+      const twice = `{"from": "${FROM}", ${json.slice(1)}`;
+      expect(await messageOf({ 'case.json': twice })).toMatch(
+        /^c: cannot run: case\.json cannot be read \(.*[Uu]nique/,
+      );
+      const yaml = `from: ${FROM}\n${stringify(validCase(expected()))}`;
+      expect(await messageOf({ 'case.yaml': yaml })).toMatch(
+        /^c: cannot run: case\.yaml cannot be read \(.*[Uu]nique/,
+      );
+    });
   });
 });
 

@@ -203,6 +203,12 @@ function readJson(text: string): Located | { error: string } {
   return { value, doc, lineCounter };
 }
 
+/** The plain value of a JSON strategy file (duplicate keys refused), or why it is refused. */
+export function parseStrategyJson(text: string): { value: unknown } | { error: string } {
+  const read = readJson(text);
+  return 'error' in read ? read : { value: read.value };
+}
+
 /** One of the schema's issues (zod's issue type, without importing zod here). */
 type Issue = NonNullable<ReturnType<typeof Strategy.safeParse>['error']>['issues'][number];
 

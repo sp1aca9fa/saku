@@ -54,7 +54,7 @@ import {
 } from './ingest';
 import { integrity } from './integrity';
 import { notComparedLines } from './issuer';
-import { parity } from './parity';
+import { parity, recordRemovals, removalLine } from './parity';
 import { type IssuerAvailability, storeRunChecks, verify } from './verify';
 
 export interface RunOptions {
@@ -88,7 +88,10 @@ export interface RunOptions {
   databaseUrl?: string;
   /** For tests: replaces the disk's statfs. */
   statfs?: Statfs;
-  /** The testfol parity cases (`private/test/testfol`); missing or empty: none run. */
+  /**
+   * The testfol parity cases (`private/test/testfol`); missing: every past case is red, and with
+   * none no results (docs/parity.md).
+   */
   parityDir?: string;
   /** Before the weekly refetch rewrites stored history (the backup); a throw fails the run. */
   beforeRefetch?: () => Promise<void>;
@@ -546,13 +549,26 @@ export async function runJob(db: Db, plugins: LoadedPlugins, o: RunOptions): Pro
       }
       // External golden values: the testfol cases the owner exported (requirements 13).
       // The cash rate is graded on the calendar the run checks it on.
-      const cases = await parity(db, {
+      const { results: cases, removed } = await parity(db, {
         dir: o.parityDir,
         to: target,
         sessions,
         seriesSessions: checkedSessions,
       });
-      if (cases.length === 0) log.info('testfol parity: no cases (none exported yet)');
+      // docs/parity.md: an honored removal is no check result (it fails nothing, counted neither
+      // checked nor passed); it is logged every run, and the first run that honors it appends an
+      // activity log row.
+      for (const r of removed) log.info(`testfol parity: ${removalLine(r)}`);
+      await recordRemovals(db, removed);
+      if (cases.length === 0 && removed.length === 0) {
+        log.info('testfol parity: no cases (none exported yet)');
+      } else {
+        const passed = cases.filter((r) => r.status === 'green').length;
+        log.info(
+          `testfol parity summary: ${passed} of ${cases.length} green` +
+            (removed.length > 0 ? `; ${removed.length} removed (not checked, not a pass)` : ''),
+        );
+      }
       // Every case in full, green included (ours, testfol's, difference, window).
       await storeRunChecks(db, runId, cases, { all: true });
       for (const r of cases) {

@@ -4,8 +4,18 @@
 // reference would share. A case outside a tolerance is red until the cause is found and
 // documented in `docs/parity.md`; tolerances are never widened to make a case pass.
 //
-// A case is a folder `<dir>/<case>/` (the private `private/test/testfol/`, registry's PARITY_DIR) holding `case.json`:
-//   { "strategy": <strategy JSON, execution same_close>, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD",
+// The cases folder (`<dir>`, the private `private/test/testfol/`, registry's PARITY_DIR; docs/parity.md,
+// opening paragraphs): every entry but `removed.json` and names starting with `.` is a case, a
+// folder `<dir>/<case>/` named only with A-Z, a-z, 0-9, _ and - (a symlink or a non-folder is red,
+// so is an invalid name, and two names equal ignoring letter case are both red). A case stored by
+// an earlier run (the past cases: the message prefixes up to the first ": " of every stored
+// `testfol_parity` row, names failing the rule ignored) that is missing from this run is red, a
+// missing cases folder included, until `removed.json` (a hand-written list of
+// { "name", "reason", "date" }) records its removal; an invalid removed.json is red and removes
+// nothing, and a present case listed there is red. A case folder holds exactly one of `case.yaml`
+// (requirements 13) or `case.json` among its files named case.* (any letter case), read by the
+// strategy file reader (`parseStrategyYaml`, `parseStrategyJson`; duplicate keys refused):
+//   { "strategy": <strategy, execution same_close>, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD",
 //     "stats": { "cagr": <fraction>, "maxDrawdown": <negative fraction>, "switches": <integer> },
 //     "testfolTickers": { "<holding>": "<the ticker as testfol ran it>", ... } }
 // `testfolTickers` (docs/parity.md "A case") is required when the strategy may hold a ticker
@@ -14,7 +24,7 @@
 // `from` is the first day of testfol's results and must be Saku's first decision day (the warm-up
 // covered); `to` is the last (a trading day with stored bars). All three stats are required:
 // requirements 13 sets a tolerance for each, so a case without one would overstate parity.
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   type PointInTime,
@@ -36,7 +46,9 @@ import {
   syntheticProblem,
 } from '@saku/core';
 import { type CheckResult, MAX_STALE_DAYS, type Sessions, seriesHealthAtOpen } from '@saku/data';
-import type { Db } from '@saku/db';
+import { type Db, schema } from '@saku/db';
+import { eq } from 'drizzle-orm';
+import { parseStrategyJson, parseStrategyYaml } from '../cli/strategy-file';
 import { cashPointInTime, cashRateOf, cashReadAt } from './cash';
 import { reader } from './forward';
 
@@ -80,10 +92,11 @@ export type ParityResult = CheckResult & { caseName: string };
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** Validates a parsed `case.json`: the case, or every reason it is refused. */
+/** Validates a parsed `case.yaml` or `case.json`: the case, or every reason it is refused. */
 export function parseCase(raw: unknown): { case: ParityCase } | { errors: string[] } {
   const errors: string[] = [];
-  if (!isObject(raw)) return { errors: ['case.json must be a JSON object'] };
+  if (!isObject(raw))
+    return { errors: ['the case must be an object (keys strategy, from, to, ...)'] };
   const unknownKeys = (o: Record<string, unknown>, allowed: string[], where: string) => {
     for (const k of Object.keys(o)) {
       if (!allowed.includes(k)) errors.push(`${where}: unknown key "${k}"`);
@@ -378,13 +391,184 @@ function statLine(c: StatComparison): string {
   return `${label} ours ${pct(c.ours)}, testfol ${pct(c.theirs)}, ${pp(c.difference)} (+/-${(100 * c.tolerance).toFixed(1)}pp): ${verdict}`;
 }
 
-/** The case folders under `dir`, by name; none when the folder does not exist. */
-export function caseFolders(dir: string | undefined): string[] {
-  if (!dir || !existsSync(dir)) return [];
-  return readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
-    .map((e) => e.name)
+/** docs/parity.md: a case folder name holds only A-Z, a-z, 0-9, _ and - (so never ": "). */
+export const CASE_NAME = /^[A-Za-z0-9_-]+$/;
+
+/** The hand-written record of removed cases, in the cases folder (docs/parity.md). */
+export const REMOVED_FILE = 'removed.json';
+
+export interface Removal {
+  name: string;
+  reason: string;
+  date: TradingDate;
+}
+
+/**
+ * Reads `removed.json` (docs/parity.md, opening paragraphs): a JSON list of
+ * { "name", "reason", "date" }, each name a valid case name listed once, a non-empty reason and a
+ * YYYY-MM-DD date. Anything else is every reason it is invalid (then it removes nothing). Read by
+ * the strategy file's JSON reader, so a duplicate key (which JSON.parse would resolve silently) is
+ * refused too, and so is a key other than the three (a misspelling is never ignored).
+ */
+export function parseRemoved(text: string): { removals: Removal[] } | { errors: string[] } {
+  const read = parseStrategyJson(text);
+  if ('error' in read) return { errors: [`not valid JSON (${read.error})`] };
+  if (!Array.isArray(read.value)) {
+    return { errors: ['must be a list of { "name", "reason", "date" }'] };
+  }
+  const errors: string[] = [];
+  const removals: Removal[] = [];
+  const seen = new Set<string>();
+  read.value.forEach((e: unknown, i) => {
+    const at = `entry ${i + 1}`;
+    if (!isObject(e)) {
+      errors.push(`${at}: must be an object { "name", "reason", "date" }`);
+      return;
+    }
+    for (const k of Object.keys(e)) {
+      if (!['name', 'reason', 'date'].includes(k)) errors.push(`${at}: unknown key "${k}"`);
+    }
+    const { name, reason, date } = e;
+    let ok = true;
+    if (typeof name !== 'string' || !CASE_NAME.test(name)) {
+      errors.push(`${at}: name must be a case name (A-Z, a-z, 0-9, _ and - only)`);
+      ok = false;
+    } else if (seen.has(name)) {
+      errors.push(`${at}: ${name} is listed twice`);
+      ok = false;
+    } else seen.add(name);
+    if (typeof reason !== 'string' || reason.trim() === '') {
+      errors.push(`${at}: reason must be a non-empty text`);
+      ok = false;
+    }
+    if (typeof date !== 'string' || !isTradingDate(date)) {
+      errors.push(`${at}: date must be a date written YYYY-MM-DD`);
+      ok = false;
+    }
+    if (ok)
+      removals.push({ name: name as string, reason: reason as string, date: date! as string });
+  });
+  return errors.length > 0 ? { errors } : { removals };
+}
+
+/**
+ * The past cases (docs/parity.md): the distinct message prefixes up to the first ": " over every
+ * stored `testfol_parity` row of every run, the missing ones included; a prefix that fails the
+ * name rule (such as "removed.json is invalid") is no case. Read only.
+ */
+export async function pastCases(db: Db): Promise<string[]> {
+  const rows = await db
+    .select({ message: schema.checkResults.message })
+    .from(schema.checkResults)
+    .where(eq(schema.checkResults.checkName, PARITY_CHECK));
+  const names = new Set<string>();
+  for (const { message } of rows) {
+    const cut = message?.indexOf(': ') ?? -1;
+    if (cut < 0) continue;
+    const name = message!.slice(0, cut);
+    if (CASE_NAME.test(name)) names.add(name);
+  }
+  return [...names].sort();
+}
+
+/** How the run logs an honored removal, every run (docs/parity.md). */
+export const removalLine = (r: Removal) => `${r.name}: removed ${r.date}: ${r.reason}`;
+
+export const CASE_REMOVED_ACTION = 'parity.case_removed';
+
+/**
+ * Appends an activity log row `parity.case_removed` (name, date, reason) for each honored removal
+ * the log does not hold yet (once per name and date), so the removal stays on record even when
+ * removed.json was never committed (docs/parity.md). The log is append-only: nothing is updated.
+ * Returns the removals appended.
+ */
+export async function recordRemovals(db: Db, removals: Removal[]): Promise<Removal[]> {
+  if (removals.length === 0) return [];
+  const logged = await db
+    .select({ detail: schema.activityLog.detail })
+    .from(schema.activityLog)
+    .where(eq(schema.activityLog.action, CASE_REMOVED_ACTION));
+  const seen = new Set(
+    logged.map(({ detail }) => {
+      const d = (isObject(detail) ? detail : {}) as { name?: unknown; date?: unknown };
+      return JSON.stringify([d.name, d.date]);
+    }),
+  );
+  const fresh = removals.filter((r) => !seen.has(JSON.stringify([r.name, r.date])));
+  if (fresh.length === 0) return [];
+  await db.insert(schema.activityLog).values(
+    fresh.map((r) => ({
+      actor: 'system',
+      action: CASE_REMOVED_ACTION,
+      detail: { name: r.name, date: r.date, reason: r.reason },
+    })),
+  );
+  return fresh;
+}
+
+/** An entry of the cases folder that is a case, by name. */
+interface Entry {
+  name: string;
+  /** A real folder (not a symlink, not a file). */
+  folder: boolean;
+}
+
+/** What the cases folder holds: its case entries and removed.json, or why it is missing. */
+type CasesFolder =
+  | { missing: string }
+  | { entries: Entry[]; removed?: { removals: Removal[] } | { errors: string[] } };
+
+function readCasesFolder(dir: string | undefined): CasesFolder {
+  if (!dir) return { missing: 'no cases folder is set' };
+  if (!existsSync(dir)) return { missing: `the cases folder ${dir} is missing` };
+  if (!statSync(dir).isDirectory()) return { missing: `${dir} is not a folder` };
+  const entries: Entry[] = [];
+  let removed: { removals: Removal[] } | { errors: string[] } | undefined;
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.name.startsWith('.')) continue;
+    if (e.name === REMOVED_FILE) {
+      // Never followed: a link would put the reasons outside the private repo's history.
+      if (!e.isFile()) {
+        removed = { errors: ['not a file (a symlink or a folder)'] };
+        continue;
+      }
+      try {
+        removed = parseRemoved(readFileSync(join(dir, e.name), 'utf8'));
+      } catch (err) {
+        removed = {
+          errors: [`cannot be read (${err instanceof Error ? err.message : String(err)})`],
+        };
+      }
+      continue;
+    }
+    // Dirent does not follow a symlink: a symlink to a folder is not a case folder.
+    entries.push({ name: e.name, folder: e.isDirectory() });
+  }
+  return {
+    entries: entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+    removed,
+  };
+}
+
+/**
+ * The one case file of a case folder (docs/parity.md "A case"): the entries named case.* in any
+ * letter case must be exactly one, `case.yaml` or `case.json` (a file); else why it is refused,
+ * naming them (which one counts would be a guess).
+ */
+function caseFile(folder: string): { file: 'case.yaml' | 'case.json' } | { error: string } {
+  const named = readdirSync(folder)
+    .filter((n) => /^case\./i.test(n))
     .sort();
+  if (named.length === 0) return { error: 'no case.yaml or case.json in the folder' };
+  const only = named[0]!;
+  if (named.length > 1 || (only !== 'case.yaml' && only !== 'case.json')) {
+    return {
+      error: `the folder holds ${named.join(', ')}: exactly one case file, case.yaml or case.json, is read (which one counts would be a guess)`,
+    };
+  }
+  if (!lstatSync(join(folder, only)).isFile())
+    return { error: `${only} is not a file (a symlink or a folder)` };
+  return { file: only };
 }
 
 /** A dependency's days from its first stored bar to `to` that are not green (latest grade). */
@@ -467,8 +651,25 @@ export function cashHealth(
   return h;
 }
 
+/** What a parity pass gives: the results to store, and the removals honored. */
+export interface ParityRun {
+  /**
+   * One result per case (present, or a past case missing), and one for an invalid removed.json;
+   * empty without cases and past cases.
+   */
+  results: ParityResult[];
+  /**
+   * Each honored removal (a past case missing from this run and listed in removed.json): no check
+   * result, so it fails nothing and is counted neither checked nor passed (`removalLine`).
+   */
+  removed: Removal[];
+}
+
 /**
- * Every case in `dir` on the stored data, one result each (none without cases). Decisions come
+ * Every case in `dir` on the stored data, one result each. The cases folder's rules (docs/parity.md,
+ * opening paragraphs) come first: removed.json, the past cases (each missing one red unless
+ * removed), the entries' names and kinds; each runnable case is then read from its one case file.
+ * Decisions come
  * from the whole stored history up to `to` (indicators and bands warm up on earlier data); the
  * equity curve runs from `from`, which must be the first decision day, to `to`.
  *
@@ -490,9 +691,96 @@ export function cashHealth(
 export async function parity(
   db: Db,
   o: { dir: string | undefined; to: TradingDate; sessions: Sessions; seriesSessions: Sessions },
+): Promise<ParityRun> {
+  const folder = readCasesFolder(o.dir);
+  const past = await pastCases(db);
+  const red = (caseName: string, message: string): ParityResult => ({
+    caseName,
+    layer: 'E',
+    check: PARITY_CHECK,
+    date: o.to,
+    status: 'red',
+    tolerance: 1,
+    message,
+  });
+  const lead: ParityResult[] = [];
+  const out: ParityResult[] = [];
+  const removed: Removal[] = [];
+
+  const entries = 'missing' in folder ? [] : folder.entries;
+  // An invalid removed.json removes nothing: every missing past case stays red.
+  let removals = new Map<string, Removal>();
+  if (!('missing' in folder) && folder.removed) {
+    if ('errors' in folder.removed) {
+      lead.push(
+        red(
+          REMOVED_FILE,
+          `${REMOVED_FILE} is invalid: ${folder.removed.errors.join('; ')} (it removes nothing)`,
+        ),
+      );
+    } else removals = new Map(folder.removed.removals.map((r) => [r.name, r]));
+  }
+  // Names are compared exactly; two equal ignoring letter case are both red (a copy on a
+  // case-insensitive disk would merge them).
+  const folded = new Map<string, string[]>();
+  for (const e of entries.filter((x) => CASE_NAME.test(x.name))) {
+    const k = e.name.toLowerCase();
+    folded.set(k, [...(folded.get(k) ?? []), e.name]);
+  }
+  const runnable: string[] = [];
+  for (const e of entries) {
+    const same = folded.get(e.name.toLowerCase()) ?? [];
+    if (!CASE_NAME.test(e.name)) {
+      // The reason first (docs/parity.md): its prefix fails the name rule, so a stored row of an
+      // entry that is no case never becomes a past case.
+      out.push(
+        red(
+          e.name,
+          `invalid case name: ${e.name} (a case folder name holds only A-Z, a-z, 0-9, _ and -)`,
+        ),
+      );
+    } else if (!e.folder) {
+      out.push(
+        red(e.name, `not a case folder: ${e.name} (a symlink or not a folder; a case is a folder)`),
+      );
+    } else if (same.length > 1) {
+      out.push(
+        red(
+          e.name,
+          `${e.name}: names equal ignoring letter case (${same.join(', ')}): rename all but one`,
+        ),
+      );
+    } else if (removals.has(e.name)) {
+      out.push(red(e.name, `${e.name}: listed in removed.json: delete the entry to run it`));
+    } else runnable.push(e.name);
+  }
+  const present = new Set(entries.map((e) => e.name));
+  for (const name of past.filter((n) => !present.has(n))) {
+    const r = removals.get(name);
+    if (r) {
+      removed.push(r);
+      continue;
+    }
+    const where = 'missing' in folder ? folder.missing : 'not in the cases folder';
+    out.push(
+      red(
+        name,
+        `${name}: missing: stored by an earlier run, not in this run (${where}); restore it, or record its removal with the reason in removed.json`,
+      ),
+    );
+  }
+
+  if (runnable.length > 0) out.push(...(await runCases(db, o, runnable)));
+  out.sort((a, b) => (a.caseName < b.caseName ? -1 : a.caseName > b.caseName ? 1 : 0));
+  return { results: [...lead, ...out], removed };
+}
+
+/** Each named case folder of `o.dir`, read and run on the stored data (see `parity`). */
+async function runCases(
+  db: Db,
+  o: { dir: string | undefined; to: TradingDate; sessions: Sessions; seriesSessions: Sessions },
+  names: string[],
 ): Promise<ParityResult[]> {
-  const names = caseFolders(o.dir);
-  if (names.length === 0) return [];
   const { loadRows, barsOf } = await reader(db, o.sessions);
   // Loaded once: each read is in memory, through asOf.
   const cash = await cashPointInTime(db);
@@ -516,20 +804,29 @@ export async function parity(
       message: `${name}: ${message}`,
     });
     const refuse = (why: string) => out.push(result('red', `cannot run: ${why}`));
+    const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-    const file = join(o.dir!, name, 'case.json');
-    if (!existsSync(file)) {
-      refuse('no case.json in the folder');
-      continue;
-    }
-    let raw: unknown;
+    const folder = join(o.dir!, name);
+    let read: { value: unknown } | { error: string };
+    let file: string;
     try {
-      raw = JSON.parse(readFileSync(file, 'utf8'));
+      const picked = caseFile(folder);
+      if ('error' in picked) {
+        refuse(picked.error);
+        continue;
+      }
+      file = picked.file;
+      const text = readFileSync(join(folder, file), 'utf8');
+      read = file === 'case.yaml' ? parseStrategyYaml(text) : parseStrategyJson(text);
     } catch (e) {
-      refuse(`case.json is not valid JSON (${e instanceof Error ? e.message : String(e)})`);
+      refuse(`the case file cannot be read (${errorText(e)})`);
       continue;
     }
-    const parsed = parseCase(raw);
+    if ('error' in read) {
+      refuse(`${file} cannot be read (${read.error.split('\n').join('; ')})`);
+      continue;
+    }
+    const parsed = parseCase(read.value);
     if ('errors' in parsed) {
       refuse(`invalid case: ${parsed.errors.join('; ')}`);
       continue;
