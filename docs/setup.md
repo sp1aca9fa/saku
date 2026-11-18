@@ -94,9 +94,8 @@ A re-check already open keeps the deadline it opened with.
 in quotes (`"0.1"`, never `0.1`, no sign, exponent or comma; at most 15 significant digits); the
 deposit-rate commands take the same decimal text as a plain argument (`0.5`). `issuer_nav_tolerance`
 fractions and benchmark weights are JSON numbers. JSON values are checked strictly: an unknown or
-missing key, or a key given twice, is refused with every reason (not built yet for
-`issuer_nav_tolerance`: a ticker given twice keeps its last value and a refusal gives no reason,
-so check the map with `pnpm settings list` after setting it).
+missing key, or a key given twice (in `issuer_nav_tolerance`, a ticker given twice), is refused
+with every reason.
 
 | Setting | Value | Notes |
 |---|---|---|
@@ -105,7 +104,7 @@ so check the map with `pnpm settings list` after setting it).
 | `primary_language` | language code | Default for users who chose none |
 | `red_recheck_minutes_before_open` | 0 to 600 | Default 60 (above) |
 | `issuer_nav_tolerance` | JSON map | `docs/data-pipeline.md` |
-| `forward_records_from` | date | Set once, when the A1 gate passes. It can be changed only while no version is registered (not built yet: today any `YYYY-MM-DD` shape is accepted at any time, so never change it once a version is registered). Use the date the gate passed: with a later date, alerts already work as after the gate while nothing is recorded until that date (C107) |
+| `forward_records_from` | date | Set once, when the A1 gate passes: a real calendar date `YYYY-MM-DD` (2026-02-30 is refused). It can be changed only while no version is registered; once one is, a different date is refused with the reason. Use the date the gate passed: with a later date, alerts already work as after the gate while nothing is recorded until that date. It is the New York trading date the gate passed. Check it with `pnpm settings list` before the first registration: after that, a wrong date cannot be corrected |
 | `tax_regime` | regime key | `pnpm plugins tax-regime <key>`; refused while the stored benchmarks name an account type the regime does not define; refused once users have tax data (a change of regime, or a new declaration of the same one), since that data was computed under it |
 | `broker_costs` | `{"slippageBps":"5","feePct":"0.1","fxSpreadPct":"0.2"}` | Your broker's costs: slippage in basis points (at most 1000), fee and FX spread in percent of the amount traded (each below 100; a strategy's own costs have the same limits). All three required (write `"0"` for none). The FX spread applies only to conversions between USD holdings and `CASH_BASE` (none with base currency USD); while backtests are in dollars no other conversion is modeled, so the spread is stored and shown but not applied to it, and results say "FX spread not applied yet" for it until base-currency conversion exists (C45; that wording is not built yet) |
 | `benchmarks` | JSON list | `pnpm plugins benchmarks <file>` (below) |

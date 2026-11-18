@@ -16,6 +16,7 @@ import {
 } from '@saku/core';
 import { and, asc, between, desc, eq, isNotNull, lt, lte, sql } from 'drizzle-orm';
 import type { Db } from './client';
+import { strictJson } from './settings';
 import { unsettledStandIns } from './stand-ins';
 import {
   barRevisions,
@@ -30,6 +31,8 @@ import {
   seriesSpans,
   seriesWithdrawals,
   standIns,
+  type SymbolRevisionField,
+  symbolRevisions,
   symbols,
 } from './schema';
 
@@ -82,7 +85,7 @@ export interface SymbolInput {
    * products" rule.
    */
   leverageFactor: number;
-  /** Ticker of the underlying, which must be listed earlier or already stored. */
+  /** Ticker of the underlying: a symbol in the same file (anywhere in it) or already stored. */
   underlying?: string | null;
   issuer?: string | null;
   indexSeries?: string | null;
@@ -90,7 +93,7 @@ export interface SymbolInput {
   domicile?: string | null;
 }
 
-const SYMBOL_FIELDS = [
+const SYMBOL_FIELDS: readonly string[] = [
   'ticker',
   'tier',
   'assetClass',
@@ -106,11 +109,12 @@ const SYMBOL_FIELDS = [
  * Symbols checked whole (`upsertSymbols` and `pnpm symbols import`): a ticker, a tier (a whole
  * number from 0), an asset class, an ISO 4217 currency, a stated leverage factor (a finite
  * number other than 0); optional fields text or `null`, a domicile an ISO 3166-1 alpha-2 code;
- * no unknown fields. Throws naming every problem.
+ * no unknown fields; each ticker listed once. Throws naming every problem.
  */
 export function parseSymbolList(value: unknown): SymbolInput[] {
   if (!Array.isArray(value)) throw new Error('A universe file is a JSON list of symbols.');
   const problems: string[] = [];
+  const listed = new Set<string>();
   value.forEach((s: unknown, n) => {
     const at = `symbol ${n + 1}`;
     if (s === null || typeof s !== 'object' || Array.isArray(s)) {
@@ -123,6 +127,8 @@ export function parseSymbolList(value: unknown): SymbolInput[] {
       if (!SYMBOL_FIELDS.includes(k)) problems.push(`${name}: unknown field "${k}"`);
     }
     if (typeof o.ticker !== 'string' || o.ticker === '') problems.push(`${at}: ticker missing`);
+    else if (listed.has(o.ticker)) problems.push(`${o.ticker}: listed twice`);
+    else listed.add(o.ticker);
     if (typeof o.tier !== 'number' || !Number.isInteger(o.tier) || o.tier < 0) {
       problems.push(`${name}: tier must be a whole number from 0`);
     }
@@ -159,40 +165,195 @@ export function parseSymbolList(value: unknown): SymbolInput[] {
 }
 
 /**
- * Adds symbols that are missing and updates the declared fields of those that exist; the list is
- * checked whole first (`parseSymbolList`), nothing written when any symbol is refused. An
- * optional field left out keeps the stored value (a new symbol: none); `null` clears it.
+ * A universe file's text read strictly (`pnpm symbols import`), then checked whole
+ * (`parseSymbolList`): a key given twice in one object, which `JSON.parse` would silently read as
+ * the last (`"leverageFactor":2,"leverageFactor":1` would import 1x), is refused, naming the key.
  */
-export async function upsertSymbols(db: Db, list: SymbolInput[]): Promise<void> {
-  parseSymbolList(list);
-  for (const s of list) {
-    const underlyingSymbolId =
-      s.underlying === undefined || s.underlying === null
-        ? s.underlying
-        : ((await symbolId(db, s.underlying)) ??
-          failUnknown(`${s.ticker}'s underlying ${s.underlying}`));
-    const optional = {
-      ...(underlyingSymbolId !== undefined && { underlyingSymbolId }),
-      ...(s.issuer !== undefined && { issuer: s.issuer }),
-      ...(s.indexSeries !== undefined && { indexSeries: s.indexSeries }),
-      ...(s.domicile !== undefined && { domicile: s.domicile }),
-    };
-    const values = {
-      tier: s.tier,
-      assetClass: s.assetClass,
-      currency: s.currency,
-      leverageFactor: s.leverageFactor,
-      ...optional,
-    };
-    await db
-      .insert(symbols)
-      .values({ ticker: s.ticker, ...values })
-      .onConflictDoUpdate({ target: symbols.ticker, set: values });
+export function parseSymbolFile(text: string): SymbolInput[] {
+  const read = strictJson(text);
+  if ('problems' in read) {
+    throw new Error(`Universe file refused: ${read.problems.join('; ')}.`);
   }
+  return parseSymbolList(read.value);
 }
 
-function failUnknown(what: string): never {
-  throw new Error(`Unknown symbol: ${what}`);
+/** A stored symbol field a re-import changes: one `symbol_revisions` row (C38). */
+export interface SymbolChange {
+  ticker: string;
+  field: SymbolRevisionField;
+  /** As stored in the revision log: text, numbers as `String(n)`, null when unset. */
+  oldValue: string | null;
+  newValue: string | null;
+}
+
+/** A revision log value: numbers in their shortest round-trip form; null stays null. */
+const revisionText = (v: string | number | null | undefined): string | null =>
+  v === null || v === undefined ? null : String(v);
+
+/**
+ * Adds symbols that are missing and updates the declared fields of those that exist, in one
+ * transaction: any refusal leaves the universe as it was. The list is checked whole first
+ * (`parseSymbolList`). An optional field left out keeps the stored value (a new symbol: none);
+ * `null` clears it.
+ *
+ * Underlyings are resolved from the file and the stored symbols together: a symbol whose
+ * underlying is listed later in the same file is accepted. An underlying neither listed nor
+ * stored, a symbol its own underlying, or a loop of underlyings is refused.
+ *
+ * A re-import that changes, fills or clears a stored field (requirements 03, 04; decisions log C38)
+ * writes one `symbol_revisions` row per field with `reason`, never a silent overwrite; without a
+ * reason (missing or blank) such an import is refused whole, naming every change. A new symbol
+ * writes no revision (nothing stored is replaced). Returns the tickers added and the changes
+ * recorded.
+ */
+export async function upsertSymbols(
+  db: Db,
+  list: SymbolInput[],
+  options: { reason?: string; actor?: string } = {},
+): Promise<{ added: string[]; changes: SymbolChange[] }> {
+  parseSymbolList(list);
+  const reason = options.reason?.trim() ?? '';
+  const actor = options.actor ?? 'cli';
+  return db.transaction(async (tx) => {
+    const stored = await tx.select().from(symbols);
+    const byTicker = new Map(stored.map((r) => [r.ticker, r]));
+    const tickerOfId = new Map(stored.map((r) => [r.id, r.ticker]));
+    const inFile = new Map(list.map((s) => [s.ticker, s]));
+
+    // Each symbol's underlying once the import is done: the file's when it states one (null
+    // clears it), else the stored one.
+    const underlyingAfter = (ticker: string): string | null => {
+      const s = inFile.get(ticker);
+      if (s !== undefined && s.underlying !== undefined) return s.underlying;
+      const id = byTicker.get(ticker)?.underlyingSymbolId;
+      return id === null || id === undefined ? null : (tickerOfId.get(id) ?? null);
+    };
+    const problems: string[] = [];
+    for (const s of list) {
+      if (s.underlying === undefined || s.underlying === null) continue;
+      if (s.underlying === s.ticker) problems.push(`${s.ticker}: its own underlying`);
+      else if (!inFile.has(s.underlying) && !byTicker.has(s.underlying)) {
+        problems.push(`${s.ticker}: underlying ${s.underlying} is neither in the file nor stored`);
+      }
+    }
+    if (problems.length === 0) {
+      for (const s of list) {
+        const seen = new Set([s.ticker]);
+        for (let u = underlyingAfter(s.ticker); u !== null; u = underlyingAfter(u)) {
+          if (seen.has(u)) {
+            problems.push(`${s.ticker}: its underlyings loop back to ${u}`);
+            break;
+          }
+          seen.add(u);
+        }
+      }
+    }
+    if (problems.length > 0) throw new Error(`Symbols refused: ${problems.join('; ')}.`);
+
+    // What the import changes in stored symbols, field by field (`value`: the new column value,
+    // the underlying as its ticker until ids are known).
+    const pending: { change: SymbolChange; value: string | number | null }[] = [];
+    for (const s of list) {
+      const row = byTicker.get(s.ticker);
+      if (!row) continue;
+      const declared: [SymbolRevisionField, string | number | null | undefined, unknown][] = [
+        ['tier', s.tier, row.tier],
+        ['assetClass', s.assetClass, row.assetClass],
+        ['currency', s.currency, row.currency],
+        ['leverageFactor', s.leverageFactor, row.leverageFactor],
+        [
+          'underlying',
+          s.underlying,
+          row.underlyingSymbolId === null ? null : (tickerOfId.get(row.underlyingSymbolId) ?? null),
+        ],
+        ['issuer', s.issuer, row.issuer],
+        ['indexSeries', s.indexSeries, row.indexSeries],
+        ['domicile', s.domicile, row.domicile],
+      ];
+      for (const [field, next, current] of declared) {
+        // Left out: the stored value is kept.
+        if (next === undefined) continue;
+        const oldValue = revisionText(current as string | number | null);
+        const newValue = revisionText(next);
+        if (oldValue !== newValue) {
+          pending.push({ change: { ticker: s.ticker, field, oldValue, newValue }, value: next });
+        }
+      }
+    }
+    const changes = pending.map((p) => p.change);
+    if (changes.length > 0 && reason === '') {
+      throw new Error(
+        `The import changes stored symbol fields; give the reason with --reason "..." (C38): ${changes
+          .map(
+            (c) => `${c.ticker} ${c.field} ${c.oldValue ?? '(none)'} -> ${c.newValue ?? '(none)'}`,
+          )
+          .join('; ')}. Nothing was imported.`,
+      );
+    }
+
+    // New symbols first, without underlyings, so an underlying listed later has its id.
+    const added = list.filter((s) => !byTicker.has(s.ticker));
+    for (const s of added) {
+      const [row] = await tx
+        .insert(symbols)
+        .values({
+          ticker: s.ticker,
+          tier: s.tier,
+          assetClass: s.assetClass,
+          currency: s.currency,
+          leverageFactor: s.leverageFactor,
+          issuer: s.issuer ?? null,
+          indexSeries: s.indexSeries ?? null,
+          domicile: s.domicile ?? null,
+        })
+        .returning();
+      byTicker.set(row!.ticker, row!);
+    }
+    const idOf = (ticker: string) => byTicker.get(ticker)!.id;
+    for (const s of added) {
+      if (typeof s.underlying === 'string') {
+        await tx
+          .update(symbols)
+          .set({ underlyingSymbolId: idOf(s.underlying) })
+          .where(eq(symbols.id, idOf(s.ticker)));
+      }
+    }
+    // Changed fields of stored symbols, each with its revision row.
+    const columnOf = (field: SymbolRevisionField, v: string | number | null) =>
+      field === 'underlying'
+        ? { underlyingSymbolId: v === null ? null : idOf(v as string) }
+        : { [field]: v };
+    for (const { change: c, value } of pending) {
+      const id = idOf(c.ticker);
+      await tx.insert(symbolRevisions).values({
+        symbolId: id,
+        field: c.field,
+        oldValue: c.oldValue,
+        newValue: c.newValue,
+        reason,
+        actor,
+      });
+      await tx.update(symbols).set(columnOf(c.field, value)).where(eq(symbols.id, id));
+    }
+    return { added: added.map((s) => s.ticker), changes };
+  });
+}
+
+/** The revision log of symbol fields (C38), oldest first, with each symbol's ticker. */
+export async function symbolRevisionsOf(db: Db) {
+  return db
+    .select({
+      ticker: symbols.ticker,
+      field: symbolRevisions.field,
+      oldValue: symbolRevisions.oldValue,
+      newValue: symbolRevisions.newValue,
+      reason: symbolRevisions.reason,
+      actor: symbolRevisions.actor,
+      createdAt: symbolRevisions.createdAt,
+    })
+    .from(symbolRevisions)
+    .innerJoin(symbols, eq(symbols.id, symbolRevisions.symbolId))
+    .orderBy(asc(symbolRevisions.id));
 }
 
 export async function symbolId(db: Db, ticker: string): Promise<number | undefined> {

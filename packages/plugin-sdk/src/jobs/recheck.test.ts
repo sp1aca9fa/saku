@@ -21,7 +21,7 @@ import {
   verifyChain,
 } from '@saku/db';
 import { testDb } from '@saku/db/testing';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { sendRecheckAlerts, sendStrategyAlerts } from './alerts';
 import { forward } from './forward';
@@ -225,6 +225,8 @@ async function setup(
     days?: number;
     /** `library`: a version with no owner; `no_channel`: an owner with no channel. */
     owner?: 'library' | 'no_channel';
+    /** false: the A1 gate stays closed (`forward_records_from` not set). Default true. */
+    gate?: boolean;
   } = {},
 ) {
   const n = o.days ?? 5;
@@ -282,7 +284,7 @@ async function setup(
     return runId;
   };
   await check();
-  await setSetting(db, 'forward_records_from', '2026-01-05');
+  if (o.gate !== false) await setSetting(db, 'forward_records_from', '2026-01-05');
   const { notifier, sent } = fakeNotifier();
   const alerting = (date = RED, clock?: Date) => ({
     date,
@@ -658,8 +660,7 @@ describe('the forward step and the alerts', () => {
   });
 
   it('nothing before the A1 gate (no forward records, no re-check)', async () => {
-    const { db, check, sent } = await setup();
-    await db.delete(schema.appSettings).where(eq(schema.appSettings.key, 'forward_records_from'));
+    const { db, check, sent } = await setup({ gate: false });
     const runId = await check();
     const f = await forward(db, { runId, sessions, to: RED, now: FIRST });
     expect(f.skipped).toBeDefined();

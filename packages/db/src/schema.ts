@@ -245,6 +245,51 @@ export const symbols = sqliteTable(
   (t) => [uniqueIndex('symbols_ticker_uq').on(t.ticker)],
 );
 
+/**
+ * The symbol fields an import declares (`SymbolInput`, `pnpm symbols import`): a re-import that
+ * changes one writes a `symbol_revisions` row (C38).
+ */
+export const SYMBOL_REVISION_FIELDS = [
+  'tier',
+  'assetClass',
+  'currency',
+  'leverageFactor',
+  'underlying',
+  'issuer',
+  'indexSeries',
+  'domicile',
+] as const;
+export type SymbolRevisionField = (typeof SYMBOL_REVISION_FIELDS)[number];
+
+/**
+ * The revision log of symbol fields (requirements 03, 04; decisions log C38): a re-import that
+ * changes or clears a stored field writes one row per field, with the value it replaces, the new
+ * one, the reason the import gave, who and when; never a silent overwrite. Values as text: numbers
+ * in their shortest round-trip form (`String(n)`), `underlying` as the underlying's ticker; null
+ * when unset. Append-only, a reason required, never a row that changes nothing (triggers in
+ * migration 0022).
+ */
+export const symbolRevisions = sqliteTable(
+  'symbol_revisions',
+  {
+    id: serial(),
+    symbolId: integer('symbol_id')
+      .notNull()
+      .references(() => symbols.id),
+    field: text('field', { enum: SYMBOL_REVISION_FIELDS }).notNull(),
+    oldValue: text('old_value'),
+    newValue: text('new_value'),
+    reason: text('reason').notNull(),
+    /** Who imported (`cli`, or a user id later). */
+    actor: text('actor').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('symbol_revisions_symbol_idx').on(t.symbolId),
+    check('symbol_revisions_field_check', oneOf(t.field, SYMBOL_REVISION_FIELDS)),
+  ],
+);
+
 /** Every bar as each source sent it. Never deleted; changes to raw fields go to `bar_revisions`. */
 export const barsRaw = sqliteTable(
   'bars_raw',

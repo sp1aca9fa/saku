@@ -155,6 +155,20 @@
       "when": 1793549085253,
       "tag": "0021_strategy_versions_costs_resolved",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1794997495481,
+      "tag": "0022_symbol_revisions",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1794999389228,
+      "tag": "0023_forward_records_from_guard",
+      "breakpoints": true
     }
   ]
 }

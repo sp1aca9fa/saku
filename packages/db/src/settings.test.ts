@@ -1,8 +1,8 @@
-import { is, sql } from 'drizzle-orm';
+import { eq, is, sql } from 'drizzle-orm';
 import { SQLiteTable, getTableConfig, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import * as schema from './schema';
-import { appSettings } from './schema';
+import { activityLog, appSettings } from './schema';
 import {
   USER_TAX_TABLES,
   checkTaxRegimeChange,
@@ -17,6 +17,7 @@ import {
   unmatchedTolerances,
   userTaxDataExists,
 } from './settings';
+import { appendForward, registerVersion } from './strategies';
 import { testDb } from './testing';
 
 describe('settings', () => {
@@ -67,10 +68,10 @@ describe('settings', () => {
       '{"A A":0.01}',
       '{"AAA":null}',
     ]) {
-      expect(parseNavTolerances(bad)).toBeNull();
+      expect(parseNavTolerances(bad, { strict: true })).toHaveProperty('problems');
       await expect(setSetting(db, 'issuer_nav_tolerance', bad)).rejects.toThrow(/valid/);
     }
-    expect(parseNavTolerances('{}')).toEqual({});
+    expect(parseNavTolerances('{}', { strict: true })).toEqual({ tolerances: {} });
     await setSetting(db, 'issuer_nav_tolerance', '{"AAA":0.005,"BBB":0.2}');
     expect(await navTolerances(db)).toEqual({
       tolerances: { AAA: 0.005, BBB: 0.2 },
@@ -88,6 +89,172 @@ describe('settings', () => {
     // A stored value that no longer parses (a hand edit) is reported, not read as "none set".
     await db.update(appSettings).set({ value: '{"AAA":5}' });
     expect(await navTolerances(db)).toEqual({ tolerances: {}, invalid: true });
+  });
+
+  it('refuses a NAV tolerance map with a ticker given twice, with every reason, nothing changed', async () => {
+    const db = await testDb();
+    await setSetting(db, 'issuer_nav_tolerance', '{"AAA":0.005}');
+    // `JSON.parse` would read the last value (0.01) without a word; the strict reader refuses it.
+    const twice = '{"AAA":0.005,"BBB":0.002,"AAA":0.01}';
+    expect(parseNavTolerances(twice, { strict: true })).toEqual({
+      problems: ['"AAA" is given twice in one object'],
+    });
+    await expect(setSetting(db, 'issuer_nav_tolerance', twice)).rejects.toThrow(
+      'Not a valid issuer_nav_tolerance:\n- "AAA" is given twice in one object',
+    );
+    // Every problem is named, not only the first.
+    expect(parseNavTolerances('{"A A":0.01,"BBB":0.5,"CCC":"0.01"}', { strict: true })).toEqual({
+      problems: [
+        '"A A" is not a ticker (1 to 20 characters, no spaces)',
+        '"BBB" must be a number above 0 and at most 0.2 (got 0.5)',
+        '"CCC" must be a number above 0 and at most 0.2 (got "0.01")',
+      ],
+    });
+    expect(parseNavTolerances('[]', { strict: true })).toEqual({
+      problems: ['must be a JSON map of ticker to a fraction such as {"<TICKER>":0.005}'],
+    });
+    expect(await getSetting(db, 'issuer_nav_tolerance')).toBe('{"AAA":0.005}');
+  });
+
+  it('reads a stored NAV tolerance map with a ticker given twice as before (last value); refuses it when set', async () => {
+    const db = await testDb();
+    const twice = '{"AAA":0.01,"AAA":0.02}';
+    // The daily reader is unchanged while the live path is held during the A1 run: a stored map
+    // (only a hand edit or an older install can hold one) is read with `JSON.parse`.
+    await db.insert(appSettings).values({ key: 'issuer_nav_tolerance', value: twice });
+    expect(parseNavTolerances(twice, { strict: false })).toEqual({ tolerances: { AAA: 0.02 } });
+    expect(await navTolerances(db)).toEqual({ tolerances: { AAA: 0.02 }, invalid: false });
+    // Setting it is strict: refused, the stored value unchanged.
+    await expect(setSetting(db, 'issuer_nav_tolerance', twice)).rejects.toThrow(
+      '"AAA" is given twice in one object',
+    );
+    expect(await getSetting(db, 'issuer_nav_tolerance')).toBe(twice);
+    // The daily reader still reports a stored value that is not a valid map.
+    expect(parseNavTolerances('{"AAA":5}', { strict: false })).toHaveProperty('problems');
+  });
+
+  it('takes forward_records_from only as a real calendar date', async () => {
+    const db = await testDb();
+    for (const bad of [
+      '2026-02-30',
+      '2026-13-01',
+      '2026-00-10',
+      '2025-02-29',
+      '26-01-05',
+      '2026-1-5',
+      '2026-01-05T00:00',
+      '',
+    ]) {
+      await expect(setSetting(db, 'forward_records_from', bad)).rejects.toThrow(
+        `Not a valid forward_records_from: ${bad}`,
+      );
+    }
+    expect(await getSetting(db, 'forward_records_from')).toBeUndefined();
+    await setSetting(db, 'forward_records_from', '2028-02-29');
+    expect(await getSetting(db, 'forward_records_from')).toBe('2028-02-29');
+  });
+
+  it('keeps forward_records_from once any version is registered', async () => {
+    const db = await testDb();
+    // Before any registration it may be corrected.
+    await setSetting(db, 'forward_records_from', '2026-01-06');
+    await setSetting(db, 'forward_records_from', '2026-01-05');
+    await registerVersion(db, {
+      ownerId: null,
+      name: 'Library one',
+      strategy: { a: 1 },
+    });
+    const logged = async () =>
+      (await db.select().from(activityLog)).filter((r) => r.action === 'setting.set').length;
+    const before = await logged();
+    await expect(setSetting(db, 'forward_records_from', '2026-01-06')).rejects.toThrow(
+      'forward_records_from is 2026-01-05 and cannot be changed: strategy versions are registered',
+    );
+    expect(await getSetting(db, 'forward_records_from')).toBe('2026-01-05');
+    expect(await logged()).toBe(before);
+    // The same value again is not a change.
+    await setSetting(db, 'forward_records_from', '2026-01-05');
+    // A hand edit cannot move it either (migration 0023): delete-then-set is refused at the delete.
+    await expect(
+      db.delete(appSettings).where(eq(appSettings.key, 'forward_records_from')),
+    ).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        message: expect.stringContaining('forward_records_from is kept once a strategy version'),
+      }),
+    });
+    expect(await getSetting(db, 'forward_records_from')).toBe('2026-01-05');
+  });
+
+  it('refuses a raw update, delete or replace of forward_records_from once a version is registered (0023)', async () => {
+    const db = await testDb();
+    const refused = {
+      cause: expect.objectContaining({
+        message: expect.stringContaining('forward_records_from is kept once a strategy version'),
+      }),
+    };
+    const key = sql`'forward_records_from'`;
+    // No version yet: the row may be corrected or removed by hand.
+    await db.run(
+      sql`INSERT INTO app_settings (key, value, updated_at) VALUES (${key}, '"2026-01-05"', 't')`,
+    );
+    await db.run(sql`UPDATE app_settings SET value = '"2026-01-06"' WHERE key = ${key}`);
+    await db.run(sql`DELETE FROM app_settings WHERE key = ${key}`);
+    expect(await getSetting(db, 'forward_records_from')).toBeUndefined();
+    // A version registered while it is unset: the first setting is an insert, allowed.
+    await registerVersion(db, { ownerId: null, name: 'Library one', strategy: { a: 1 } });
+    await db.run(
+      sql`INSERT INTO app_settings (key, value, updated_at) VALUES (${key}, '"2026-01-05"', 't')`,
+    );
+    for (const statement of [
+      sql`UPDATE app_settings SET value = '"2026-01-06"' WHERE key = ${key}`,
+      sql`UPDATE app_settings SET key = 'other' WHERE key = ${key}`,
+      sql`DELETE FROM app_settings WHERE key = ${key}`,
+      sql`DELETE FROM app_settings`,
+      sql`INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (${key}, '"2026-01-06"', 't2')`,
+      sql`REPLACE INTO app_settings (key, value, updated_at) VALUES (${key}, '"2026-01-06"', 't2')`,
+    ]) {
+      await expect(db.run(statement)).rejects.toMatchObject(refused);
+      expect(await getSetting(db, 'forward_records_from')).toBe('2026-01-05');
+    }
+    // An update that changes nothing (the same value again; setSetting's upsert) is allowed, and
+    // other settings are untouched by the guard.
+    await db.run(
+      sql`UPDATE app_settings SET value = '"2026-01-05"', updated_at = 't3' WHERE key = ${key}`,
+    );
+    await setSetting(db, 'forward_records_from', '2026-01-05');
+    await setSetting(db, 'time_zone', 'Asia/Tokyo');
+    await db.run(sql`DELETE FROM app_settings WHERE key = 'time_zone'`);
+    expect(await getSetting(db, 'forward_records_from')).toBe('2026-01-05');
+  });
+
+  it('refuses a first forward_records_from while forward entries exist', async () => {
+    // Only reachable with forward entries and no row: entries written before the gate (no
+    // install does that) in a database with no version guard yet. Simulated by appending before
+    // the first setting.
+    const db = await testDb();
+    const version = await registerVersion(db, {
+      ownerId: null,
+      name: 'Library one',
+      strategy: { a: 1 },
+    });
+    await appendForward(
+      db,
+      version,
+      {
+        date: '2026-01-08',
+        allocation: 'A',
+        holdings: [{ ticker: 'AAA', weight: 100 }],
+        safeStateApplied: false,
+        dataStatus: 'green',
+        equity: 1,
+        detail: {},
+      },
+      null,
+    );
+    await expect(setSetting(db, 'forward_records_from', '2026-01-07')).rejects.toThrow(
+      'forward_records_from is not set but forward records exist',
+    );
+    expect(await getSetting(db, 'forward_records_from')).toBeUndefined();
   });
 
   it('sets tax_regime only to a loaded regime, and keeps it while users have tax data', async () => {

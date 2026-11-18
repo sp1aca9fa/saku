@@ -100,7 +100,7 @@ describe('symbols', () => {
           underlying: 'NOPE',
         },
       ]),
-    ).rejects.toThrow(/Unknown symbol/);
+    ).rejects.toThrow(/underlying NOPE is neither in the file nor stored/);
   });
 });
 

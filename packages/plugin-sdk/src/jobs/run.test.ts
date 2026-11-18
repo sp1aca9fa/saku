@@ -1401,16 +1401,21 @@ describe('an index without publication times (known from the fetch)', () => {
 
   it("the run's own index check reads the values it fetched (no index_unavailable)", async () => {
     const { db } = await setup();
-    await upsertSymbols(db, [
-      {
-        ticker: 'AAA',
-        tier: 0,
-        assetClass: 'equity',
-        currency: 'USD',
-        leverageFactor: 1,
-        indexSeries: 'IDX',
-      },
-    ]);
+    await upsertSymbols(
+      db,
+      [
+        {
+          ticker: 'AAA',
+          tier: 0,
+          assetClass: 'equity',
+          currency: 'USD',
+          leverageFactor: 1,
+          indexSeries: 'IDX',
+        },
+      ],
+      // Adds the index series to the stored AAA: a field change, so it gives a reason (C38).
+      { reason: 'add the index series' },
+    );
     const { notifier } = fakeNotifier();
     const r = await runJob(
       db,
@@ -1431,16 +1436,21 @@ describe('an index without publication times (known from the fetch)', () => {
 
   it('weekly: a refetched index value reported differently is a revision, told with the bars', async () => {
     const { db } = await setup();
-    await upsertSymbols(db, [
-      {
-        ticker: 'AAA',
-        tier: 0,
-        assetClass: 'equity',
-        currency: 'USD',
-        leverageFactor: 1,
-        indexSeries: 'IDX',
-      },
-    ]);
+    await upsertSymbols(
+      db,
+      [
+        {
+          ticker: 'AAA',
+          tier: 0,
+          assetClass: 'equity',
+          currency: 'USD',
+          leverageFactor: 1,
+          indexSeries: 'IDX',
+        },
+      ],
+      // Adds the index series to the stored AAA: a field change, so it gives a reason (C38).
+      { reason: 'add the index series' },
+    );
     const { notifier, sent } = fakeNotifier();
     const clock = ticking();
     const bars = [barSource('p'), barSource('s')];
@@ -1490,16 +1500,21 @@ describe('an index without publication times (known from the fetch)', () => {
   /** A daily run storing the full index, then `job` with `later`; the run, alerts, withdrawals. */
   const vanish = async (later: SeriesSource, job: 'weekly' | 'daily') => {
     const { db } = await setup();
-    await upsertSymbols(db, [
-      {
-        ticker: 'AAA',
-        tier: 0,
-        assetClass: 'equity',
-        currency: 'USD',
-        leverageFactor: 1,
-        indexSeries: 'IDX',
-      },
-    ]);
+    await upsertSymbols(
+      db,
+      [
+        {
+          ticker: 'AAA',
+          tier: 0,
+          assetClass: 'equity',
+          currency: 'USD',
+          leverageFactor: 1,
+          indexSeries: 'IDX',
+        },
+      ],
+      // Adds the index series to the stored AAA: a field change, so it gives a reason (C38).
+      { reason: 'add the index series' },
+    );
     const { notifier, sent } = fakeNotifier();
     const clock = ticking();
     const bars = [barSource('p'), barSource('s')];

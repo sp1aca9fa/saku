@@ -881,10 +881,17 @@ describe('forward: red and stand-ins in the lookback', () => {
   /**
    * `gap`: a session AAA's primary lacks (a stand-in from `s` fills it); `from`: the index of
    * AAA's first bar in every source; `closed`: bars AAA's primary also has, on closed days. A
-   * second secondary `s2` has a role but no bars.
+   * second secondary `s2` has a role but no bars. `recordsFrom`: `forward_records_from` (default
+   * T); it cannot change once the version is registered.
    */
   async function graded(
-    o: { gap?: string; from?: number; closed?: RawBar[]; closedInSecondary?: boolean } = {},
+    o: {
+      gap?: string;
+      from?: number;
+      closed?: RawBar[];
+      closedInSecondary?: boolean;
+      recordsFrom?: string;
+    } = {},
   ) {
     const db = await testDb();
     await upsertSymbols(db, [
@@ -934,7 +941,7 @@ describe('forward: red and stand-ins in the lookback', () => {
     });
     const runId = await startRun(db, 'daily');
     await verify(db, { runId, sessions, mode: 'full', to: S.at(-1)! });
-    await setSetting(db, 'forward_records_from', T);
+    await setSetting(db, 'forward_records_from', o.recordsFrom ?? T);
     const ids = { AAA: (await symbolId(db, 'AAA'))!, BBB: (await symbolId(db, 'BBB'))! };
     const bar = (ticker: 'AAA' | 'BBB', date: string) =>
       and(eq(schema.bars.symbolId, ids[ticker]), eq(schema.bars.date, date));
@@ -1253,7 +1260,8 @@ describe('forward: red and stand-ins in the lookback', () => {
 
   it('a stand-in a later run refuses: its canonical bar is removed, the day and the days after it are red', async () => {
     const D0 = S[10]!;
-    const g = await graded({ gap: D0 });
+    // Records from D0 (set before anything is recorded: the date cannot change once registered).
+    const g = await graded({ gap: D0, recordsFrom: D0 });
     // The first (full) check accepted s's bar for D0: a canonical stand-in, yellow. It counts as
     // the bootstrap for the health report.
     await g.db
@@ -1302,7 +1310,6 @@ describe('forward: red and stand-ins in the lookback', () => {
       },
     ]);
     // D0 itself (catch-up from D0) and every day after it in the window: the safe state.
-    await setSetting(g.db, 'forward_records_from', D0);
     const record = await g.record();
     expect(record.map((e) => e.date)).toEqual(S.slice(10, 21));
     expect(record.every((e) => e.allocation === 'Safe state' && e.dataStatus === 'red')).toBe(true);

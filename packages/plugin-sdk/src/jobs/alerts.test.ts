@@ -153,6 +153,14 @@ const options = (notifier: Notifier, date: string) => ({
   log: { info() {}, warn() {} },
 });
 
+/**
+ * Opens the A1 gate in a test whose forward entries were written before it: a state no install
+ * reaches (nothing is recorded before the gate), which `setSetting` refuses (a first
+ * `forward_records_from` while forward entries exist). The row is written directly.
+ */
+async function openGateAfterEntries(db: Awaited<ReturnType<typeof testDb>>, day: string) {
+  await db.insert(schema.appSettings).values({ key: 'forward_records_from', value: day });
+}
 describe('strategy alerts', () => {
   it('tells a new channel the state, then only changes, once per day', async () => {
     const { db, day } = await setup();
@@ -449,7 +457,7 @@ describe('admin alerts', () => {
     expect(sent).toEqual([]);
     expect(await db.select().from(schema.alertsSent)).toEqual([]);
     // The same calls after the gate: each delivered, so the test above is not vacuous.
-    await setSetting(db, 'forward_records_from', DAY);
+    await openGateAfterEntries(db, DAY);
     for (const send of Object.values(gated)) {
       expect(await send()).toMatchObject({ sent: 1, failed: [] });
     }
@@ -1221,7 +1229,7 @@ describe('stand-in correction alerts (requirements 04, the stand-in rule 4)', ()
       failed: [],
       errors: [label],
     });
-    await setSetting(db, 'forward_records_from', DAY);
+    await openGateAfterEntries(db, DAY);
     await addChannel(db, owner, { type: 'fake', target: 'ops', admin: true, authSecret: SECRET });
     const down = fakeNotifier(true);
     const r = await sendStandInCorrections(db, options(down.notifier, DAY));
@@ -2018,7 +2026,7 @@ describe('stand-in close alerts (requirements 04, the stand-in rule 5)', () => {
     // An annotation whose close no stand-in holds (no stand_ins row at all).
     await note(db, version.id, DAY);
     const id = (await db.select().from(schema.forwardAnnotations)).at(-1)!.id;
-    await setSetting(db, 'forward_records_from', DAY);
+    await openGateAfterEntries(db, DAY);
     await addChannel(db, owner, { type: 'fake', target: 'ops', admin: true, authSecret: SECRET });
     const { notifier, sent } = fakeNotifier();
     expect(await sendStandInClosures(db, options(notifier, DAY))).toEqual({
@@ -2037,7 +2045,7 @@ describe('stand-in close alerts (requirements 04, the stand-in rule 5)', () => {
     await day(DAY, 'Calm');
     await note(db, version.id, DAY, { reason: '' });
     const bad = (await db.select().from(schema.forwardAnnotations)).at(-1)!.id;
-    await setSetting(db, 'forward_records_from', DAY);
+    await openGateAfterEntries(db, DAY);
     await addChannel(db, owner, { type: 'fake', target: 'ops', admin: true, authSecret: SECRET });
     const { notifier, sent } = fakeNotifier();
     expect(await sendStandInClosures(db, options(notifier, DAY))).toEqual({

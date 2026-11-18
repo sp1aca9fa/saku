@@ -7,12 +7,19 @@ import {
   type CostField,
   compareDecimalText,
   floatDecimalTextProblem,
+  isTradingDate,
   tickerProblem,
 } from '@saku/core';
 import { eq } from 'drizzle-orm';
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type { Db } from './client';
-import { activityLog, appSettings, userTaxAccounts } from './schema';
+import {
+  activityLog,
+  appSettings,
+  forwardEntries,
+  strategyVersions,
+  userTaxAccounts,
+} from './schema';
 
 export const SETTINGS = {
   /** ISO 4217 code. Chosen before anything is stored; never changed afterwards. */
@@ -30,16 +37,19 @@ export const SETTINGS = {
   primary_language: (v: string) => /^[a-z]{2,3}(-[A-Z]{2})?$/.test(v),
   /**
    * First trading date of forward records (registration and the daily record). Unset until the
-   * A1 gate passes: before it, nothing is registered or recorded (stage A).
+   * A1 gate passes: before it, nothing is registered or recorded (stage A). A real calendar date
+   * `YYYY-MM-DD`; not changed once any version is registered (`setSetting`; `docs/setup.md`):
+   * `recordsDay` and the audit read its current value, so a change would move where the
+   * stored forward records start.
    */
-  forward_records_from: (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v),
+  forward_records_from: (v: string) => isTradingDate(v),
   /**
    * Layer D: the normal premium/discount of each fund's market close to its issuer NAV, as a JSON
    * map of ticker to a fraction (0.002 = 0.2%), each above 0 and at most MAX_NAV_TOLERANCE. Set
    * by the owner from observed data (`pnpm sources issuer-stats`; requirements 04, "Per-ETF
    * thresholds set in A3"); a fund without one is observed only (green, deviation recorded).
    */
-  issuer_nav_tolerance: (v: string) => parseNavTolerances(v) !== null,
+  issuer_nav_tolerance: (v: string) => 'tolerances' in parseNavTolerances(v, { strict: true }),
   /**
    * The red re-check deadline (requirements 04 "Red re-check before execution", decisions log
    * 2026-11-01, C16): whole minutes before the next regular US open (09:30 New York) by which a
@@ -204,22 +214,38 @@ export async function recheckMinutes(db: Db): Promise<{ minutes: number } | { in
  */
 export const MAX_NAV_TOLERANCE = 0.2;
 
-/** The `issuer_nav_tolerance` map, or null when the text is not a valid one. */
-export function parseNavTolerances(text: string): Record<string, number> | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return null;
+/**
+ * The `issuer_nav_tolerance` map, or every reason it is refused. `strict` (setting a value,
+ * `setSetting` and the settings script) reads it like the other JSON settings (`strictJson`): a
+ * ticker given twice in the map is refused when set. Not strict (the daily reader,
+ * `navTolerances`): a stored map is read as before, with `JSON.parse` (a ticker given twice takes
+ * its last value), so the daily path does not change while it is held during the A1 run.
+ */
+export function parseNavTolerances(
+  text: string,
+  { strict }: { strict: boolean },
+): { tolerances: Record<string, number> } | { problems: string[] } {
+  const read = strict ? strictJson(text) : plainJson(text);
+  if ('problems' in read) return read;
+  const value = read.value;
+  if (!isObject(value)) {
+    return { problems: ['must be a JSON map of ticker to a fraction such as {"<TICKER>":0.005}'] };
   }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const entries = Object.entries(value);
+  const problems: string[] = [];
   for (const [ticker, tol] of entries) {
-    if (!/^\S{1,20}$/.test(ticker)) return null;
-    if (typeof tol !== 'number' || !(tol > 0 && tol <= MAX_NAV_TOLERANCE)) return null;
+    if (!/^\S{1,20}$/.test(ticker)) {
+      problems.push(`${JSON.stringify(ticker)} is not a ticker (1 to 20 characters, no spaces)`);
+    }
+    if (typeof tol !== 'number' || !(tol > 0 && tol <= MAX_NAV_TOLERANCE)) {
+      problems.push(
+        `${JSON.stringify(ticker)} must be a number above 0 and at most ${MAX_NAV_TOLERANCE} (got ${JSON.stringify(tol)})`,
+      );
+    }
   }
+  if (problems.length > 0) return { problems };
   // Own properties only, whatever the ticker is called.
-  return Object.fromEntries(entries) as Record<string, number>;
+  return { tolerances: Object.fromEntries(entries) as Record<string, number> };
 }
 
 /**
@@ -232,10 +258,10 @@ export async function navTolerances(
 ): Promise<{ tolerances: Record<string, number>; invalid: boolean }> {
   const text = await getSetting(db, 'issuer_nav_tolerance');
   if (text === undefined) return { tolerances: {}, invalid: false };
-  const parsed = parseNavTolerances(text);
-  return parsed === null
+  const parsed = parseNavTolerances(text, { strict: false });
+  return 'problems' in parsed
     ? { tolerances: {}, invalid: true }
-    : { tolerances: parsed, invalid: false };
+    : { tolerances: parsed.tolerances, invalid: false };
 }
 
 /** Tolerance keys that name no active symbol (a typo, or a fund no longer in the universe). */
@@ -289,14 +315,20 @@ export function duplicateJsonKeys(text: string): string[] {
   return repeated;
 }
 
-/** `text` as JSON, or the reason it is not read: not JSON, or a key given twice. */
-function strictJson(text: string): { value: unknown } | { problems: string[] } {
-  let value: unknown;
+/** `text` as JSON (a key given twice takes its last value), or the reason it is not JSON. */
+function plainJson(text: string): { value: unknown } | { problems: string[] } {
   try {
-    value = JSON.parse(text);
+    return { value: JSON.parse(text) };
   } catch (e) {
     return { problems: [`not valid JSON (${(e as Error).message})`] };
   }
+}
+
+/** `text` as JSON, or the reason it is not read: not JSON, or a key given twice. */
+export function strictJson(text: string): { value: unknown } | { problems: string[] } {
+  const read = plainJson(text);
+  if ('problems' in read) return read;
+  const { value } = read;
   const repeated = duplicateJsonKeys(text);
   if (repeated.length > 0) {
     return {
@@ -572,6 +604,32 @@ async function checkBenchmarksUnderRegime(
   }
 }
 
+/**
+ * Refuses a `forward_records_from` value other than the stored one once any strategy version is
+ * registered (library versions included): registration, `recordsDay` and the audit read the
+ * setting's current value, so changing it would move where every stored forward record starts
+ * (`docs/setup.md`). Setting it again to the same value is not a change. While it is unset
+ * no forward entry is written (`forward.ts`), so setting it the first time is allowed even with
+ * versions stored; unset while forward entries exist is refused: restoring it is a restore from
+ * backup, never a new guess. Migration 0023 also refuses, in the database, an update or delete of
+ * the row once a version is registered (a hand edit, or a delete then a new first setting); this
+ * check stays for its clear reason.
+ */
+async function checkForwardRecordsFromChange(db: Db, value: string): Promise<void> {
+  const current = await getSetting(db, 'forward_records_from');
+  if (current === value) return;
+  const [held] =
+    current === undefined
+      ? await db.select({ id: forwardEntries.versionId }).from(forwardEntries).limit(1)
+      : await db.select({ id: strategyVersions.id }).from(strategyVersions).limit(1);
+  if (held === undefined) return;
+  throw new Error(
+    current === undefined
+      ? 'forward_records_from is not set but forward records exist: it cannot be set to a new date (restore it from a backup).'
+      : `forward_records_from is ${current} and cannot be changed: strategy versions are registered, and their forward records start from it.`,
+  );
+}
+
 /** Why a value is refused, for the settings that say more than "not valid". */
 function valueProblems(key: SettingKey, value: string): string[] | undefined {
   const parsed =
@@ -579,7 +637,9 @@ function valueProblems(key: SettingKey, value: string): string[] | undefined {
       ? parseBrokerCosts(value)
       : key === 'benchmarks'
         ? parseBenchmarks(value)
-        : undefined;
+        : key === 'issuer_nav_tolerance'
+          ? parseNavTolerances(value, { strict: true })
+          : undefined;
   return parsed && 'problems' in parsed ? parsed.problems : undefined;
 }
 
@@ -650,6 +710,20 @@ export async function setSetting(
       await tx
         .insert(activityLog)
         .values({ actor, action: 'setting.set', detail: { key, value, declaration } });
+    });
+    return;
+  }
+  if (key === 'forward_records_from') {
+    // Checked and written in one write transaction (libsql's default `BEGIN IMMEDIATE`), so a
+    // version registered at the same moment is either seen by the check or waits for the change.
+    await db.transaction(async (tx) => {
+      const q = tx as unknown as Db;
+      await checkForwardRecordsFromChange(q, value);
+      await tx
+        .insert(appSettings)
+        .values({ key, value })
+        .onConflictDoUpdate({ target: appSettings.key, set: { value } });
+      await tx.insert(activityLog).values({ actor, action: 'setting.set', detail: { key, value } });
     });
     return;
   }

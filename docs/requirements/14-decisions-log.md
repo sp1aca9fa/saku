@@ -203,3 +203,46 @@
   server's newest such backup is more than 5 days before the PC's date (5 days covers a server
   behind the PC's time zone after a Monday holiday). Renaming the PC's copy folder after a server
   disk loss is now optional safety. No requirement number changed.
+- 2026-11-18 (check-refusals): `pnpm strategy check` and registration now refuse, not parse (a stored version and a library strategy still parse and run as registered; core `strategyRefusals`), each with its reason:
+  - an indicator operand without an explicit `totalReturn` (requirements 05, until its default true is built);
+  - C26's interim list: a total-return price-type value against a fixed level or a percentage, two funds' price-type values, a plain price-type value against a total-return one. The plain ones against a level or a percentage stay refused at parse (C18).
+  - a strategy that may hold `CASH_BASE` (until C111 is answered);
+  - an account other than `taxable`, whether or not a tax regime is installed (until account types are checked against the regime);
+  - a comparison whose two sides are equal or ordered on every day under today's engine (strict ops, a tie keeps the state, relative bands): its state never changes, or changes at most once.
+  The instances refused are a closed list (`docs/indicators.md` "Fixed levels"; others go to `docs/backlog.md`):
+  - a fixed level on both sides;
+  - the same value on both sides;
+  - a drawdown against a level of 0 or above;
+  - a volatility against a level of 0 or below;
+  - a drawdown or return against -100 or below (both stay above -100);
+  - a volatility against a drawdown (any funds);
+  - within one fund's series (the same `totalReturn` on both sides):
+    - its price against its own high or low (C33; delays are not built, so every such pair);
+    - its SMA of length N against its own high or low of length N or more;
+    - its high or low against its own high or low (high against low at any lengths, two highs or two lows at different lengths);
+    - two of its drawdowns at different lengths (no length is the longest);
+    - its drawdown of length N + 1 or more, or of no length, against its return of length N;
+  - one fund's total-return return against its plain return of the same length (dividends are never negative);
+  - a relative band of 100% or more on a comparison with no percent-unit operand.
+  For these rules an SMA, EMA, high or low of length 1 is read as the price, and a drawdown of length 1 as the level 0.
+  Interim, until points bands are built: a tolerance above 0 on a comparison where either side is a percent-unit indicator is refused. 05 sets that band in percentage points, and the engine builds every band relative to the reference. The points parts of the edge rules come with them: level + t >= 0 for a drawdown, level - t <= 0 for a volatility, level - t <= -100.
+  Once delays are built (none can be written yet; refused at parse as an unknown key), each side reads its window shifted back by its delay. A pair is refused only where the reason still holds:
+  - a price whose day lies in its own high's or low's window (high or low delay dh, price delay dp, length N: dh <= dp <= dh + N - 1);
+  - an SMA whose window lies inside its high's or low's;
+  - two highs, or two lows, one window inside the other;
+  - a high and a low whose windows share a day;
+  - the same delay on both sides for the drawdown, return and same-value pairs.
+  Requirements 06 and `docs/indicators.md` now say this, replacing "no delay between them" (owner, C33 entry; that rule's own reason, a price never above its own high, holds exactly there).
+  C57's buffer limits are not refused (the C39, C57 entry: no tolerance is refused for its reference's sign). A drawdown breaker (C69) has no field yet, so the strict schema refuses one at parse as an unknown key. No requirement number changed. Every template and every YAML sketch in `docs/strategy-library.md` passes (tests).
+  This supersedes "not built yet" for these refusals in:
+  - the C33 entry;
+  - the review entry on Saku choices: the omitted `totalReturn` and account refusals (the drawdown breaker stays not built);
+  - the C26 entry: its interim refusal, "today only a plain price-type value ... is refused";
+  - the review entry on C111 and the C26 read scale: the `CASH_BASE` refusal, the omitted `totalReturn` and C26's interim refusals.
+- 2026-11-18 (settings-admin build):
+  - C38 is built (this supersedes "not built yet" in the C38 entry above); the tax-year recompute is not built yet. `pnpm symbols import` runs in one transaction. Underlyings are resolved from the file and the stored symbols; a symbol that is its own underlying, or a loop of underlyings, is refused.
+  - A re-import that changes, fills or clears a stored symbol field needs `--reason` and writes one `symbol_revisions` row per field (append-only, migration 0022). Without a reason it is refused whole, naming every change.
+  - The inception date and exchange a data source reports are filled once where empty and never overwritten, outside the log.
+  - A universe file and a new `issuer_nav_tolerance` are read strictly: a key given twice is refused. The daily run reads a stored `issuer_nav_tolerance` as before (a ticker given twice takes its last value) until the strict reading is built for the daily run after the A1 run (then a stored map giving a ticker twice reads as invalid: every fund only observed and `issuer_nav_tolerance_invalid` reported).
+  - `forward_records_from` must be a real calendar date and cannot be changed once any strategy version is registered, because registration, `recordsDay` and the audit read its current value. Before any version is registered it may be set and changed freely; after that a database trigger also refuses an update or delete of the row (migration 0023).
+  - The tax-year recompute waits for the tax engine.

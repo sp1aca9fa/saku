@@ -104,9 +104,18 @@ const cases: { table: string; setup: string[]; replace: string; check: string; p
       check: `SELECT new_rate_pct || reason AS v FROM deposit_rate_revisions`,
       plain: `INSERT INTO deposit_rate_revisions (entry_id, old_rate_pct, new_rate_pct, reason, actor, created_at) VALUES (1, '0.2', '0.3', 'again', 'cli', 't')`,
     },
+    {
+      table: 'symbol_revisions',
+      setup: [
+        `INSERT INTO symbol_revisions (id, symbol_id, field, old_value, new_value, reason, actor, created_at) VALUES (1, 1, 'domicile', 'US', 'IE', 'moved', 'cli', 't')`,
+      ],
+      replace: `INSERT OR REPLACE INTO symbol_revisions (id, symbol_id, field, old_value, new_value, reason, actor, created_at) VALUES (1, 1, 'domicile', 'US', 'LU', 'other', 'cli', 't2')`,
+      check: `SELECT new_value || reason AS v FROM symbol_revisions`,
+      plain: `INSERT INTO symbol_revisions (symbol_id, field, old_value, new_value, reason, actor, created_at) VALUES (1, 'domicile', 'IE', 'LU', 'again', 'cli', 't')`,
+    },
   ];
 
-describe('INSERT OR REPLACE cannot remove or move a protected row (0019, 0020)', () => {
+describe('INSERT OR REPLACE cannot remove or move a protected row (0019, 0020, 0022)', () => {
   for (const c of cases) {
     it(c.table, async () => {
       const db = await testDb();
