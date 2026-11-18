@@ -150,7 +150,7 @@ install's time zone.
   recorded late, on the safe state). Until then, while a re-check is open and its deadline is ahead,
   stop the update timer (`sudo systemctl stop saku-update.timer`; a commit pushed earlier still
   updates once its CI passes) and start no long command (`pnpm weekly`, `pnpm bootstrap`,
-  `pnpm verify`). Start the timer again once the re-check closes
+  `pnpm verify`, `pnpm drill red`). Start the timer again once the re-check closes
   (`sudo systemctl start saku-update.timer`).
 
 ## Heartbeat

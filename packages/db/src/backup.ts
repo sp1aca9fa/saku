@@ -1,5 +1,5 @@
-// Daily backups (requirements 12): a compressed, checked SQLite copy per day, 30 days plus the
-// first of each month for 12 months, and a restore that only ever writes a new database.
+// Daily backups (requirements 12): a compressed, checked SQLite copy per day, the newest 30
+// backups (one per date) plus the first of each month for 12 months, and a restore that only ever writes a new database.
 // Not exported from the package index: the web app never needs it.
 import { createClient } from '@libsql/client';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';

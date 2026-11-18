@@ -96,6 +96,12 @@
   - running.md and backups.md: the daily order as built; the window is the latest final session and the 10 before it.
   - Not built yet, written as rules: scrypt at OWASP's minimum cost, and every stored hash at that cost before the D1 sign-in goes public; a daily run records no day before its refetch window; a weekly tick that finds the lock held is retried hourly; the update waits while a red re-check is open; verify compares holdings, equity and the version's columns; an anchor per run whose heads changed; verify checks anchor time (genTime plus accuracy) against execution, reports days not timestamped in time, and treats an anchor head matching no entry as a rewritten chain; `forward_records_from` fixed once a version is registered; migrations keep the previous release working and are never edited after they ran on the server; the lookback is 10 + `delayDays`; FX lag counted on the FX calendar (C49); a Corepack install before a move to Node 25 or later.
   Open with the owner: C65 (late days, and days not timestamped in time), C80 (7) and (8), C96 (annotations in the anchors).
+- 2026-11-18 (review): troubleshooting and backup docs checked against the code, no approved number
+  changed: backup retention "the newest 30 days" in requirements 12 means the newest 30 backups, one
+  per date (dates with no backup, such as days the server was off, do not count), so at least 30
+  calendar days are always kept, as the built pruning does; the PC copy's mirror deletes what the
+  server lacks, so backups moved off the server go to a folder outside the copy, a moved server backups folder takes its old backups along and `SAKU_REMOTE_BACKUP_DIR` follows it, and after a lost
+  server disk the PC's copy folder is renamed before the server runs again (not built yet: the copy keeps files by the server's retention rule over its own and the server's files instead of mirroring); a red day's provisional and final messages and the 10-session lookback restated from requirements 04; no hand-started daily run in the hour before a re-check deadline; a gap over 10 sessions takes `pnpm bootstrap` first (the rule that a daily run records no day before its window is still not built).
 - 2026-11-18 (review): operator guide (`docs/running.md`) and restore steps checked against the
   code, no approved number changed: a restore stops every timer with `ops/safe-shutdown.sh
   --no-poweroff`, moves the database's side files with it, restores the newest backup to the

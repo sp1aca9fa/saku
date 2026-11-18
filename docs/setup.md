@@ -244,8 +244,7 @@ then states the data-health grade alone (for example `Data health: red.`), with 
 signals, since none are live yet. Everything else (strategy changes, data health, revisions,
 calculation and parity checks, recompute differences, stand-in corrections, the monthly audit
 report) starts at the gate.
-A failed run's alert lists what failed, one line each (the check's name and the first 200
-characters of its reason, up to 5 lines, the rest counted), so before the gate a failed
+A failed run's alert lists what failed, one line each (the check's name and its reason, each line at most 200 characters in all and cut with "…" when longer; up to 5 lines, fewer when the channel has no room, the rest counted), so before the gate a failed
 calculation or testfol parity check arrives there, not as an alert of its own.
 `pnpm channel test` works at any time.
 After the gate, an alert that could not be delivered leaves the run incomplete; it is retried at
@@ -261,7 +260,7 @@ Users' languages: `pnpm settings set primary_language ja` (the default for users
 ## 6. Backups
 
 Each daily run writes `~/.local/share/saku/backups/saku-<date>.db.gz` (checked with SQLite's
-integrity check before it is kept) and keeps the newest 30 days plus the first backup of each of the 12 newest months. A second
+integrity check before it is kept) and keeps the newest 30 backups, one per date, plus the first backup of each of the 12 newest months. A second
 backup on the same date (`pnpm backup`, the weekly run) replaces that date's file.
 `pnpm backup` makes one now. Copy them off the machine with `ops/copy-backups.sh` from another
 computer (a Windows scheduled task can run it; see `docs/backups.md`):

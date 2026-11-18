@@ -8,11 +8,11 @@
 #   ops/copy-backups.sh <ssh host> [folder]            copy now
 #   ops/copy-backups.sh install <ssh host> [folder]    Windows (from WSL): a task `saku-backup-copy`
 #                                                 copying 10 minutes after logon and every 6 hours
-#                                                 while the PC is on, in a hidden console
+#                                                 while you are signed in to Windows, in a hidden console
 #                                                 (conhost --headless), so no window opens
 #
 # Folder for the copies: the argument, else SAKU_COPY_DIR, else ~/backups/saku (never this
-# machine's own data folder, so local development backups do not mix with the server's).
+# machine's own backups folder, so local development backups do not mix with the server's).
 # Remote folder: SAKU_REMOTE_BACKUP_DIR, else .local/share/saku/backups (relative to the ssh home).
 # Analysis copy: SAKU_ANALYSIS_DB, else <data folder>/analysis/saku.db (SAKU_DATA_DIR replaces the
 # saku folder, as in the app). Log: <state folder>/copy-backups.log (SAKU_STATE_DIR likewise).
