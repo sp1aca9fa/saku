@@ -128,3 +128,25 @@ describe('INSERT OR REPLACE cannot remove or move a protected row (0019, 0020)',
     });
   }
 });
+
+// An upsert (INSERT ... ON CONFLICT DO UPDATE) fires the BEFORE INSERT guards before its conflict
+// is resolved, so it cannot rewrite a protected row either (0020 `deposit_rates_no_replace`).
+describe('an upsert fires the BEFORE INSERT guard (0020)', () => {
+  it('deposit_rates: ON CONFLICT DO UPDATE and DO NOTHING on an existing id are refused', async () => {
+    const db = await testDb();
+    await db.run(sql.raw('PRAGMA foreign_keys = OFF'));
+    await db.run(
+      sql.raw(
+        `INSERT INTO deposit_rates (id, rate_pct, from_date, currency, actor, created_at) VALUES (1, '0.1', '2026-01-05', 'XXX', 'cli', 't')`,
+      ),
+    );
+    const read = () => db.all(sql.raw('SELECT id, rate_pct, from_date FROM deposit_rates'));
+    const before = await read();
+    const insert = `INSERT INTO deposit_rates (id, rate_pct, from_date, currency, actor, created_at) VALUES (1, '9', '2026-06-01', 'XXX', 'cli', 't2')`;
+    await expect(
+      db.run(sql.raw(`${insert} ON CONFLICT (id) DO UPDATE SET rate_pct = excluded.rate_pct`)),
+    ).rejects.toThrow();
+    await expect(db.run(sql.raw(`${insert} ON CONFLICT DO NOTHING`))).rejects.toThrow();
+    expect(await read()).toEqual(before);
+  });
+});

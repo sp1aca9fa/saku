@@ -213,6 +213,49 @@ describe('core vs reference: tolerance bands on negative references', () => {
   }
 });
 
+// Two signal tickers on different calendars (made-up AAA and BBB): evaluation runs on the dates
+// both have a bar, and a banded compare starts its state on the first shared date where both
+// operands have a value (docs/indicators.md "Signals"), the same in core and reference.
+describe('core vs reference: band state on tickers with different calendars', () => {
+  it('starts on the first shared date with both operand values', () => {
+    const aaa = walk(31, 120, 0.03);
+    // BBB lists from day 10 and skips every third date, so its calendar differs from AAA's.
+    const bbb = walk(32, 120, 0.03).filter((_, i) => i >= 10 && i % 3 !== 0);
+    const bars = { AAA: aaa, BBB: bbb };
+    const strategy = Strategy.parse({
+      name: 'Two calendars',
+      account: 'taxable',
+      safeState: { holdings: [{ ticker: 'AAA', weight: 100 }] },
+      evaluation: { frequency: 'daily' },
+      signals: [
+        {
+          id: 'S',
+          type: 'compare',
+          left: { indicator: 'price', ticker: 'AAA' },
+          op: '>',
+          right: { indicator: 'sma', ticker: 'BBB', length: 5 },
+          tolerancePct: 2,
+        },
+      ],
+      allocations: [
+        { name: 'On', when: { all: ['S'] }, holdings: [{ ticker: 'AAA', weight: 100 }] },
+        { name: 'Off', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
+      ],
+    });
+    const core = evaluate(strategy, bars);
+    const ref = refEvaluate(strategy, bars);
+    const shared = aaa.map((b) => b.date).filter((d) => bbb.some((x) => x.date === d));
+    // Days before BBB's fifth bar have no SMA, so no state and no decision; the first day with
+    // both values is the first shared date from BBB's fifth bar on.
+    const start = shared.filter((d) => d >= bbb[4]!.date);
+    expect(core.map((d) => d.date)).toEqual(start);
+    expect(ref.map((d) => d.date)).toEqual(start);
+    expect(start.length).toBeGreaterThan(30);
+    expect(core.map((d) => d.signals)).toEqual(ref.map((d) => d.signals));
+    expect(core.map((d) => d.allocation)).toEqual(ref.map((d) => d.allocation));
+  });
+});
+
 describe('core vs reference: a reorder of the same holdings', () => {
   const mix = [
     { ticker: 'X', weight: 40 },

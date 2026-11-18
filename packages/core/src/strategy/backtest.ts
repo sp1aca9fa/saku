@@ -13,7 +13,8 @@ export { CASH_BASE, CASH_USD, isCash, parseTicker };
 
 /**
  * Whether the backtest reads the cash rate for a holding (requirements 05, execution model):
- * CASH_USD accrues it, and any leverage other than 1 pays `(leverage - 1)` times it as financing.
+ * CASH_USD accrues it, and any leverage other than 1 pays `(leverage - 1)` times it as financing
+ * (today's formula: testfol's SW 1.1 and SP are not built yet, docs/indicators.md).
  * The one rule; parity's cash health check uses it too. Throws on a malformed ticker
  * (`parseTicker`), which a parsed strategy does not have.
  */
@@ -818,7 +819,9 @@ export function backtest(input: BacktestInput): BacktestResult {
     return growth;
   };
   // One covered day of a holding (requirements 05: synthetic leverage is daily): L x the base's
-  // return that day, minus (L - 1) x that day's cash rate / 100 / 252 and E / 100 / 252.
+  // return that day, minus (L - 1) x that day's cash rate / 100 / 252 and E / 100 / 252. Today's
+  // behavior: no -100% floor (a growth at or below 0 fails the run) and the intraday part applies
+  // L to its own base return; the planned rules are in docs/indicators.md "Synthetic leverage".
   const dayReturn = (
     ticker: string,
     t: ReturnType<typeof parseTicker>,

@@ -185,6 +185,8 @@ function seriesSource(
     indexDownFrom?: string;
     indexCurrent?: { vanished?: Withdrawal };
     indexSameDay?: boolean;
+    /** The index posted this New York time on the target day itself (FRED: 20:11), as `HH:MM`. */
+    indexPostedAt?: string;
   } = {},
 ): SeriesSource {
   const cash = cashRates(sessions, DATES, o.cashUntil ?? TARGET);
@@ -206,9 +208,11 @@ function seriesSource(
       }
       if (o.indexDownFrom && to >= o.indexDownFrom) throw new Error('idx: HTTP 503');
       const publishedAt = (date: string) =>
-        o.indexSameDay
-          ? zonedInstant(date, '17:00', 'America/New_York')
-          : zonedInstant(sessions.after(date), '18:00', 'America/New_York');
+        o.indexPostedAt
+          ? zonedInstant(date, o.indexPostedAt, 'America/New_York')
+          : o.indexSameDay
+            ? zonedInstant(date, '17:00', 'America/New_York')
+            : zonedInstant(sessions.after(date), '18:00', 'America/New_York');
       if (o.indexCurrent) {
         const gone = withdrawalsSeen(o.indexCurrent.vanished, from, to, ctx.now).map((g) => g.date);
         const points = spy
@@ -632,7 +636,7 @@ describe('fault injection (layer F)', () => {
   it('timezone shift (each bar a session early): SPY is also red in the lookback', async () => {
     const early = FAULTS.find((c) => c.name === 'timezone shift (each bar a session early)')!;
     const { reasons } = await run(sources(early.fault, early.on));
-    expect(reasons.some((r) => r.startsWith('SPY:lookback_red@'))).toBe(true);
+    expect(reasons).toContain(`SPY:lookback_red@${sessions.before(TARGET, 1)}`);
   });
 
   for (const c of FAULTS) {
@@ -809,6 +813,40 @@ describe('fault injection (layer F)', () => {
       expect(today.dataStatus).toBe('yellow');
       expect(reasons).toContain('SPY:C.index_match@rates');
       expect(alert).toContain('Data health: yellow (computed with a warning).');
+    });
+  });
+
+  // docs/data-pipeline.md "Index gaps": FRED posted 2026-11-16's value at 20:11 New York, before
+  // that day's 20:20 run, so the date's index is graded by its own run when it is posted by the
+  // run's fetch. Here the run is at 20:30 New York and the value posted at 20:11.
+  describe("the target day's index posted at 20:11 New York, before the run", () => {
+    const posted = seriesSource({ indexPostedAt: '20:11' });
+    const everywhere = (fault?: Fault) =>
+      ['p', 's1', 's2'].map((key) => source(key, fault ? { fault } : {}));
+    const layerC = async (db: Db) =>
+      (await db.select().from(schema.checkResults).where(eq(schema.checkResults.date, TARGET)))
+        .filter((r) => r.layer === 'C')
+        .map((r) => `${r.checkName} ${r.status}`)
+        .sort();
+
+    it('clean data: both layer C checks run on the day and it is green (the control)', async () => {
+      const { today, db } = await run(everywhere(), posted);
+      expect(today).toMatchObject({ dataStatus: 'green', safeStateApplied: false });
+      expect(await layerC(db)).toEqual(['index_match green', 'leverage_track green']);
+    });
+
+    it("SPY's close 1% low: caught by the day's own run through the index check", async () => {
+      const low = onTarget('SPY', (b) => ({
+        ...b,
+        open: b.open! * 0.99,
+        high: b.high! * 0.99,
+        low: b.low! * 0.99,
+        close: b.close * 0.99,
+      }));
+      const { today, reasons, db } = await run(everywhere(low), posted);
+      expect(today.dataStatus).not.toBe('green');
+      expect(reasons).toContain('SPY:C.index_match@rates');
+      expect(await layerC(db)).toContain('index_match red');
     });
   });
 

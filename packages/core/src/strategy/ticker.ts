@@ -9,10 +9,13 @@
 //   decimal = ["-"] digits [ "." digits ]    no exponent, no "+", no spaces, no escapes
 //   base    = one or more characters, none of them whitespace or ? & = %
 //
-// L (leverage) is finite and > 0; E (expense, percent a year) is finite and >= 0. CASH_USD and
+// L (leverage) is finite and > 0 today; E (expense, percent a year) is finite and >= 0, 0 when
+// absent. CASH_USD and
 // CASH_BASE take no parameters (they accrue a cash or deposit rate; a leverage or an expense on
 // them means nothing defined).
-// Assumed (spec): L > 0, since a short or 0x synthetic is not in the requirements.
+// Today's behavior, not the planned one: docs/indicators.md "Synthetic leverage" plans L finite
+// and not 0 (inverse funds, requirements 05, C43), testfol's default E and its SW and SP keys; none
+// of that is built yet, so L <= 0 is refused and SW and SP are refused as unknown keys.
 
 export const CASH_USD = 'CASH_USD';
 /**
