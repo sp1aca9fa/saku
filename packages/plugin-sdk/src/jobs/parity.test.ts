@@ -17,6 +17,7 @@ import {
   compareStats,
   parity,
   parseCase,
+  usesCashRate,
 } from './parity';
 import { type RunOptions, runJob } from './run';
 import { cashRates, fakeNotifier, quiet, testInfo } from './testkit';
@@ -83,20 +84,22 @@ const source = (key: string, skip?: string): BarSource => ({
  * Held in AAA from the first decision (both allocations hold it): the same-close curve is AAA's
  * close relative to the start, so the expected stats follow from the closes alone.
  */
-const alwaysIn = (o: { execution?: string; holding?: string; length?: number } = {}) => ({
+const alwaysIn = (
+  o: { execution?: string; holding?: string; length?: number; safe?: string } = {},
+) => ({
   name: 'Always in',
   account: 'taxable',
   execution: 'same_close',
   ...(o.execution && { execution: o.execution }),
-  safeState: { holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
+  safeState: { holdings: [{ ticker: o.safe ?? 'CASH_USD', weight: 100 }] },
   evaluation: { frequency: 'daily' },
   signals: [
     {
       id: 'A',
       type: 'compare',
-      left: { indicator: 'price', ticker: 'AAA' },
+      left: { indicator: 'price', ticker: 'AAA', totalReturn: false },
       op: '>',
-      right: { indicator: 'sma', ticker: 'AAA', length: o.length ?? WARM_UP },
+      right: { indicator: 'sma', ticker: 'AAA', length: o.length ?? WARM_UP, totalReturn: false },
     },
   ],
   allocations: [
@@ -119,9 +122,9 @@ const switcher = {
     {
       id: 'A',
       type: 'compare',
-      left: { indicator: 'price', ticker: 'AAA' },
+      left: { indicator: 'price', ticker: 'AAA', totalReturn: false },
       op: '>',
-      right: { indicator: 'sma', ticker: 'AAA', length: WARM_UP },
+      right: { indicator: 'sma', ticker: 'AAA', length: WARM_UP, totalReturn: false },
     },
   ],
   allocations: [
@@ -233,6 +236,9 @@ const validCase = (stats: Record<string, number>, extra: Record<string, unknown>
   stats,
   ...extra,
 });
+/** A case that can never hold cash or a financed ticker: AAA in every allocation and the safe state. */
+const plainCase = (stats: Record<string, number>) =>
+  validCase(stats, { strategy: alwaysIn({ safe: 'AAA' }) });
 const run = (dir: string | undefined, on: Db = db, seriesSessions = sessions) =>
   parity(on, { dir, to: TARGET, sessions, seriesSessions });
 const STATS = { cagr: 0.1, maxDrawdown: -0.2, switches: 4 };
@@ -259,6 +265,54 @@ describe('parseCase', () => {
   ])('refuses %s', (_, extra, message) => {
     const r = parseCase(validCase(STATS, extra));
     expect('errors' in r && r.errors.join('; ')).toMatch(message);
+  });
+
+  it('refuses an indicator operand without totalReturn written out; a fixed level needs none', () => {
+    const base = alwaysIn();
+    const omitted = {
+      ...base,
+      signals: [
+        {
+          ...base.signals[0]!,
+          right: { indicator: 'sma', ticker: 'AAA', length: WARM_UP },
+        },
+        {
+          id: 'E',
+          type: 'ensemble',
+          threshold: 1,
+          members: [
+            {
+              left: { indicator: 'return', ticker: 'AAA', length: 5 },
+              op: '>',
+              right: { threshold: 0 },
+            },
+          ],
+        },
+      ],
+    };
+    const r = parseCase(validCase(STATS, { strategy: omitted }));
+    expect('errors' in r && r.errors).toEqual([
+      'strategy.signals.0.right: write totalReturn out (true or false, as the testfol signal\'s "Use total return")',
+      'strategy.signals.1.members.0.left: write totalReturn out (true or false, as the testfol signal\'s "Use total return")',
+    ]);
+    // Written out (false or true) on each indicator, none on the level: accepted.
+    const written = {
+      ...omitted,
+      signals: [
+        base.signals[0]!,
+        {
+          ...omitted.signals[1]!,
+          members: [
+            {
+              left: { indicator: 'return', ticker: 'AAA', length: 5, totalReturn: true },
+              op: '>',
+              right: { threshold: 0 },
+            },
+          ],
+        },
+      ],
+    };
+    expect('case' in parseCase(validCase(STATS, { strategy: written }))).toBe(true);
   });
 
   it('refuses stats that are missing or not as described', () => {
@@ -406,6 +460,46 @@ describe('parity on stored bars', () => {
     );
   });
 
+  it('a session in the window without a decision refuses the case, with the date and reason', async () => {
+    // docs/parity.md: Saku would hold the safe state there, while testfol errors. A one-day
+    // Parkinson volatility has no value on a day whose stored bar has no high (a field the
+    // source did not give stays missing), so that session has no decision; its bar is green.
+    const base = alwaysIn();
+    const strategy = {
+      ...base,
+      signals: [
+        ...base.signals,
+        {
+          id: 'V',
+          type: 'compare',
+          left: {
+            indicator: 'volatility',
+            ticker: 'AAA',
+            length: 1,
+            method: 'parkinson',
+            totalReturn: false,
+          },
+          op: '>',
+          right: { threshold: -1 },
+        },
+      ],
+    };
+    const e = expected();
+    const dir = casesDir({ c: validCase(e, { strategy }) });
+    const own = await seeded();
+    const [before] = await run(dir, own);
+    expect(before!.status).toBe('green');
+
+    const gap = DATES[DATES.indexOf(FROM) + 40]!;
+    await own.update(schema.bars).set({ high: null }).where(eq(schema.bars.date, gap));
+    const [r] = await run(dir, own);
+    expect(r!.status).toBe('red');
+    expect(r!.deviation).toBeUndefined();
+    expect(r!.message).toBe(
+      `c: cannot run: no decision on 1 session from ${FROM} to ${TARGET} (first ${gap}: a signal has no value that day); Saku would hold the safe state there, while testfol errors`,
+    );
+  });
+
   it('a wiped-out curve gives no CAGR or drawdown: red, cannot run', async () => {
     wipe.on = true;
     const [r] = await run(casesDir({ wiped: validCase(expected()) }));
@@ -502,16 +596,16 @@ describe('parity on stored bars', () => {
       // Read at the open of the session two after each missing one: 2, 3 and 4 business days old.
       expect(yellow!.message).toMatch(
         new RegExp(
-          `same_close \\(not achievable\\).*; cash rate 2 to 5 business days old: 3 days it is read \\(first ${DATES[g + 2]}\\)$`,
+          `same_close \\(not achievable\\).*; cash rate 2 to 5 business days behind: 3 days it is read \\(first ${DATES[g + 2]}\\)$`,
         ),
       );
 
       await dropCash(own, g + 3, 5);
       const [red] = await run(dir, own);
       expect(red!.status).toBe('red');
-      // 2 to 9 business days old from DATES[g + 2]: more than 5 from the fifth missing one on.
+      // 2 to 9 business days behind from DATES[g + 2]: more than 5 from the fifth missing one on.
       expect(red!.message).toBe(
-        `c: cannot run: the cash rate (CASH@rates) is unknown or more than 5 business days old on 4 days it is read from ${FROM} to ${TARGET} (first ${DATES[g + 6]}: last value ${DATES[g - 1]}, 6 business days behind)`,
+        `c: cannot run: the cash rate (CASH@rates) is unknown or more than 5 business days behind on 4 days it is read from ${FROM} to ${TARGET} (first ${DATES[g + 6]}: last value ${DATES[g - 1]}, 6 business days behind)`,
       );
     });
 
@@ -519,13 +613,37 @@ describe('parity on stored bars', () => {
       const own = await seeded();
       await own.delete(schema.series).where(eq(schema.series.series, 'CASH'));
       const e = expected();
-      const [plain] = await run(casesDir({ plain: validCase(e) }), own);
+      const [plain] = await run(casesDir({ plain: plainCase(e) }), own);
       expect(plain!.status).toBe('green');
       expect(plain!.message).not.toMatch(/cash/);
       // A cash calendar that does not cover the window does not matter to it either.
       const later = new Sessions({ ...sessions.calendar, validFrom: '2025-01-01' });
-      const [still] = await run(casesDir({ plain: validCase(e) }), own, later);
+      const [still] = await run(casesDir({ plain: plainCase(e) }), own, later);
       expect(still!.status).toBe('green');
+    });
+
+    it('a safe state that holds cash makes the case need the cash rate', async () => {
+      // docs/parity.md: a case that may hold cash "in an allocation or the safe state" is graded
+      // on the cash rate. alwaysIn's allocations hold only AAA; its safe state holds CASH_USD.
+      expect(usesCashRate(Strategy.parse(alwaysIn()))).toBe(true);
+      expect(usesCashRate(Strategy.parse(alwaysIn({ safe: 'AAA' })))).toBe(false);
+      expect(usesCashRate(Strategy.parse(alwaysIn({ safe: 'AAA?L=2' })))).toBe(true);
+      const own = await seeded();
+      await own.delete(schema.series).where(eq(schema.series.series, 'CASH'));
+      const e = expected();
+      const results = await run(
+        casesDir({ a_safe_cash: validCase(e), b_plain: plainCase(e) }),
+        own,
+      );
+      expect(results.map((r) => [r.caseName, r.status])).toEqual([
+        ['a_safe_cash', 'red'],
+        ['b_plain', 'green'],
+      ]);
+      expect(results[0]!.message).toMatch(
+        new RegExp(
+          `^a_safe_cash: cannot run: the cash rate .* \\(first ${FROM}: no value known\\)$`,
+        ),
+      );
     });
 
     it('no stored value refuses a case that needs one (unknown, never 0%)', async () => {
@@ -543,7 +661,7 @@ describe('parity on stored bars', () => {
       const dir = casesDir({
         a_leveraged: leveraged(),
         b_switcher: caseOf(switcher),
-        c_plain: validCase(expected()),
+        c_plain: plainCase(expected()),
       });
       const results = await run(dir, own);
       expect(results.map((r) => [r.caseName, r.status])).toEqual([

@@ -19,12 +19,14 @@ import {
   type TradingDate,
   Strategy,
   backtest,
+  comparisonsOf,
   rateReadDates,
   strategyTickers,
   evaluate,
   isTradingDate,
   parseTicker,
   readsCashRate,
+  signalTickers,
   summary,
 } from '@saku/core';
 import { type CheckResult, MAX_STALE_DAYS, type Sessions, seriesHealthAtOpen } from '@saku/data';
@@ -102,6 +104,22 @@ export function parseCase(raw: unknown): { case: ParityCase } | { errors: string
         errors.push(`strategy: ${t} is a simulated history; use the real ticker (SPY, not SPYSIM)`);
       }
     }
+    // docs/parity.md "A case": every indicator operand writes `totalReturn` out, since an omitted
+    // one reads the plain price while testfol's "Use total return" is a setting of each signal; a
+    // fixed level (threshold) has none (the schema refuses one there), and a holding is no operand.
+    strategy.signals.forEach((s, i) => {
+      comparisonsOf(s).forEach((c, j) => {
+        for (const side of ['left', 'right'] as const) {
+          const o = c[side];
+          if ('indicator' in o && o.totalReturn === undefined) {
+            const where = s.type === 'compare' ? `${side}` : `members.${j}.${side}`;
+            errors.push(
+              `strategy.signals.${i}.${where}: write totalReturn out (true or false, as the testfol signal's "Use total return")`,
+            );
+          }
+        }
+      });
+    });
   }
 
   const date = (key: 'from' | 'to') => {
@@ -216,9 +234,15 @@ interface WindowHealth {
   yellow: TradingDate[];
 }
 
-/** A strategy that can hold cash or a financed holding (the backtest holds allocations only). */
+/**
+ * A strategy that can hold cash or a financed holding, in an allocation or its safe state
+ * (docs/parity.md "How Saku computes the case": the backtest holds the safe state on a session
+ * without a decision, so its holdings may read the cash rate too).
+ */
 export const usesCashRate = (strategy: Strategy) =>
-  strategy.allocations.some((a) => a.holdings.some((h) => readsCashRate(h.ticker)));
+  [...strategy.allocations.flatMap((a) => a.holdings), ...strategy.safeState.holdings].some((h) =>
+    readsCashRate(h.ticker),
+  );
 
 /** The cash rate's freshness over the days a case's backtest may read it (`cashRateDays`). */
 interface CashHealth {
@@ -294,7 +318,8 @@ export function cashHealth(
  * session of `sessions` without a stored bar, refuses the case; yellow days are computed and
  * counted in the message, the status still follows the tolerances.
  *
- * A case whose holdings read the cash rate (`usesCashRate`) is graded on it too, on every day
+ * A case whose holdings (an allocation's or the safe state's) read the cash rate (`usesCashRate`)
+ * is graded on it too, on every day
  * from `from` to `to` the backtest may read it on (`cashRateDays`: decision days, sessions and
  * covered days between them; the indicators and bands never read it, so warm-up days are not
  * graded): no cash source, no value,
@@ -405,6 +430,36 @@ export async function parity(
         refuse(`first decision ${start} is after from ${c.from}; warm-up not covered`);
         continue;
       }
+      // docs/parity.md "How Saku computes the case" (requirements 05 "Deviation from testfol"): a
+      // session from `from` to `to` without a decision refuses the case, since Saku would hold
+      // the safe state there while testfol errors. The sessions are the calendar's and every
+      // stored bar's date of a ticker it reads (the backtest's sessions), so neither is missed.
+      // canonicalBars already drops bars on closed days and the health check above refuses a
+      // session without a bar, so the "no stored bar" reason below is defence in depth: no test
+      // reaches it today.
+      const decided = new Set(days.map((d) => d.date));
+      const undecided = [
+        ...new Set([
+          ...o.sessions.between(c.from, c.to),
+          ...deps.flatMap((t) => rows[t]!.map((r) => r.date)),
+        ]),
+      ]
+        .filter((d) => d >= c.from && d <= c.to && !decided.has(d))
+        .sort();
+      if (undecided.length > 0) {
+        const first = undecided[0]!;
+        const noBar = signalTickers(c.strategy).filter(
+          (t) => !rows[t]!.some((r) => r.date === first),
+        );
+        const why =
+          noBar.length > 0
+            ? `no stored bar for ${noBar.join(', ')}`
+            : 'a signal has no value that day';
+        refuse(
+          `no decision on ${undecided.length} ${undecided.length === 1 ? 'session' : 'sessions'} from ${c.from} to ${c.to} (first ${first}: ${why}); Saku would hold the safe state there, while testfol errors`,
+        );
+        continue;
+      }
       if (end !== c.to) {
         refuse(`no decision on ${c.to} (the last is ${end}); to must be a stored trading day`);
         continue;
@@ -421,7 +476,7 @@ export async function parity(
         if (h.bad.length > 0) {
           const first = h.bad[0]!;
           refuse(
-            `the cash rate (${cash.series}@${cash.source}) is unknown or more than ${MAX_STALE_DAYS} business days old on ${h.bad.length} days it is read from ${start} to ${end} (first ${first.date}: ${first.why})`,
+            `the cash rate (${cash.series}@${cash.source}) is unknown or more than ${MAX_STALE_DAYS} business days behind on ${h.bad.length} days it is read from ${start} to ${end} (first ${first.date}: ${first.why})`,
           );
           continue;
         }
@@ -456,7 +511,7 @@ export async function parity(
           ? `; yellow days (warm-up days count): ${yellow.map((h) => `${h.ticker} ${h.yellow.length} (first ${h.yellow[0]})`).join(', ')}`
           : '') +
         (cashYellow.length
-          ? `; cash rate 2 to ${MAX_STALE_DAYS} business days old: ${cashYellow.length} days it is read (first ${cashYellow[0]})`
+          ? `; cash rate 2 to ${MAX_STALE_DAYS} business days behind: ${cashYellow.length} days it is read (first ${cashYellow[0]})`
           : '');
       out.push(
         result(
