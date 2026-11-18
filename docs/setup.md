@@ -121,8 +121,7 @@ rate (unknown, never a guess).
 strategy, or `DEPOSIT` for the deposit rate; weights add up to 100), `feePctPerYear` (decimal text,
 the fee of the fund the benchmark models, percent a year) and `account` (an account type key of
 the install's tax regime: requirements 01 assume index benchmarks in the regime's best
-tax-advantaged account). Start from `templates/benchmarks/example.json` (made-up compositions,
-all in `taxable`), then `pnpm plugins benchmarks <your file>`. A benchmark's name is the text
+tax-advantaged account). Start from `templates/benchmarks/example.json` (made-up compositions and fees, all in `taxable`), then `pnpm plugins benchmarks <your file>`. A benchmark's name is the text
 `benchmarks.<id>` in `packages/content` when there is one (a generic name such as "US stocks");
 otherwise its id is shown. Wherever a benchmark is shown, what it holds is shown next to its name
 (`US stocks (SPY 100%)`). A benchmark whose account type the install's regime does not define is
