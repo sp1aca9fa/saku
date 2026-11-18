@@ -17,6 +17,7 @@ import { canonicalJson } from '../canonical';
 import type { RawBar } from '../domain';
 import { backtest } from './backtest';
 import { evaluate } from './engine';
+import { CURRENT_MODEL, LEGACY_MODEL } from './engine-model';
 import { parseStoredStrategy } from './schema';
 
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'replay-legacy.json');
@@ -207,5 +208,34 @@ describe('replay of a version stored without a model (version freeze)', () => {
     expect(want.points.some((p) => !p.decided)).toBe(true);
     expect(JSON.parse(text)).toEqual(want);
     expect(text).toBe(stored);
+  });
+});
+
+// Beside the replay (its fixture and pinned sha256 untouched): a version stored the same way
+// whose percent band sits where the data moves (`calm` at volatility < 22 with t 2: relative
+// 22 +- 0.44 under LEGACY, 20 to 24 points under CURRENT) has other signals and allocations under
+// the current model, so reading a stored version under the current model would show here. (At
+// the replay's own level 30 the volatility stays far below both bands, so the two agree.)
+describe('a stored version under the current model', () => {
+  it('reads LEGACY, and the current model would change its days', () => {
+    const written = structuredClone(LEGACY_STORED);
+    const calm = written.signals[1]!;
+    if (calm.type !== 'compare' || !calm.right || !('threshold' in calm.right)) {
+      throw new Error('the replay strategy changed: calm is no longer a level comparison');
+    }
+    calm.right.threshold = 22;
+    const strategy = parseStoredStrategy(written, 0).data!;
+    expect(strategy.model).toEqual(LEGACY_MODEL);
+    expect(CURRENT_MODEL.bands).not.toBe(LEGACY_MODEL.bands);
+    const { bars } = replayInputs();
+    const legacy = evaluate(strategy, bars);
+    const current = evaluate({ ...strategy, model: CURRENT_MODEL }, bars);
+    expect(current.map((d) => d.date)).toEqual(legacy.map((d) => d.date));
+    expect(current.map((d) => d.signals.calm)).not.toEqual(legacy.map((d) => d.signals.calm));
+    expect(current.map((d) => d.allocation)).not.toEqual(legacy.map((d) => d.allocation));
+    // The comparisons without a percent operand keep relative bands under both models.
+    expect(current.map((d) => d.signals.trend)).toEqual(legacy.map((d) => d.signals.trend));
+    // The replay's own strategy is unchanged by this test.
+    expect(LEGACY_STORED.signals[1]).toMatchObject({ right: { threshold: 30 } });
   });
 });

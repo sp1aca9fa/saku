@@ -28,6 +28,7 @@ import type { RefProjectionInput } from '@saku/reference';
 import { describe, expect, it } from 'vitest';
 import crisisTemplate from '../../../../templates/crises/us-equity.json';
 import type { RawBar } from '../domain';
+import { comparisonRefusalsOf } from '../strategy/refusals';
 import { Strategy } from '../strategy/schema';
 import type { EquitySample } from './metrics';
 import { normalCdf, normalQuantile } from './normal';
@@ -1135,7 +1136,7 @@ const SWEEP_BASE = Strategy.parse({
     {
       id: 'calm',
       type: 'compare',
-      left: { indicator: 'volatility', ticker: 'X', length: 20 },
+      left: { indicator: 'volatility', ticker: 'X', length: 20, totalReturn: false },
       op: '<',
       right: { threshold: 30 },
     },
@@ -1158,17 +1159,24 @@ const SWEEP_PARAMETERS: SweepParameter[] = [
   },
   { paths: [['allocations', 0, 'holdings', 0, 'ticker']], values: ['X', 'Y'] },
   { paths: [['name']], values: ['A', ''] },
+  // A points band of 31 on `volatility < 30` (or 10, 20) has its lower edge at 0 or below: the
+  // variant is refused by strategy check (pointsVolatilityEdge) and kept with its error.
+  { paths: [['signals', 1, 'tolerancePct']], values: [0, 31] },
 ];
 
 describe('parameter sweep: core vs reference', () => {
-  // A variant is validated as written (`Strategy` refuses a `model` key) and keeps the base's
-  // model (docs/indicators.md "Version freeze"; core `sweepVariants`).
+  // A variant is validated as written (`Strategy` refuses a `model` key), keeps the base's model
+  // (docs/indicators.md "Version freeze"; core `sweepVariants`) and is checked by strategy check's
+  // comparison refusals under that model (docs/analytics.md "Parameter sweep"). The reference driver takes
+  // validation as the caller's function, so the harness supplies core's parse and refusals.
   const validate = (s: unknown) => {
     const { model, ...written } = s as Strategy;
     const r = Strategy.safeParse(written);
-    return r.success
-      ? { ok: true as const, strategy: { ...r.data, model } }
-      : { ok: false as const, error: 'invalid' };
+    if (!r.success) return { ok: false as const, error: 'invalid' };
+    const variant = { ...r.data, model };
+    return comparisonRefusalsOf(variant).length === 0
+      ? { ok: true as const, strategy: variant }
+      : { ok: false as const, error: 'refused' };
   };
   /** A cheap evaluation that depends on the whole variant. */
   const evaluate = (s: Strategy) => JSON.stringify(s).length;

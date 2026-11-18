@@ -58,29 +58,47 @@
 //   = v, drawdown(1) = v / v - 1 = 0). When the comparison as written fires none of these rules but
 //   the read one does, it is refused as lengthOne (naming each length-1 operand) instead of the
 //   rule's own code, whose reason would not match what is written. The other rules (the omitted
-//   totalReturn, C26, points bands, band100) read the operands as written: a drawdown(1) is still a
-//   percent-unit operand.
+//   totalReturn, C26, the points edges, band100) read the operands as written: a drawdown(1) is
+//   still a percent-unit operand.
 // - drawdownEdge, volatilityEdge: a drawdown is <= 0 and a volatility >= 0, so a drawdown against
 //   a level of 0 or above, or a volatility against a level of 0 or below, is never crossed. Either
-//   side may hold the level. Only the tolerance 0 parts of the doc's rules: a tolerance on these is
-//   refused below until points bands are built, when the points parts (level + t >= 0, level - t
-//   <= 0) are to be added.
+//   side may hold the level. These are the tolerance 0 parts; the points edges below add t.
 // - belowFloor: a drawdown or a return is above -100 (each gives no value when a value it reads is
 //   not positive), so against a level of -100 or below it never changes.
-// - pointsBandNotBuilt (requirements 05 "Tolerance semantics", decisions log 2026-11-18 C39, C57):
-//   a tolerance on a comparison where either side is a percent-unit indicator is in percentage
-//   points, but the engine builds every band relative to the reference (engine.ts `compareStep`),
-//   so such a strategy would read differently once points bands are built. Refused until then.
+// - The points edges (requirements 05 "Tolerance semantics", docs/indicators.md "Fixed levels";
+//   decisions log 2026-11-18 points-bands build): under `bands: points` a tolerance t (0
+//   included) on a comparison with a percent-unit operand (engine-model POINTS_UNITS) is a band of t percentage
+//   points around the level (engine.ts `pointsStep`), from level - t to level + t on the
+//   indicator's scale, whichever side holds the level and for either operator. A crossing must
+//   clear the edge by more than the tie room w = 1e-9 x max(t, |level|) (at least 1e-9 at an edge
+//   of exactly 0), so an edge within w of a bound the indicator never passes makes the state never
+//   change, or change at most once: `pointsDrawdownEdge`, a drawdown with level + t >= -w;
+//   `pointsVolatilityEdge`, a volatility with level - t <= w; `pointsBelowFloor`, a drawdown or a
+//   return with level - t <= -100 + w. Levels and t are summed exactly on each number's shortest
+//   round-trip decimal (`exactSign` on `String(x)`, what the canonical registration text
+//   stores; a float64 sum could round across the bound), w is computed in float64 and enters the
+//   exact sum as its own shortest decimal. Not reported where its tolerance 0 rule
+//   (drawdownEdge, volatilityEdge, belowFloor for the same indicator) already refuses the same
+//   comparison.
+// - pointsBandTooWide (same sources): a drawdown against a drawdown or a return keeps d = left -
+//   right within 100 of 0 on one side (a drawdown is in (-100, 0], a return above -100), so a
+//   points band of t >= 100 - 1e-7 (100 less the widest tie room there) has an edge that is never
+//   crossed. Either side, either operator.
+// - relativePercentBand (docs/analytics.md "Parameter sweep"): under `bands: relative` (the legacy
+//   model, read only for a stored version or a sweep of one) a tolerance t > 0 on a comparison
+//   with a percent-unit operand is refused: such a band was never registrable (it was refused
+//   until points bands were built), so a sweep variant writing one is refused too.
 // - band100 (docs/indicators.md "compare"): a relative band of 100% or more has an edge at 0 or
 //   beyond (ref x (1 - t/100) <= 0 for a positive reference), which a price-type value never
-//   crosses. Only on comparisons with no percent-unit operand (the others have points bands,
-//   refused above while not built).
+//   crosses. Only on comparisons with no percent-unit operand (the others have points bands).
 //
 // Not here: the drawdown breaker (C69) and delays have no field in the schema yet, so a strategy
 // writing one is refused at parse as an unknown key. C57's buffer limits were settled as no
 // refusal (decisions log 2026-11-18, C39 and C57: no tolerance is refused for its reference's
 // sign).
 import { mayHoldCashBase } from './backtest';
+import { NEAR_TIE } from './engine';
+import { type EngineModel, POINTS_UNITS, requireModel, unknownModelValue } from './engine-model';
 import {
   type Comparison,
   type Operand,
@@ -114,7 +132,11 @@ export type RefusalCode =
   | 'drawdownEdge'
   | 'volatilityEdge'
   | 'belowFloor'
-  | 'pointsBandNotBuilt'
+  | 'pointsDrawdownEdge'
+  | 'pointsVolatilityEdge'
+  | 'pointsBelowFloor'
+  | 'pointsBandTooWide'
+  | 'relativePercentBand'
   | 'band100';
 
 /** One refusal: its code (the content key under `strategyCheck`), where it is, and its values. */
@@ -133,6 +155,9 @@ const isPriceType = (o: Operand): o is Indicator =>
   isIndicator(o) && PRICE_LEVELS.includes(o.indicator);
 const isPercent = (o: Operand): o is Indicator =>
   isIndicator(o) && PERCENTAGES.includes(o.indicator);
+/** A percent-unit operand of `bands: points` (its own set, never schema PERCENTAGES). */
+const isPointsUnit = (o: Operand): o is Indicator =>
+  isIndicator(o) && POINTS_UNITS.includes(o.indicator);
 /** Total return only when written as true; an omitted value reads the plain price (schema). */
 const readsTotalReturn = (o: Indicator) => o.totalReturn === true;
 const lengthOf = (o: Indicator): number | undefined => ('length' in o ? o.length : undefined);
@@ -270,8 +295,91 @@ function neverChanges(left: Operand, right: Operand): Found[] {
   return out;
 }
 
+/**
+ * A finite number's shortest round-trip decimal text (what a strategy file holds once read, and
+ * what the canonical registration text writes) as an exact m x 10^e, m a whole number.
+ */
+function exactDecimal(x: number): { m: bigint; e: number } {
+  const parts = Number.isFinite(x)
+    ? /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(x))
+    : null;
+  if (!parts) throw new Error(`Not a finite decimal: ${String(x)}.`);
+  const [, sign = '', whole = '', fraction = '', exponent = '0'] = parts;
+  return { m: BigInt(`${sign}${whole}${fraction}`), e: Number(exponent) - fraction.length };
+}
+
+/** The sign of the exact sum of the numbers' written decimals (never a float64 sum). */
+function exactSign(...xs: number[]): -1 | 0 | 1 {
+  const ds = xs.map(exactDecimal);
+  const e = Math.min(...ds.map((d) => d.e));
+  const sum = ds.reduce((acc, d) => acc + d.m * 10n ** BigInt(d.e - e), 0n);
+  return sum > 0n ? 1 : sum < 0n ? -1 : 0;
+}
+
+/** The tie room of a points band at an edge (engine.ts `pointsStep`), in float64. */
+function tieRoom(t: number, level: number, edgeIsZero: boolean): number {
+  const w = NEAR_TIE * Math.max(t, Math.abs(level));
+  return edgeIsZero ? Math.max(w, NEAR_TIE) : w;
+}
+
+/**
+ * The points edges and pointsBandTooWide (header) of one comparison with a tolerance t (0 included) under
+ * `bands: points`, as written (either side may hold the level). `plain` is what the never-change
+ * rules found, so a comparison its tolerance 0 rule refuses is not reported twice.
+ */
+function pointsEdges(left: Operand, right: Operand, t: number, plain: Found[]): Found[] {
+  const out: Found[] = [];
+  const levelAgainst = (indicator: string): number | undefined => {
+    if (isIndicator(left) && left.indicator === indicator && isLevel(right)) return right.threshold;
+    if (isIndicator(right) && right.indicator === indicator && isLevel(left)) return left.threshold;
+    return undefined;
+  };
+  const has = (code: RefusalCode, indicator?: string) =>
+    plain.some(
+      (f) => f.code === code && (indicator === undefined || f.values.indicator === indicator),
+    );
+  const dd = levelAgainst('drawdown');
+  if (dd !== undefined && !has('drawdownEdge')) {
+    // The upper edge level + t, refused when level + t + w >= 0.
+    const w = tieRoom(t, dd, exactSign(dd, t) === 0);
+    if (exactSign(dd, t, w) >= 0) {
+      out.push({ code: 'pointsDrawdownEdge', values: { level: dd, tolerance: t } });
+    }
+  }
+  const vol = levelAgainst('volatility');
+  if (vol !== undefined && !has('volatilityEdge')) {
+    // The lower edge level - t, refused when level - t - w <= 0.
+    const w = tieRoom(t, vol, exactSign(vol, -t) === 0);
+    if (exactSign(vol, -t, -w) <= 0) {
+      out.push({ code: 'pointsVolatilityEdge', values: { level: vol, tolerance: t } });
+    }
+  }
+  for (const indicator of ['drawdown', 'return']) {
+    const level = levelAgainst(indicator);
+    if (level === undefined || has('belowFloor', indicator)) continue;
+    // The lower edge level - t, refused when level - t + 100 - w <= 0.
+    const w = tieRoom(t, level, exactSign(level, -t) === 0);
+    if (exactSign(level, -t, 100, -w) <= 0) {
+      out.push({ code: 'pointsBelowFloor', values: { indicator, level, tolerance: t } });
+    }
+  }
+  const bounded = (a: Operand, b: Operand) =>
+    isIndicator(a) &&
+    a.indicator === 'drawdown' &&
+    isIndicator(b) &&
+    (b.indicator === 'drawdown' || b.indicator === 'return');
+  if ((bounded(left, right) || bounded(right, left)) && exactSign(t, -100, 1e-7) >= 0) {
+    out.push({ code: 'pointsBandTooWide', values: { tolerance: t } });
+  }
+  return out;
+}
+
 /** The refusals of one comparison, in rule order. */
-function comparisonRefusals(c: Comparison, path: (string | number)[]): Refusal[] {
+function comparisonRefusals(
+  c: Comparison,
+  path: (string | number)[],
+  bands: EngineModel['bands'],
+): Refusal[] {
   const out: Refusal[] = [];
   const add = (code: RefusalCode, values: Refusal['values'] = {}, at = path) =>
     out.push({ code, path: at, values });
@@ -307,16 +415,31 @@ function comparisonRefusals(c: Comparison, path: (string | number)[]): Refusal[]
     }
   }
 
+  // The band rules, by the model's band mode (docs/indicators.md "Version freeze").
   const t = c.tolerancePct;
-  const percentOperand = isPercent(left) || isPercent(right);
-  if (percentOperand && t > 0) add('pointsBandNotBuilt', { tolerance: t });
+  const percentOperand = isPointsUnit(left) || isPointsUnit(right);
+  if (percentOperand) {
+    switch (bands) {
+      case 'points':
+        // At any t, 0 included: at t 0 the tie room alone can keep an edge from being crossed.
+        for (const f of pointsEdges(left, right, t, written)) add(f.code, f.values);
+        break;
+      case 'relative':
+        if (t > 0) add('relativePercentBand', { tolerance: t });
+        break;
+      default:
+        unknownModelValue('bands', bands);
+    }
+  }
   if (!percentOperand && t >= 100) add('band100', { tolerance: t });
   return out;
 }
 
 /**
  * Every refusal of a parsed strategy (none: check and registration may go on to their other
- * rules). Pure: the same definition always gives the same list, in file order.
+ * rules), read under the engine model it carries (a parsed draft or file carries CURRENT_MODEL,
+ * so check and registration read points bands; a sweep variant carries its base's). Pure: the
+ * same definition always gives the same list, in file order.
  */
 export function strategyRefusals(s: Strategy): Refusal[] {
   const out: Refusal[] = [];
@@ -324,6 +447,16 @@ export function strategyRefusals(s: Strategy): Refusal[] {
     out.push({ code: 'account', path: ['account'], values: { account: s.account } });
   }
   if (mayHoldCashBase(s)) out.push({ code: 'cashBase', path: [], values: {} });
-  for (const { c, path } of comparisonsWithPaths(s)) out.push(...comparisonRefusals(c, path));
+  out.push(...comparisonRefusalsOf(s));
   return out;
+}
+
+/**
+ * Only the comparison refusals of a parsed strategy ("Fixed levels" and the band rules, read under
+ * the engine model it carries), without the registration-only gates (account, cashBase): what a
+ * sweep variant is checked by (docs/analytics.md "Parameter sweep"). In file order.
+ */
+export function comparisonRefusalsOf(s: Strategy): Refusal[] {
+  const bands = requireModel(s, 'comparisonRefusalsOf').bands;
+  return comparisonsWithPaths(s).flatMap(({ c, path }) => comparisonRefusals(c, path, bands));
 }

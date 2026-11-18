@@ -1,5 +1,11 @@
 // Layer E on stored data: core vs reference and incremental vs full over the canonical bars.
-import { CURRENT_MODEL, LEGACY_MODEL, type RawBar } from '@saku/core';
+import {
+  CURRENT_MODEL,
+  LEGACY_MODEL,
+  type RawBar,
+  evaluate,
+  parseStoredStrategy,
+} from '@saku/core';
 import { Sessions } from '@saku/data';
 import { createUser, registerVersion, schema, setSetting, storeFx, upsertSymbols } from '@saku/db';
 import { storeRawVersion, testDb, testVersion } from '@saku/db/testing';
@@ -25,24 +31,13 @@ vi.mock('@saku/reference', async (load) => {
     refReadModel: (...args: Parameters<typeof actual.refReadModel>) => {
       const read = actual.refReadModel(...args);
       if (!('model' in read)) return read;
-      if (reference.otherModel) return { model: { ...read.model, bands: 'points' as never } };
+      if (reference.otherModel) {
+        const bands = read.model.bands === 'points' ? 'relative' : 'points';
+        return { model: { ...read.model, bands } };
+      }
       // A key core's model does not have (as a reference a key set ahead would read).
       if (reference.extraKey) return { model: { ...read.model, floor: 'none' } as never };
       return read;
-    },
-  };
-});
-// Core's current model replaced by one that differs from the legacy model (in this build the two
-// have the same values): a version stored before the freeze must still read the legacy model,
-// which the reference reads too (docs/indicators.md "Version freeze", *No `model`*).
-const core = vi.hoisted(() => ({ otherCurrent: false }));
-vi.mock('../../../core/src/strategy/engine-model', async (load) => {
-  const actual = await load<typeof import('../../../core/src/strategy/engine-model')>();
-  const other = Object.freeze({ ...actual.CURRENT_MODEL, bands: 'points' as never });
-  return {
-    ...actual,
-    get CURRENT_MODEL() {
-      return core.otherCurrent ? other : actual.CURRENT_MODEL;
     },
   };
 });
@@ -50,7 +45,6 @@ afterEach(() => {
   reference.flip = false;
   reference.otherModel = false;
   reference.extraKey = false;
-  core.otherCurrent = false;
 });
 
 /** A stored strategy with its model left out (a version stored with none). */
@@ -132,6 +126,20 @@ async function setup(o: { cash?: boolean; legacy?: boolean } = {}) {
     ],
   };
   if (o.legacy) {
+    // A percent band whose states differ between the models (drawdown > -20, t 2: relative
+    // -20 +- 0.4 under LEGACY, -22 to -18 points under CURRENT), so reading a stored legacy
+    // version under the current model would change its days.
+    definition.signals.push({
+      id: 'D',
+      type: 'compare',
+      left: { indicator: 'drawdown', ticker: 'AAA', totalReturn: false },
+      op: '>',
+      right: { threshold: -20 },
+      tolerancePct: 2,
+    } as never);
+    definition.allocations[0]!.when = { all: ['A', 'D'] };
+  }
+  if (o.legacy) {
     await storeRawVersion(db, {
       modelKeys: 0,
       ownerId: owner,
@@ -168,7 +176,7 @@ async function setup(o: { cash?: boolean; legacy?: boolean } = {}) {
       code: 'test',
     },
   );
-  return { db, ok: r.ok, owner };
+  return { db, ok: r.ok, owner, definition };
 }
 
 describe('integrity (layer E)', () => {
@@ -193,13 +201,23 @@ describe('integrity (layer E)', () => {
     ]);
   });
 
+  // The build's current model differs from the legacy one (points bands): a version stored before
+  // the freeze still reads the legacy model, which the reference reads too (docs/indicators.md
+  // "Version freeze", *No `model`*).
   it('a version stored before the freeze is green under a current model that differs', async () => {
-    const { db, ok } = await setup({ legacy: true });
+    const { db, ok, definition } = await setup({ legacy: true });
     expect(ok).toBe(true);
-    core.otherCurrent = true;
-    // The mock took effect: the current model, as the integrity module reads it, is not LEGACY.
     expect(CURRENT_MODEL.bands).toBe('points');
     expect(CURRENT_MODEL).not.toEqual(LEGACY_MODEL);
+    // The stored strategy's days differ between the two models (its percent band), so a green
+    // check here means both core and the reference read it as LEGACY.
+    const stored = parseStoredStrategy(structuredClone(definition), 0).data!;
+    expect(stored.model).toEqual(LEGACY_MODEL);
+    const bars = { AAA: await source('p').fetchBars('AAA', DATES[0]!, TARGET, undefined as never) };
+    const legacyDays = evaluate(stored, bars).map((d) => d.signals.D);
+    const currentDays = evaluate({ ...stored, model: CURRENT_MODEL }, bars).map((d) => d.signals.D);
+    expect(legacyDays).toHaveLength(currentDays.length);
+    expect(legacyDays).not.toEqual(currentDays);
     const results = await integrity(db, { to: TARGET, sessions });
     expect(results.map((r) => [r.check, r.status, r.message])).toEqual([
       ['core_vs_reference', 'green', expect.anything()],
@@ -212,7 +230,7 @@ describe('integrity (layer E)', () => {
     reference.otherModel = true;
     const [ref, inc] = await integrity(db, { to: TARGET, sessions });
     expect(ref).toMatchObject({ check: 'core_vs_reference', status: 'red' });
-    expect(ref!.message).toMatch(/model differs \(core bands relative, .*; reference bands points/);
+    expect(ref!.message).toMatch(/model differs \(core bands points, .*; reference bands relative/);
     expect(inc).toMatchObject({ check: 'incremental_vs_full', status: 'green' });
   });
 
@@ -222,8 +240,8 @@ describe('integrity (layer E)', () => {
     const [ref] = await integrity(db, { to: TARGET, sessions });
     expect(ref).toMatchObject({ check: 'core_vs_reference', status: 'red' });
     expect(ref!.message).toContain(
-      'model differs (core bands relative, floor (none), rebalance drift, synthetic saku-v0, ' +
-        'totalReturnBasis first-day; reference bands relative, floor none, rebalance drift, ' +
+      'model differs (core bands points, floor (none), rebalance drift, synthetic saku-v0, ' +
+        'totalReturnBasis first-day; reference bands points, floor none, rebalance drift, ' +
         'synthetic saku-v0, totalReturnBasis first-day)',
     );
   });

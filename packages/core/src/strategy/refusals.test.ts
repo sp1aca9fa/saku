@@ -1,8 +1,9 @@
 // Strategy check refusals (refusals.ts): each rule refuses at check, the strategy still parses
 // (as written and as stored), and its nearest allowed neighbor is not refused.
 import { describe, expect, it } from 'vitest';
-import { compareStep } from './engine';
-import { type RefusalCode, strategyRefusals } from './refusals';
+import { compareStep, pointsPairStep } from './engine';
+import { LEGACY_MODEL } from './engine-model';
+import { type RefusalCode, comparisonRefusalsOf, strategyRefusals } from './refusals';
 import { Strategy, parseStoredStrategy } from './schema';
 
 const tr = (o: Record<string, unknown>) => ({ ticker: 'AAA', totalReturn: true, ...o });
@@ -152,45 +153,241 @@ const REFUSED: [string, unknown, RefusalCode[]][] = [
     withCompare({ left: level(-150), right: tr({ indicator: 'return', length: 5 }) }),
     ['belowFloor'],
   ],
-  // A tolerance on a percent-unit comparison: points bands not built (the engine's is relative).
+  // Points bands with an edge the indicator never crosses (requirements 05 "Tolerance
+  // semantics"): at each boundary, for `>` and `<`, the level on either side.
   [
-    'a volatility below 20 with a tolerance of 25 (an edge a points band would cross)',
+    'a volatility below 20 with a tolerance of 25 (lower edge -5)',
     withCompare({
       left: tr({ indicator: 'volatility', length: 20 }),
       op: '<',
       right: level(20),
       tolerancePct: 25,
     }),
-    ['pointsBandNotBuilt'],
+    ['pointsVolatilityEdge'],
   ],
   [
-    'a drawdown below -5 with a tolerance of 10',
+    'a volatility above 1 with a tolerance of 1 (lower edge exactly 0)',
+    withCompare({
+      left: tr({ indicator: 'volatility', length: 20 }),
+      right: level(1),
+      tolerancePct: 1,
+    }),
+    ['pointsVolatilityEdge'],
+  ],
+  [
+    'a level of 25 above a volatility with a tolerance of 25, the level on the left',
+    withCompare({
+      left: level(25),
+      right: tr({ indicator: 'volatility', length: 20 }),
+      tolerancePct: 25,
+    }),
+    ['pointsVolatilityEdge'],
+  ],
+  [
+    'a drawdown below -5 with a tolerance of 10 (upper edge 5)',
     withCompare({
       left: tr({ indicator: 'drawdown' }),
       op: '<',
       right: level(-5),
       tolerancePct: 10,
     }),
-    ['pointsBandNotBuilt'],
+    ['pointsDrawdownEdge'],
   ],
   [
-    "two funds' returns with a tolerance of 100: points, not band100",
+    'a drawdown above -3 with a tolerance of 3 (upper edge exactly 0)',
+    withCompare({ left: tr({ indicator: 'drawdown' }), right: level(-3), tolerancePct: 3 }),
+    ['pointsDrawdownEdge'],
+  ],
+  [
+    'a level of -0.3 below a drawdown with a tolerance of 0.3, the level on the left',
+    withCompare({
+      left: level(-0.3),
+      op: '<',
+      right: tr({ indicator: 'drawdown', length: 20 }),
+      tolerancePct: 0.3,
+    }),
+    ['pointsDrawdownEdge'],
+  ],
+  [
+    'a return above -95 with a tolerance of 5 (lower edge exactly -100)',
     withCompare({
       left: tr({ indicator: 'return', length: 5 }),
-      right: tr({ indicator: 'return', ticker: 'BBB', length: 5 }),
+      right: level(-95),
+      tolerancePct: 5,
+    }),
+    ['pointsBelowFloor'],
+  ],
+  [
+    'a level of -90 below a drawdown with a tolerance of 10, the level on the left',
+    withCompare({
+      left: level(-90),
+      op: '<',
+      right: tr({ indicator: 'drawdown' }),
+      tolerancePct: 10,
+    }),
+    ['pointsBelowFloor'],
+  ],
+  [
+    'a return against -95.433 with a tolerance of 4.567: exactly -100 on the written decimals',
+    withCompare({
+      left: tr({ indicator: 'return', length: 5 }),
+      op: '<',
+      right: level(-95.433),
+      tolerancePct: 4.567,
+    }),
+    ['pointsBelowFloor'],
+  ],
+  [
+    // In float64 -95.43299999999999 - 4.567 rounds to -100; the written decimals give
+    // -99.99999999999999, which is within the tie room (about 9.5e-8) of -100.
+    'a return against -95.43299999999999 with a tolerance of 4.567: within the tie room of -100',
+    withCompare({
+      left: tr({ indicator: 'return', length: 5 }),
+      right: level(-95.43299999999999),
+      tolerancePct: 4.567,
+    }),
+    ['pointsBelowFloor'],
+  ],
+  // The points edges apply at any t, 0 included (requirements 05 "Tolerance semantics"): at t 0
+  // the tie room 1e-9 x 99.99999995 alone keeps the edge from being crossed.
+  [
+    'a return above -99.99999995 with a tolerance of 0 (within the tie room of -100)',
+    withCompare({ left: tr({ indicator: 'return', length: 20 }), right: level(-99.99999995) }),
+    ['pointsBelowFloor'],
+  ],
+  [
+    'a level of -99.99999995 below a drawdown with a tolerance of 0',
+    withCompare({ left: level(-99.99999995), op: '<', right: tr({ indicator: 'drawdown' }) }),
+    ['pointsBelowFloor'],
+  ],
+  // Its own tolerance 0 rule already refuses it: only that code.
+  [
+    'a return above -100 with a tolerance of 0: belowFloor only',
+    withCompare({ left: tr({ indicator: 'return', length: 20 }), right: level(-100) }),
+    ['belowFloor'],
+  ],
+  // At and inside the tie room w = 1e-9 x max(t, |level|) of each bound: a crossing must clear
+  // the edge by more than w (requirements 05 "Tolerance semantics").
+  [
+    'a drawdown above -3 with a tolerance of 2.999999997 (the edge -3e-9, at the room)',
+    withCompare({
+      left: tr({ indicator: 'drawdown' }),
+      right: level(-3),
+      tolerancePct: 2.999999997,
+    }),
+    ['pointsDrawdownEdge'],
+  ],
+  [
+    'a level of -3 below a drawdown with a tolerance of 2.999999998 (inside the room)',
+    withCompare({
+      left: level(-3),
+      op: '<',
+      right: tr({ indicator: 'drawdown' }),
+      tolerancePct: 2.999999998,
+    }),
+    ['pointsDrawdownEdge'],
+  ],
+  [
+    'a level of 1 above a volatility with a tolerance of 0.999999999 (the edge 1e-9, at the room)',
+    withCompare({
+      left: level(1),
+      right: tr({ indicator: 'volatility', length: 20 }),
+      tolerancePct: 0.999999999,
+    }),
+    ['pointsVolatilityEdge'],
+  ],
+  [
+    'a volatility below 1 with a tolerance of 0.9999999995 (inside the room)',
+    withCompare({
+      left: tr({ indicator: 'volatility', length: 20 }),
+      op: '<',
+      right: level(1),
+      tolerancePct: 0.9999999995,
+    }),
+    ['pointsVolatilityEdge'],
+  ],
+  [
+    'a return above -95 with a tolerance of 4.999999905 (the edge -100 + 9.5e-8, at the room)',
+    withCompare({
+      left: tr({ indicator: 'return', length: 5 }),
+      right: level(-95),
+      tolerancePct: 4.999999905,
+    }),
+    ['pointsBelowFloor'],
+  ],
+  [
+    'a level of -95 below a drawdown with a tolerance of 4.99999995 (inside the room)',
+    withCompare({
+      left: level(-95),
+      op: '<',
+      right: tr({ indicator: 'drawdown' }),
+      tolerancePct: 4.99999995,
+    }),
+    ['pointsBelowFloor'],
+  ],
+  // A drawdown against a drawdown or a return: d stays within 100 of 0 on one side, so a points
+  // band of t >= 100 - 1e-7 has an edge that is never crossed (either side, either operator).
+  [
+    "a drawdown against another fund's drawdown with a tolerance of 100",
+    withCompare({
+      left: tr({ indicator: 'drawdown' }),
+      right: tr({ indicator: 'drawdown', ticker: 'BBB', length: 20 }),
       tolerancePct: 100,
     }),
-    ['pointsBandNotBuilt'],
+    ['pointsBandTooWide'],
   ],
   [
-    'a level against a drawdown with a small tolerance',
-    withCompare({ left: level(-10), right: tr({ indicator: 'drawdown' }), tolerancePct: 0.5 }),
-    ['pointsBandNotBuilt'],
+    'a drawdown against a drawdown with a tolerance of 99.9999999 (100 - 1e-7, at the room)',
+    withCompare({
+      left: tr({ indicator: 'drawdown' }),
+      op: '<',
+      right: tr({ indicator: 'drawdown', ticker: 'BBB' }),
+      tolerancePct: 99.9999999,
+    }),
+    ['pointsBandTooWide'],
   ],
   [
-    'a drawdown against -100 with a tolerance: each rule on its own',
+    "a drawdown against another fund's return with a tolerance of 150",
+    withCompare({
+      left: tr({ indicator: 'drawdown' }),
+      right: tr({ indicator: 'return', ticker: 'BBB', length: 20 }),
+      tolerancePct: 150,
+    }),
+    ['pointsBandTooWide'],
+  ],
+  [
+    'a return below a drawdown with a tolerance of 100, the drawdown on the right',
+    withCompare({
+      left: tr({ indicator: 'return', ticker: 'BBB', length: 20 }),
+      op: '<',
+      right: tr({ indicator: 'drawdown' }),
+      tolerancePct: 100,
+    }),
+    ['pointsBandTooWide'],
+  ],
+  [
+    'a drawdown against -50 with a tolerance of 60: both edges out of reach',
+    withCompare({ left: tr({ indicator: 'drawdown' }), right: level(-50), tolerancePct: 60 }),
+    ['pointsDrawdownEdge', 'pointsBelowFloor'],
+  ],
+  [
+    'a drawdown against -100 with a tolerance: the tolerance 0 rule only',
     withCompare({ left: tr({ indicator: 'drawdown' }), right: level(-100), tolerancePct: 5 }),
-    ['belowFloor', 'pointsBandNotBuilt'],
+    ['belowFloor'],
+  ],
+  [
+    'a drawdown against 0 with a tolerance: the tolerance 0 rule only',
+    withCompare({ left: tr({ indicator: 'drawdown' }), right: level(0), tolerancePct: 2 }),
+    ['drawdownEdge'],
+  ],
+  [
+    'a volatility against 0 with a tolerance: the tolerance 0 rule only',
+    withCompare({
+      left: level(0),
+      right: tr({ indicator: 'volatility', length: 20 }),
+      tolerancePct: 2,
+    }),
+    ['volatilityEdge'],
   ],
   // One series' high or low against its own high or low: one side never crosses the other.
   [
@@ -375,13 +572,13 @@ const REFUSED: [string, unknown, RefusalCode[]][] = [
     ['lengthOne'],
   ],
   [
-    'a 1-day drawdown against -5 with a tolerance: still a percent-unit operand',
+    'a 1-day drawdown against -5 with a tolerance of 5: still a percent-unit operand',
     withCompare({
       left: tr({ indicator: 'drawdown', length: 1 }),
       right: level(-5),
-      tolerancePct: 2,
+      tolerancePct: 5,
     }),
-    ['lengthOne', 'pointsBandNotBuilt'],
+    ['lengthOne', 'pointsDrawdownEdge'],
   ],
   [
     'a 1-day high against its own low: the rule as written',
@@ -556,7 +753,88 @@ const ALLOWED: [string, unknown][] = [
       right: { indicator: 'return', ticker: 'BBB', length: 5, totalReturn: false },
     }),
   ],
+  // Just inside each points edge (requirements 05 "Tolerance semantics").
+  [
+    'a drawdown above -3 with a tolerance of 2.99',
+    withCompare({ left: tr({ indicator: 'drawdown' }), right: level(-3), tolerancePct: 2.99 }),
+  ],
+  [
+    'a level of -10 against a drawdown with a tolerance of 0.5',
+    withCompare({ left: level(-10), right: tr({ indicator: 'drawdown' }), tolerancePct: 0.5 }),
+  ],
+  [
+    'a volatility below 1 with a tolerance of 0.99',
+    withCompare({
+      left: tr({ indicator: 'volatility', length: 20 }),
+      op: '<',
+      right: level(1),
+      tolerancePct: 0.99,
+    }),
+  ],
+  [
+    'a return above -95 with a tolerance of 4.99',
+    withCompare({
+      left: tr({ indicator: 'return', length: 5 }),
+      right: level(-95),
+      tolerancePct: 4.99,
+    }),
+  ],
+  [
+    'a level of -90 below a drawdown with a tolerance of 9.99',
+    withCompare({
+      left: level(-90),
+      op: '<',
+      right: tr({ indicator: 'drawdown' }),
+      tolerancePct: 9.99,
+    }),
+  ],
+  // Just outside each points edge's tie room (w = 1e-9 x max(t, |level|)).
+  [
+    'a drawdown above -3 with a tolerance of 2.999999996 (4e-9 below the edge 0, w 3e-9)',
+    withCompare({
+      left: tr({ indicator: 'drawdown' }),
+      right: level(-3),
+      tolerancePct: 2.999999996,
+    }),
+  ],
+  [
+    'a level of 1 above a volatility with a tolerance of 0.999999998 (2e-9 above 0, w 1e-9)',
+    withCompare({
+      left: level(1),
+      right: tr({ indicator: 'volatility', length: 20 }),
+      tolerancePct: 0.999999998,
+    }),
+  ],
+  [
+    'a return above -95 with a tolerance of 4.9999999 (1e-7 above -100, w 9.5e-8)',
+    withCompare({
+      left: tr({ indicator: 'return', length: 5 }),
+      right: level(-95),
+      tolerancePct: 4.9999999,
+    }),
+  ],
+  [
+    'a drawdown against a drawdown with a tolerance of 99.99999989 (below 100 - 1e-7)',
+    withCompare({
+      left: tr({ indicator: 'drawdown' }),
+      right: tr({ indicator: 'drawdown', ticker: 'BBB' }),
+      tolerancePct: 99.99999989,
+    }),
+  ],
+  [
+    "two funds' returns with a tolerance of 100: points, not band100",
+    withCompare({
+      left: tr({ indicator: 'return', length: 5 }),
+      right: tr({ indicator: 'return', ticker: 'BBB', length: 5 }),
+      tolerancePct: 100,
+    }),
+  ],
   ['a strategy holding CASH_USD', withCompare(undefined, { cash: 'CASH_USD' })],
+  // Just outside the tie room at t 0: -99.9999998 - 0 + 100 is 2e-7, above w (about 1e-7).
+  [
+    'a return above -99.9999998 with a tolerance of 0',
+    withCompare({ left: tr({ indicator: 'return', length: 20 }), right: level(-99.9999998) }),
+  ],
   ['no signals, taxable', withCompare()],
 ];
 
@@ -572,8 +850,66 @@ describe('strategyRefusals', () => {
     },
   );
 
+  // docs/analytics.md "Parameter sweep": a sweep variant gets the comparison refusals only, not
+  // the registration-only account and CASH_BASE gates.
+  it('comparison refusals only: no account or cashBase gate', () => {
+    const s = Strategy.parse(
+      withCompare(
+        { left: tr({ indicator: 'drawdown' }), right: level(0) },
+        { account: 'tax_free', cash: 'CASH_BASE' },
+      ),
+    );
+    expect(strategyRefusals(s).map((r) => r.code)).toEqual(['account', 'cashBase', 'drawdownEdge']);
+    expect(comparisonRefusalsOf(s)).toEqual([
+      { code: 'drawdownEdge', path: ['signals', 0], values: { level: 0 } },
+    ]);
+    expect(
+      comparisonRefusalsOf(Strategy.parse(withCompare(undefined, { account: 'tax_free' }))),
+    ).toEqual([]);
+    expect(() => comparisonRefusalsOf({ ...s, model: undefined } as never)).toThrow('engine model');
+  });
+
   it.each(ALLOWED)('%s: not refused', (_, written) => {
     expect(codes(written)).toEqual([]);
+  });
+
+  // The band rules are read under the strategy's model (docs/analytics.md "Parameter sweep": a
+  // sweep variant of a legacy version keeps relative bands).
+  it('under the legacy model: a tolerance on a percent comparison is refused, no points edges', () => {
+    const legacyRefusals = (written: unknown) =>
+      strategyRefusals({ ...Strategy.parse(written), model: LEGACY_MODEL });
+    const legacyCodes = (written: unknown) => legacyRefusals(written).map((r) => r.code);
+    const dd = tr({ indicator: 'drawdown' });
+    const band = withCompare({ left: dd, right: level(-20), tolerancePct: 2 });
+    expect(codes(band)).toEqual([]);
+    expect(legacyRefusals(band)).toEqual([
+      { code: 'relativePercentBand', path: ['signals', 0], values: { tolerance: 2 } },
+    ]);
+    // Either side, either operator, a percent against a percent; never a points code.
+    const lt = withCompare({ left: level(-3), op: '<', right: dd, tolerancePct: 3 });
+    expect(codes(lt)).toEqual(['pointsDrawdownEdge']);
+    expect(legacyCodes(lt)).toEqual(['relativePercentBand']);
+    const wide = withCompare({
+      left: dd,
+      right: tr({ indicator: 'return', ticker: 'BBB', length: 5 }),
+      tolerancePct: 100,
+    });
+    expect(codes(wide)).toEqual(['pointsBandTooWide']);
+    expect(legacyCodes(wide)).toEqual(['relativePercentBand']);
+    // A tolerance of 0, and a comparison with no percent-unit operand: relative in both models.
+    expect(legacyCodes(withCompare({ left: dd, right: level(-20) }))).toEqual([]);
+    const trend = withCompare({
+      left: tr({ indicator: 'price' }),
+      right: tr({ indicator: 'sma', length: 20 }),
+      tolerancePct: 2,
+    });
+    expect(legacyCodes(trend)).toEqual([]);
+    expect(codes(trend)).toEqual([]);
+    // The tolerance 0 rules do not depend on the model.
+    expect(legacyCodes(withCompare({ left: dd, right: level(0), tolerancePct: 2 }))).toEqual([
+      'drawdownEdge',
+      'relativePercentBand',
+    ]);
   });
 
   it('names where each refusal is and its values, in file order; an ensemble member by its path', () => {
@@ -614,7 +950,11 @@ describe('strategyRefusals', () => {
     expect(strategyRefusals(s)).toEqual([
       { code: 'account', path: ['account'], values: { account: 'other' } },
       { code: 'totalReturnOmitted', path: ['signals', 0, 'members', 1, 'left'], values: {} },
-      { code: 'pointsBandNotBuilt', path: ['signals', 1], values: { tolerance: 5 } },
+      {
+        code: 'pointsDrawdownEdge',
+        path: ['signals', 1],
+        values: { level: -3, tolerance: 5 },
+      },
     ]);
   });
 
@@ -690,12 +1030,13 @@ describe('strategyRefusals', () => {
       b: (number | undefined)[],
       op: '>' | '<',
       t: number,
+      step = compareStep,
     ) => {
       const states: boolean[] = [];
       let prev: boolean | undefined;
       for (let i = 0; i < v.length; i++) {
         if (a[i] === undefined || b[i] === undefined) continue;
-        prev = compareStep(a[i]!, b[i]!, { op, tolerancePct: t }, prev).state;
+        prev = step(a[i]!, b[i]!, { op, tolerancePct: t }, prev).state;
         states.push(prev);
       }
       return states;
@@ -719,18 +1060,22 @@ describe('strategyRefusals', () => {
       ['return 20 over drawdown 21', ret(20), drawdown(21)],
       ['return 5 over drawdown 60', ret(5), drawdown(60)],
     );
+    // Each pair under a relative band and under a points band (the drawdown and return pairs are
+    // points bands under the current model; the rule holds for either).
     for (const [name, upper, lower] of pairs) {
-      for (const t of [0, 3]) {
-        expect(changes(run(upper, lower, '>', t)), name).toBeLessThanOrEqual(1);
-        expect(
-          run(lower, upper, '>', t).every((s) => !s),
-          name,
-        ).toBe(true);
-        expect(
-          run(upper, lower, '<', t).every((s) => !s),
-          name,
-        ).toBe(true);
-        expect(changes(run(lower, upper, '<', t)), name).toBeLessThanOrEqual(1);
+      for (const step of [compareStep, pointsPairStep]) {
+        for (const t of [0, 3]) {
+          expect(changes(run(upper, lower, '>', t, step)), name).toBeLessThanOrEqual(1);
+          expect(
+            run(lower, upper, '>', t, step).every((s) => !s),
+            name,
+          ).toBe(true);
+          expect(
+            run(upper, lower, '<', t, step).every((s) => !s),
+            name,
+          ).toBe(true);
+          expect(changes(run(lower, upper, '<', t, step)), name).toBeLessThanOrEqual(1);
+        }
       }
     }
     // The series is not constant: a high against an average does change (the test can fail).

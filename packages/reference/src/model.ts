@@ -5,7 +5,8 @@
 
 /** The engine model: the rules a version is computed with. */
 export interface RefModel {
-  bands: 'relative';
+  /** `relative`: every band relative; `points`: percentage points with a percent-unit side. */
+  bands: 'relative' | 'points';
   synthetic: 'saku-v0';
   rebalance: 'drift';
   totalReturnBasis: 'first-day';
@@ -22,9 +23,12 @@ export const REF_LEGACY: Readonly<RefModel> = Object.freeze({
   totalReturnBasis: 'first-day',
 });
 
-/** The current model, its own constant (equal to the legacy one when the freeze is built). */
+/**
+ * The current model, its own constant (equal to the legacy one when the freeze was built; points
+ * bands made `bands` `points`).
+ */
 export const REF_CURRENT: Readonly<RefModel> = Object.freeze({
-  bands: 'relative',
+  bands: 'points',
   synthetic: 'saku-v0',
   rebalance: 'drift',
   totalReturnBasis: 'first-day',
@@ -38,7 +42,8 @@ export const REF_CURRENT: Readonly<RefModel> = Object.freeze({
 export type RefKeyRow = readonly [key: string, set: number, legacy: string, values: string[]];
 
 export const REF_KEY_ROWS: readonly RefKeyRow[] = [
-  ['bands', 1, 'relative', ['relative']],
+  // `points` added with points bands, in the same key: still key set 1.
+  ['bands', 1, 'relative', ['relative', 'points']],
   ['synthetic', 1, 'saku-v0', ['saku-v0']],
   ['rebalance', 1, 'drift', ['drift']],
   ['totalReturnBasis', 1, 'first-day', ['first-day']],

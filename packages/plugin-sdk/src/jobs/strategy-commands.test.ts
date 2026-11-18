@@ -1,6 +1,7 @@
 import {
   CURRENT_MODEL,
   type Json,
+  LEGACY_MODEL,
   REGISTRATION_MODEL,
   Strategy,
   strategyRefusals,
@@ -282,7 +283,7 @@ describe('checkStrategy (pnpm strategy check)', () => {
 
 /** The preview's model line (docs/indicators.md "Version freeze"): what register stores. */
 const MODEL_LINE =
-  'Engine model frozen into the version: bands relative, synthetic leverage saku-v0, rebalancing drift, total-return basis first-day (key set 1). A later engine change does not reach this version.';
+  'Engine model frozen into the version: bands points, synthetic leverage saku-v0, rebalancing drift, total-return basis first-day (key set 1). A later engine change does not reach this version.';
 
 describe('previewRegistration', () => {
   const input = (execution: string, dir: string) => ({
@@ -439,13 +440,43 @@ describe('strategy check refusals, at check and at registration', () => {
       }),
     ],
     [
-      'pointsBandNotBuilt',
+      'pointsVolatilityEdge',
       written({
         compare: {
           left: tr({ indicator: 'volatility', length: 20 }),
           op: '<',
           right: { threshold: 20 },
           tolerancePct: 25,
+        },
+      }),
+    ],
+    [
+      'pointsDrawdownEdge',
+      written({
+        compare: {
+          left: tr({ indicator: 'drawdown', length: 20 }),
+          right: { threshold: -3 },
+          tolerancePct: 5,
+        },
+      }),
+    ],
+    [
+      'pointsBelowFloor',
+      written({
+        compare: {
+          left: tr({ indicator: 'return', length: 20 }),
+          right: { threshold: -95 },
+          tolerancePct: 5,
+        },
+      }),
+    ],
+    [
+      'pointsBandTooWide',
+      written({
+        compare: {
+          left: tr({ indicator: 'drawdown', length: 20 }),
+          right: tr({ indicator: 'drawdown', ticker: 'BBB' }),
+          tolerancePct: 100,
         },
       }),
     ],
@@ -578,21 +609,57 @@ describe('strategy check refusals, at check and at registration', () => {
     expect(ja('strategyCheck.totalReturnOmitted')).not.toBe(en('strategyCheck.totalReturnOmitted'));
   });
 
-  it('a tolerance on a percentage: refused with why (points bands not built), in en and ja', () => {
-    const s = Strategy.parse(CASES.find(([c]) => c === 'pointsBandNotBuilt')![1]);
+  it('a points band whose edge a percentage never crosses: refused with why, in en and ja', () => {
+    const s = Strategy.parse(CASES.find(([c]) => c === 'pointsVolatilityEdge')![1]);
     expect(refusalLines(en, s)).toEqual([
-      'signals.0: a tolerance of 25 is set on a comparison of a percentage (return, volatility ' +
-        'or drawdown). Such a tolerance is to be in percentage points, which is not built yet: ' +
-        'today every band is relative to the reference, so the strategy would be read ' +
-        'differently once points bands are built. Refused until then; use a tolerance of 0 on ' +
-        'this comparison.',
+      'signals.0: a volatility (0 or above) is compared with a level of 20 with a tolerance of ' +
+        "25 percentage points: the band's lower edge, 20 - 25, is at 0, below it, or within the " +
+        'tie room of 0 (a crossing must clear an edge by more than 1e-9 x the larger of the ' +
+        "tolerance and the level's size), and the volatility never goes below 0, so the " +
+        'comparison never changes, or changes at most once. Use a smaller tolerance or a higher ' +
+        'level.',
     ]);
     const ja = translator('ja');
     expect(refusalLines(ja, s)).toEqual([
-      `signals.0: ${ja('strategyCheck.pointsBandNotBuilt', { tolerance: 25 })}`,
+      `signals.0: ${ja('strategyCheck.pointsVolatilityEdge', { level: 20, tolerance: 25 })}`,
     ]);
     expect(refusalLines(ja, s)[0]).toContain('許容幅 25');
-    expect(refusalLines(ja, s)[0]).toContain('まだ実装されていません');
+    // The same tolerance with a level its lower edge stays above: allowed (a points band).
+    const allowed = Strategy.parse(
+      written({
+        compare: {
+          left: tr({ indicator: 'volatility', length: 20 }),
+          op: '<',
+          right: { threshold: 30 },
+          tolerancePct: 25,
+        },
+      }),
+    );
+    expect(refusalLines(en, allowed)).toEqual([]);
+  });
+
+  // A sweep variant of a legacy version keeps relative bands (docs/analytics.md "Parameter
+  // sweep"); the same lines name the refusal, in each language.
+  it('a tolerance on a percent comparison under the legacy model: refused with why', () => {
+    const s = {
+      ...Strategy.parse(
+        written({
+          compare: {
+            left: tr({ indicator: 'drawdown', length: 20 }),
+            right: { threshold: -20 },
+            tolerancePct: 2,
+          },
+        }),
+      ),
+      model: LEGACY_MODEL,
+    };
+    expect(refusalLines(en, s)).toEqual([
+      `signals.0: ${en('strategyCheck.relativePercentBand', { tolerance: 2 })}`,
+    ]);
+    expect(refusalLines(en, s)[0]).toContain('a tolerance of 2 is set');
+    const ja = translator('ja');
+    expect(refusalLines(ja, s)[0]).toContain('許容幅 2');
+    expect(refusalLines(ja, s)[0]).not.toMatch(/[{}]/);
   });
 
   it('lists every refusal at once, with the unknown costs', async () => {

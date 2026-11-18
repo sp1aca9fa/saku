@@ -17,37 +17,12 @@ import { migrate } from 'drizzle-orm/libsql/migrator';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { createDb } from './client';
 import { MIGRATIONS_FOLDER } from './migrate';
 import { strategyVersions } from './schema';
 import { type Version, appendForward, registerVersion, sha256, verifyChain } from './strategies';
 import { testDb, testVersion } from './testing';
-
-// Core's current model replaced, on demand, by one that differs from the legacy model (in this
-// build the two have the same values, so a model that parses always equals CURRENT_MODEL without
-// it); its bands value is added to the values the key-set table computes, so it parses.
-const core = vi.hoisted(() => ({ otherCurrent: false }));
-vi.mock('../../core/src/strategy/engine-model', async (load) => {
-  const actual = await load<typeof import('../../core/src/strategy/engine-model')>();
-  const other = Object.freeze({ ...actual.CURRENT_MODEL, bands: 'points' as never });
-  const table = Object.freeze({
-    ...actual.MODEL_KEY_SETS,
-    bands: Object.freeze({ ...actual.MODEL_KEY_SETS.bands!, values: ['relative', 'points'] }),
-  });
-  return {
-    ...actual,
-    get CURRENT_MODEL() {
-      return core.otherCurrent ? other : actual.CURRENT_MODEL;
-    },
-    get MODEL_KEY_SETS() {
-      return core.otherCurrent ? table : actual.MODEL_KEY_SETS;
-    },
-  };
-});
-afterEach(() => {
-  core.otherCurrent = false;
-});
 
 const temp: string[] = [];
 afterAll(() => {
@@ -169,7 +144,7 @@ describe('registerVersion and the engine model', () => {
     const db = await testDb();
     const v = await registerVersion(db, { ownerId: null, name: 'New', ...testVersion('New') });
     await db.run(sql`DROP TRIGGER strategy_versions_no_update`);
-    const edited = v.canonicalJson.replace('"bands":"relative"', '"bands":"points"');
+    const edited = v.canonicalJson.replace('"bands":"points"', '"bands":"relative"');
     expect(edited).not.toBe(v.canonicalJson);
     await db.run(sql`UPDATE strategy_versions SET canonical_json = ${edited} WHERE id = ${v.id}`);
     const [row] = await db.select().from(strategyVersions);
@@ -193,7 +168,7 @@ describe('registerVersion and the engine model', () => {
     ['a fractional modelKeys', LEGACY_STRATEGY, 0.5, /modelKeys is 0\.5; registration writes/],
     [
       'an unknown model value',
-      { ...LEGACY_STRATEGY, model: { ...CURRENT_MODEL, bands: 'points' } },
+      { ...LEGACY_STRATEGY, model: { ...CURRENT_MODEL, bands: 'absolute' } },
       1,
       /not a value this build computes/,
     ],
@@ -230,10 +205,12 @@ describe('registerVersion and the engine model', () => {
     expect(await db.select().from(strategyVersions)).toEqual([]);
   });
 
+  // The build's current model differs from the legacy one (points bands): only the current model
+  // registers, never the legacy model a version stored before the freeze reads.
   it('under a current model that differs from the legacy one: only the current model registers', async () => {
     const db = await testDb();
-    core.otherCurrent = true;
     expect(CURRENT_MODEL.bands).toBe('points');
+    expect(LEGACY_MODEL.bands).toBe('relative');
     // A model that parses with modelKeys 1 but is not the current one: refused.
     await expect(
       registerVersion(db, {
@@ -246,7 +223,7 @@ describe('registerVersion and the engine model', () => {
       "registerVersion: the strategy's model is not the current model (bands relative, current points)",
     );
     expect(await db.select().from(strategyVersions)).toEqual([]);
-    // The strategy carrying the (injected) current model: registered, frozen to it.
+    // The strategy carrying the current model: registered, frozen to it.
     const v = await registerVersion(db, { ownerId: null, name: 'New', ...testVersion('New') });
     expect(v.modelKeys).toBe(1);
     expect(JSON.parse(v.canonicalJson).strategy.model).toEqual({

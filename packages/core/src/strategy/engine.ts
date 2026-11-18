@@ -3,7 +3,7 @@
 // trading on them is the execution model's job (next_open by default).
 import { totalReturnIndex } from '../adjusted';
 import type { RawBar, TradingDate } from '../domain';
-import { type EngineModel, requireModel, unknownModelValue } from './engine-model';
+import { type EngineModel, POINTS_UNITS, requireModel, unknownModelValue } from './engine-model';
 import {
   type SeriesBar,
   drawdown,
@@ -255,14 +255,138 @@ function totalReturnSeries(model: EngineModel, bars: RawBar[]): number[] {
 }
 
 /**
- * The comparison step by the model's `bands` (docs/indicators.md "Version freeze"): `relative`,
- * `compareStep`'s band reference +- |reference| x t/100.
+ * One comparison's state under a points band (requirements 05 "Tolerance semantics", requirements
+ * 06 "Near-ties"; docs/indicators.md "Signals", compare; decisions log 2026-11-18 points-bands
+ * build; as testfol: "For percent-based indicators ... the tolerance is in absolute terms"), for a
+ * comparison where either side is a percent-unit indicator, under `bands: points`. With t =
+ * tolerancePct in percentage points and d the difference (computed first, so no crossing test is
+ * a float64 sum such as ref + t):
+ * - `>`: true when d > t, false when d < -t, else the previous state. `<` is mirrored: true when
+ *   d < -t, false when d > t.
+ * - A tie keeps the previous state (and is logged): |d - t| <= w at the upper edge, |d + t| <= w
+ *   at the lower one, with the tie room w of `pointsStep` (against a level) or `pointsPairStep`
+ *   (between two indicators). With t = 0 this is the plain near-tie rule, and at 0 C27's.
+ * - The first valid day (no previous state): a plain comparison, d > 0 (`<`: d < 0), and a tie
+ *   (|d| <= w, t read as 0) is false, as for a relative band.
  */
-function bandStep(model: EngineModel): typeof compareStep {
+function pointsBand(
+  d: number,
+  c: Pick<Comparison, 'op' | 'tolerancePct'>,
+  prev: boolean | undefined,
+  room: { first: number; upper: number; lower: number },
+): { state: boolean; tie: boolean } {
+  if (prev === undefined) {
+    const tie = Math.abs(d) <= room.first;
+    const plain = c.op === '>' ? d > 0 : d < 0;
+    return { state: plain && !tie, tie };
+  }
+  const t = c.tolerancePct;
+  const tieUpper = Math.abs(d - t) <= room.upper;
+  const tieLower = Math.abs(d + t) <= room.lower;
+  const above = d > t && !tieUpper;
+  const below = d < -t && !tieLower;
+  const tie = tieUpper || tieLower;
+  if (c.op === '>') return { state: above ? true : below ? false : prev, tie };
+  return { state: below ? true : above ? false : prev, tie };
+}
+
+/** The tie room w, at least NEAR_TIE absolute when the edge is exactly 0 (C27). */
+function tieRoom(w: number, edgeIsZero: boolean): number {
+  return edgeIsZero ? Math.max(w, NEAR_TIE) : w;
+}
+
+/**
+ * A points band against a fixed level (`pointsBand`): `value` the indicator's value and `ref` the
+ * level, d = value - ref (the caller reads a level on the left as the mirror, `L > x` as `x < L`).
+ * The tie room is w = 1e-9 x max(t, |ref|), at least 1e-9 absolute when that edge (ref + t, or
+ * ref - t) is exactly 0 (C27; the float64 sum is exact there, as it is 0 only for opposite
+ * numbers); on the first day, t read as 0, the edge is ref itself.
+ */
+export function pointsStep(
+  value: number,
+  ref: number,
+  c: Pick<Comparison, 'op' | 'tolerancePct'>,
+  prev: boolean | undefined,
+): { state: boolean; tie: boolean } {
+  const t = c.tolerancePct;
+  return pointsBand(value - ref, c, prev, {
+    first: tieRoom(NEAR_TIE * Math.abs(ref), ref === 0),
+    upper: tieRoom(NEAR_TIE * Math.max(t, Math.abs(ref)), ref + t === 0),
+    lower: tieRoom(NEAR_TIE * Math.max(t, Math.abs(ref)), ref - t === 0),
+  });
+}
+
+/**
+ * A points band between two indicators (`pointsBand`): d = left - right. The tie room is w = 1e-9
+ * x max(t, |left|, |right|), at least 1e-9 absolute when an edge is exactly 0 read from either
+ * side (right + t or left - t at the upper edge, right - t or left + t at the lower; on the first
+ * day, t read as 0, right or left), so swapping the sides (`a > b` as `b < a`, d negated exactly)
+ * never changes a tie (requirements 05 "Tolerance semantics").
+ */
+export function pointsPairStep(
+  left: number,
+  right: number,
+  c: Pick<Comparison, 'op' | 'tolerancePct'>,
+  prev: boolean | undefined,
+): { state: boolean; tie: boolean } {
+  const t = c.tolerancePct;
+  const w = NEAR_TIE * Math.max(t, Math.abs(left), Math.abs(right));
+  return pointsBand(left - right, c, prev, {
+    first: tieRoom(NEAR_TIE * Math.max(Math.abs(left), Math.abs(right)), right === 0 || left === 0),
+    upper: tieRoom(w, right + t === 0 || left - t === 0),
+    lower: tieRoom(w, right - t === 0 || left + t === 0),
+  });
+}
+
+/** Whether either side of a comparison is a percent-unit indicator of `points` (POINTS_UNITS). */
+export function hasPercentOperand(c: Pick<Comparison, 'left' | 'right'>): boolean {
+  return [c.left, c.right].some((o) => 'indicator' in o && POINTS_UNITS.includes(o.indicator));
+}
+
+type BandStep = (
+  value: number,
+  ref: number,
+  c: Comparison,
+  prev: boolean | undefined,
+) => { state: boolean; tie: boolean };
+
+/**
+ * A comparison's step under `bands: points`, as written (requirements 05 "Tolerance semantics"):
+ * ref is the fixed level when one side is a level, so a level on the left is read as the mirror
+ * (`L > x` as `x < L`: the same state on every day, and the tie room scales with the level in both
+ * spellings), for a points band and a relative band alike; else the right side. A percent-unit
+ * operand gives a points band (`pointsStep` against a level, `pointsPairStep` between two
+ * indicators), any other comparison `compareStep`'s relative band.
+ */
+function pointsModelStep(
+  left: number,
+  right: number,
+  c: Comparison,
+  prev: boolean | undefined,
+): { state: boolean; tie: boolean } {
+  const percent = hasPercentOperand(c);
+  if ('threshold' in c.left && !('threshold' in c.right)) {
+    const mirrored = { op: c.op === '>' ? '<' : '>', tolerancePct: c.tolerancePct } as const;
+    return (percent ? pointsStep : compareStep)(right, left, mirrored, prev);
+  }
+  if (!percent) return compareStep(left, right, c, prev);
+  if ('threshold' in c.right) return pointsStep(left, right, c, prev);
+  return pointsPairStep(left, right, c, prev);
+}
+
+/**
+ * The comparison step by the model's `bands` (docs/indicators.md "Version freeze"; requirements
+ * 05 "Tolerance semantics"): `relative`, `compareStep`'s band reference +- |reference| x t/100 on
+ * every comparison, value the left side and ref the right (the legacy model); `points`,
+ * `pointsModelStep`.
+ */
+function bandStep(model: EngineModel): BandStep {
   const bands = model.bands;
   switch (bands) {
     case 'relative':
       return compareStep;
+    case 'points':
+      return pointsModelStep;
     default:
       return unknownModelValue('bands', bands);
   }

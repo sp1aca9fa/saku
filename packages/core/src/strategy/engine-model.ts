@@ -13,8 +13,12 @@
  * strategy holding it stays assignable to `Json`.
  */
 export type EngineModel = {
-  /** Tolerance bands: `relative` (reference +- |reference| x t/100). */
-  bands: 'relative';
+  /**
+   * Tolerance bands: `relative` (reference +- |reference| x t/100 on every comparison) or
+   * `points` (percentage points on a comparison with a percent-unit operand, relative otherwise;
+   * requirements 05 "Tolerance semantics").
+   */
+  bands: 'relative' | 'points';
   /** Synthetic leverage: `saku-v0` (SW 1, SP 0, E 0 unless written, no -100% day floor). */
   synthetic: 'saku-v0';
   /** Weights within an allocation: `drift` (they drift until the allocation changes). */
@@ -41,16 +45,25 @@ export const LEGACY_MODEL: Readonly<EngineModel> = Object.freeze({
 });
 
 /**
- * The model new registrations freeze and drafts run with. A separate constant: in this build it
- * has the same values as LEGACY_MODEL (T1 builds the freeze only); later builds change it, and
+ * The model new registrations freeze and drafts run with. A separate constant: it differs from
+ * LEGACY_MODEL as each engine change is built (points bands: `bands` is `points`), and
  * LEGACY_MODEL never changes.
  */
 export const CURRENT_MODEL: Readonly<EngineModel> = Object.freeze({
-  bands: 'relative',
+  bands: 'points',
   synthetic: 'saku-v0',
   rebalance: 'drift',
   totalReturnBasis: 'first-day',
 });
+
+/**
+ * The percent-unit indicators of `bands: points` (docs/indicators.md "Version freeze", *Points
+ * units*; requirements 05 "Tolerance semantics", as testfol in v1): a comparison with one of these
+ * on either side has a band in percentage points. Its own list, separate from schema PERCENTAGES
+ * (C18's price-against-percentage refusal), so a change to that list never moves a frozen
+ * version's bands; an indicator added later is classed when added and never reclassed here.
+ */
+export const POINTS_UNITS: readonly string[] = Object.freeze(['return', 'volatility', 'drawdown']);
 
 /**
  * Per key: the key set it was added in, its legacy value (read when a stored model lacks it and
@@ -65,7 +78,13 @@ export interface ModelKeySpec {
 export type ModelKeyTable = Readonly<Record<string, ModelKeySpec>>;
 
 export const MODEL_KEY_SETS: ModelKeyTable = Object.freeze({
-  bands: Object.freeze({ set: 1, legacy: LEGACY_MODEL.bands, values: ['relative'] as const }),
+  // `points` came with points bands: no new key, so key set 1 still (a stored `bands` is read in
+  // key set 1 either way).
+  bands: Object.freeze({
+    set: 1,
+    legacy: LEGACY_MODEL.bands,
+    values: ['relative', 'points'] as const,
+  }),
   synthetic: Object.freeze({
     set: 1,
     legacy: LEGACY_MODEL.synthetic,

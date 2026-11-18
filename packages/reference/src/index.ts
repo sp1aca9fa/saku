@@ -393,24 +393,59 @@ export function refAtLeastN(threshold: number, members: number): number {
 }
 
 /**
- * One comparison step as a state machine (tolerance band, near-ties, plain first day). The band
- * is right +- |right| x t/100 (docs/indicators.md "Signals", compare), so it stays symmetric and
- * ordered for a negative reference and has zero width at a reference of 0.
+ * The percent-unit indicators of `bands: points` (docs/indicators.md "Version freeze", *Points
+ * units*: `points` fixes its own set, as testfol in v1; never the list behind C18's refusal).
+ */
+const POINTS_PERCENT_UNIT: readonly RefIndicator[] = ['return', 'volatility', 'drawdown'];
+
+const isFixedLevel = (o: RefOperand) => o.threshold !== undefined && o.indicator === undefined;
+
+/**
+ * One comparison step as a state machine (tolerance band, near-ties, plain first day), by the
+ * version's band mode (docs/indicators.md "Version freeze"). `left` and `right` are the two
+ * sides' values that day, as written.
+ * - `relative` (every comparison), and `points` on a comparison with no percent-unit side: the
+ *   band is right +- |right| x t/100 (docs/indicators.md "Signals", compare), so it stays
+ *   symmetric and ordered for a negative reference and has zero width at a reference of 0.
+ * - `points` on a comparison with a `return`, `volatility` or `drawdown` on either side
+ *   (requirements 05 "Tolerance semantics"): t percentage points around the reference, which is
+ *   the fixed level when one side is a level, else the right side.
+ * - Under `points` a level on the left is read as its mirror (`L > x` is `x < L`), for a points
+ *   band and a relative band alike; under `relative` the reference stays the right side.
  */
 function refStep(
   bands: RefModel['bands'],
-  value: number,
-  ref: number,
+  left: number,
+  right: number,
   c: RefComparison,
   state: State,
 ): State {
-  // The model's band mode (docs/indicators.md "Version freeze"): only `relative` is computed.
+  let points: boolean;
   switch (bands) {
     case 'relative':
+      points = false;
+      break;
+    case 'points':
+      points = [c.left, c.right].some(
+        (o) => o.indicator !== undefined && POINTS_PERCENT_UNIT.includes(o.indicator),
+      );
       break;
     default:
       refUnknownModel('bands', bands);
   }
+  if (bands === 'relative') return refRelativeStep(left, right, c, state);
+  const t = c.tolerancePct ?? 0;
+  if (isFixedLevel(c.left) && !isFixedLevel(c.right)) {
+    const mirror: RefComparison = { ...c, op: c.op === '>' ? '<' : '>' };
+    return points
+      ? refPointsStep(right, left, mirror.op, t, state, 'level')
+      : refRelativeStep(right, left, mirror, state);
+  }
+  if (!points) return refRelativeStep(left, right, c, state);
+  return refPointsStep(left, right, c.op, t, state, isFixedLevel(c.right) ? 'level' : 'pair');
+}
+
+function refRelativeStep(value: number, ref: number, c: RefComparison, state: State): State {
   const t = (c.tolerancePct ?? 0) / 100;
   const hi = ref + Math.abs(ref) * t;
   const lo = ref - Math.abs(ref) * t;
@@ -434,6 +469,45 @@ function refStep(
       if (clearlyAbove) return 'false';
       return state;
   }
+}
+
+/**
+ * A points band (requirements 05 "Tolerance semantics", 06 "Near-ties"): d = value - ref, the
+ * difference taken first. Above the band when d > t, below it when d < -t (`>` true above and
+ * false below; `<` the other way round), else the state stays. A tie, which keeps the state, is d
+ * within the tie room of the edge it would cross (|d - t| upper, |d + t| lower). Against a level
+ * (`ref` the level) the room is 1e-9 x max(t, |ref|), never under 1e-9 absolute when that edge
+ * (ref + t, ref - t) is exactly 0 (owner C27). Between two indicators (`value` the left side,
+ * `ref` the right) it is 1e-9 x max(t, |value|, |ref|), never under 1e-9 absolute when the edge
+ * read from either side is exactly 0 (ref + t or value - t upper, ref - t or value + t lower), so
+ * a swap of the sides gives the same tie. The first day compares d with 0 (t read as 0), and a
+ * tie there is false.
+ */
+function refPointsStep(
+  value: number,
+  ref: number,
+  op: RefComparison['op'],
+  t: number,
+  state: State,
+  against: 'level' | 'pair',
+): State {
+  const d = value - ref;
+  const tieRoom = (tol: number, edgeZero: boolean) => {
+    const scale = against === 'level' ? Math.abs(ref) : Math.max(Math.abs(ref), Math.abs(value));
+    return Math.max(TIE * Math.max(tol, scale), edgeZero ? TIE : 0);
+  };
+  // Whether the edge at ref + k (k = t upper, -t lower) is exactly 0, read from the reference's
+  // side, or for a pair also from the value's side (value - k).
+  const edgeZero = (k: number) => ref + k === 0 || (against === 'pair' && value - k === 0);
+  if (state === 'unset') {
+    if (Math.abs(d) <= tieRoom(0, edgeZero(0))) return 'false';
+    return (op === '>' ? d > 0 : d < 0) ? 'true' : 'false';
+  }
+  const pastUpper = d > t && Math.abs(d - t) > tieRoom(t, edgeZero(t));
+  const pastLower = d < -t && Math.abs(d + t) > tieRoom(t, edgeZero(-t));
+  if (pastUpper) return op === '>' ? 'true' : 'false';
+  if (pastLower) return op === '>' ? 'false' : 'true';
+  return state;
 }
 
 /** Signals and allocations per date (daily evaluation). */

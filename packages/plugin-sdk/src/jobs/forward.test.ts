@@ -284,8 +284,8 @@ describe('forward', () => {
     ['no model with model_keys 1', undefined, /no model is stored, but model_keys is 1/],
     [
       'a model value this build does not compute',
-      { ...CURRENT_MODEL, bands: 'points' },
-      /"points" is not a value this build computes/,
+      { ...CURRENT_MODEL, bands: 'absolute' },
+      /"absolute" is not a value this build computes/,
     ],
   ])('a version with %s is reported and skipped', async (_, model, error) => {
     const { db, version, runId } = await setup();

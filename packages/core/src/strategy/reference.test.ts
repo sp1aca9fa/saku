@@ -182,51 +182,150 @@ describe('core vs reference', () => {
 });
 
 // docs/indicators.md "Signals", compare: the band is reference +- |reference| x t/100, so a
-// negative reference (a drawdown, a negative return) has its upper bound above the lower one.
+// negative reference (a drawdown, a negative return) has its upper bound above the lower one
+// (the legacy model); under the current model the same comparisons have points bands.
 describe('core vs reference: tolerance bands on negative references', () => {
   for (const seed of [11, 12, 13]) {
-    it(`agrees on seed ${seed}`, () => {
-      const bars = { X: walk(seed, 500, 0.05) };
-      const members: Record<string, unknown>[] = [
-        { indicator: 'drawdown', ticker: 'X', totalReturn: true },
-        { indicator: 'drawdown', ticker: 'X', length: 60, totalReturn: true },
-        { indicator: 'return', ticker: 'X', length: 20, totalReturn: true },
-      ].flatMap((left) =>
-        [-4, -8, -15].flatMap((level) =>
-          (['>', '<'] as const).map((op) => ({
-            left,
-            op,
-            right: { threshold: level },
-            tolerancePct: 25,
-          })),
-        ),
-      );
-      // A reference that changes sign (a 60-day return): the band flips with it.
-      const changing = { indicator: 'return', ticker: 'X', length: 60, totalReturn: true };
-      const sixty = periodReturn(totalReturnIndex(bars.X), 60).filter(
-        (v): v is number => v !== undefined,
-      );
-      expect(sixty.some((v) => v > 0) && sixty.some((v) => v < 0)).toBe(true);
-      members.push({
-        left: { indicator: 'return', ticker: 'X', length: 20, totalReturn: true },
-        op: '>',
-        right: changing,
-        tolerancePct: 25,
+    for (const [label, coreModel, refModel] of MODELS) {
+      it(`agrees on seed ${seed}, the ${label} model`, () => {
+        const bars = { X: walk(seed, 500, 0.05) };
+        const members: Record<string, unknown>[] = [
+          { indicator: 'drawdown', ticker: 'X', totalReturn: true },
+          { indicator: 'drawdown', ticker: 'X', length: 60, totalReturn: true },
+          { indicator: 'return', ticker: 'X', length: 20, totalReturn: true },
+        ].flatMap((left) =>
+          [-4, -8, -15].flatMap((level) =>
+            (['>', '<'] as const).map((op) => ({
+              left,
+              op,
+              right: { threshold: level },
+              tolerancePct: 25,
+            })),
+          ),
+        );
+        // A reference that changes sign (a 60-day return): the band flips with it.
+        const changing = { indicator: 'return', ticker: 'X', length: 60, totalReturn: true };
+        const sixty = periodReturn(totalReturnIndex(bars.X), 60).filter(
+          (v): v is number => v !== undefined,
+        );
+        expect(sixty.some((v) => v > 0) && sixty.some((v) => v < 0)).toBe(true);
+        members.push({
+          left: { indicator: 'return', ticker: 'X', length: 20, totalReturn: true },
+          op: '>',
+          right: changing,
+          tolerancePct: 25,
+        });
+        const strategy = Strategy.parse({
+          name: 'Negative references',
+          account: 'taxable',
+          safeState: { holdings: [{ ticker: 'X', weight: 100 }] },
+          evaluation: { frequency: 'daily' },
+          signals: members.map((m, i) => ({ id: `s${i}`, type: 'compare', ...m })),
+          allocations: [{ name: 'All', holdings: [{ ticker: 'X', weight: 100 }] }],
+        });
+        const core = evaluate({ ...strategy, model: coreModel }, bars);
+        const ref = refEvaluate({ ...strategy, model: refModel }, bars);
+        expect(core.map((d) => d.date)).toEqual(ref.map((d) => d.date));
+        expect(core.map((d) => d.signals)).toEqual(ref.map((d) => d.signals));
       });
-      const strategy = Strategy.parse({
-        name: 'Negative references',
-        account: 'taxable',
-        safeState: { holdings: [{ ticker: 'X', weight: 100 }] },
-        evaluation: { frequency: 'daily' },
-        signals: members.map((m, i) => ({ id: `s${i}`, type: 'compare', ...m })),
-        allocations: [{ name: 'All', holdings: [{ ticker: 'X', weight: 100 }] }],
-      });
-      const core = evaluate(strategy, bars);
-      const ref = refEvaluate(strategy, bars);
-      expect(core.map((d) => d.date)).toEqual(ref.map((d) => d.date));
-      expect(core.map((d) => d.signals)).toEqual(ref.map((d) => d.signals));
-    });
+    }
   }
+});
+
+// Points bands (requirements 05 "Tolerance semantics", 06 "Near-ties"), core against the
+// reference on random percent comparisons: a return, volatility or drawdown against a level or
+// another percent indicator, either side, either operator, tolerances from 0 to wide, levels
+// near the values so the edges and ties are reached. The states are equal on every day.
+describe('core vs reference: points bands on random percent comparisons', () => {
+  const operand = fc.oneof(
+    fc.record({
+      indicator: fc.constant('return'),
+      ticker: fc.constantFrom('X', 'Y'),
+      length: fc.integer({ min: 1, max: 10 }),
+      totalReturn: fc.boolean(),
+    }),
+    fc.record({
+      indicator: fc.constant('volatility'),
+      ticker: fc.constantFrom('X', 'Y'),
+      length: fc.integer({ min: 2, max: 10 }),
+      totalReturn: fc.boolean(),
+    }),
+    fc.record({
+      indicator: fc.constant('drawdown'),
+      ticker: fc.constantFrom('X', 'Y'),
+      length: fc.option(fc.integer({ min: 2, max: 15 }), { nil: undefined }),
+      totalReturn: fc.boolean(),
+    }),
+  );
+  const level = fc
+    .oneof(
+      // Levels at -t (an edge of exactly 0) and near 0, where the tie room's floor applies.
+      fc.constantFrom(0, -0.5, -1, 1, -2, -3, -5, 5, -10, 20, -20, -25),
+      fc.integer({ min: -3000, max: 3000 }),
+    )
+    .map((n) => ({ threshold: Number.isInteger(n) && Math.abs(n) > 20 ? n / 100 : n }));
+  const comparison = fc
+    .tuple(
+      operand,
+      fc.oneof(operand, level),
+      fc.boolean(),
+      fc.constantFrom<'>' | '<'>('>', '<'),
+      fc.constantFrom(0, 0.5, 1, 2, 3, 10, 25),
+    )
+    .map(([pct, other, levelLeft, op, tolerancePct]) => ({
+      left: levelLeft ? other : pct,
+      op,
+      right: levelLeft ? pct : other,
+      tolerancePct,
+    }));
+  // Daily moves with exact repeats and zero days, so returns of 0 and equal values occur.
+  // Steps of 5e-12 and 7e-12 give 1-day returns within 1e-9 (percent) of 0, a tie only by the
+  // floor of 1e-9, so a level on the left that core and the reference read differently shows.
+  const moves = fc.array(
+    fc.constantFrom(0, 0, 0.01, -0.01, 0.02, -0.03, 0.005, 1e-12, -1e-12, 5e-12, -7e-12),
+    {
+      minLength: 25,
+      maxLength: 60,
+    },
+  );
+
+  it('core and reference states are equal every day (a level on either side)', () => {
+    fc.assert(
+      fc.property(
+        fc.array(comparison, { minLength: 1, maxLength: 4 }),
+        moves,
+        moves,
+        (cs, mx, my) => {
+          const series = (m: number[]) => {
+            const closes = [100];
+            for (const x of m) closes.push(closes.at(-1)! * (1 + x));
+            return closes.map((close, i) => ({
+              date: new Date(Date.UTC(2022, 0, 3) + i * 86_400_000).toISOString().slice(0, 10),
+              close,
+              closeIsSplitAdjusted: false,
+              divCash: i === 10 ? close * 0.01 : 0,
+              splitFactor: 1,
+            }));
+          };
+          const s = Strategy.parse({
+            name: 'Points',
+            account: 'taxable',
+            safeState: { holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
+            evaluation: { frequency: 'daily' },
+            signals: cs.map((c, i) => ({ id: `s${i}`, type: 'compare', ...c })),
+            allocations: [{ name: 'All', holdings: [{ ticker: 'CASH_USD', weight: 100 }] }],
+          });
+          expect(s.model.bands).toBe('points');
+          const bars = { X: series(mx), Y: series(my) };
+          const core = evaluate(s, bars);
+          const ref = refEvaluate({ ...s, model: REF_CURRENT }, bars);
+          expect(core.map((d) => d.date)).toEqual(ref.map((d) => d.date));
+          expect(core.map((d) => d.signals)).toEqual(ref.map((d) => d.signals));
+        },
+      ),
+      { numRuns: 400, seed: 57 },
+    );
+  });
 });
 
 // Two signal tickers on different calendars (made-up AAA and BBB): evaluation runs on the dates

@@ -1,6 +1,6 @@
 // The reference's own checks for holdings identity (requirements 05, 13): a reorder of the same
 // tickers and weights is no trade. Written against the reference only (no @saku/core).
-import { REF_CURRENT } from './model';
+import { REF_CURRENT, REF_LEGACY } from './model';
 import { describe, expect, it } from 'vitest';
 import {
   refMetrics,
@@ -17,6 +17,7 @@ import {
   refOhlc,
   refParkinson,
   refReturn,
+  refVolatility,
   refYangZhang,
   type RefBar,
   type RefDay,
@@ -691,6 +692,7 @@ describe('reference: derived signals not / and / or', () => {
   });
 });
 
+// The legacy model's relative band, on every comparison (docs/indicators.md "Version freeze").
 describe('reference: tolerance band right +- |right| x t/100', () => {
   const series = (closes: number[]): Record<string, RefBar[]> => ({
     Q: closes.map((close, i) => ({
@@ -703,7 +705,7 @@ describe('reference: tolerance band right +- |right| x t/100', () => {
   });
   const dd = { indicator: 'drawdown' as const, ticker: 'Q' };
   const one = (sig: NonNullable<RefStrategy['signals']>[number]): RefStrategy => ({
-    model: REF_CURRENT,
+    model: REF_LEGACY,
     signals: [sig],
     allocations: [{ name: 'x', holdings: [{ ticker: 'CASH_USD', weight: 100 }] }],
   });
@@ -789,6 +791,299 @@ describe('reference: tolerance band right +- |right| x t/100', () => {
     //   m1: true, kept true, false, false, false, kept false
     //   m2: true, true, kept true, kept true, false, true
     expect(run(s, [100, 90, 81, 79, 77, 90], 'e')).toEqual([1, 1, 0.5, 0.5, 0, 0.5]);
+  });
+});
+
+// The current model's points bands (requirements 05 "Tolerance semantics", 06 "Near-ties"): with
+// a return, volatility or drawdown on either side, t is in percentage points on d = left - right.
+describe('reference: points bands', () => {
+  const series = (closes: number[], ticker = 'Q'): Record<string, RefBar[]> => ({
+    [ticker]: closes.map((close, i) => ({
+      date: `2026-06-${String(1 + i).padStart(2, '0')}`,
+      close,
+      divCash: 0,
+      splitFactor: 1,
+      closeIsSplitAdjusted: false,
+    })),
+  });
+  const dd = { indicator: 'drawdown' as const, ticker: 'Q' };
+  const one = (
+    sig: NonNullable<RefStrategy['signals']>[number],
+    model: RefStrategy['model'] = REF_CURRENT,
+  ): RefStrategy => ({
+    model,
+    signals: [sig],
+    allocations: [{ name: 'x', holdings: [{ ticker: 'CASH_USD', weight: 100 }] }],
+  });
+  const run = (s: RefStrategy, closes: number[]) =>
+    refEvaluate(s, series(closes)).map((d) => d.signals.k);
+  // All-time drawdowns (peak 100): 0, -15, -21, -23, -20, -19, -17, -21, -22.5.
+  const closes = [100, 85, 79, 77, 80, 81, 83, 79, 77.5];
+
+  it('drawdown > -20 with t 2: true above -18, false below -22, kept between', () => {
+    const s = one({
+      id: 'k',
+      type: 'compare',
+      left: dd,
+      op: '>',
+      right: { threshold: -20 },
+      tolerancePct: 2,
+    });
+    expect(run(s, closes)).toEqual([true, true, true, false, false, false, true, true, false]);
+    // The legacy relative band, -20 +- 0.4, on the same strategy: -21 is already below it.
+    expect(run({ ...s, model: REF_LEGACY }, closes)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  it('the level on the left: -20 < drawdown with t 2 reads the same', () => {
+    const s = one({
+      id: 'k',
+      type: 'compare',
+      left: { threshold: -20 },
+      op: '<',
+      right: dd,
+      tolerancePct: 2,
+    });
+    expect(run(s, closes)).toEqual([true, true, true, false, false, false, true, true, false]);
+  });
+
+  it("'<' mirrored: return(1) < 2 with t 1", () => {
+    const s = one({
+      id: 'k',
+      type: 'compare',
+      left: { indicator: 'return', ticker: 'Q', length: 1 },
+      op: '<',
+      right: { threshold: 2 },
+      tolerancePct: 1,
+    });
+    // Returns +4 (first day: 4 < 2 false), +0.5 (d -1.5 < -1: true), +2.5 (kept), +3.5 (d 1.5 >
+    // 1: false), +1.5 (kept false).
+    const c = [100];
+    for (const r of [4, 0.5, 2.5, 3.5, 1.5]) c.push(c.at(-1)! * (1 + r / 100));
+    expect(run(s, c)).toEqual([false, true, true, false, false]);
+  });
+
+  it('volatility < 25 with t 1: true below 24, false above 26, kept between', () => {
+    // A 2-day volatility is |r1 - r2| / sqrt(2) x sqrt(252) x 100 (sample deviation of two
+    // returns), so each day's step in the return sets it: 23.5, 26.5, 24.5, 25.5, 23.5.
+    const k = Math.SQRT2 / (Math.sqrt(252) * 100);
+    const r = [0];
+    for (const [sign, v] of [
+      [1, 23.5],
+      [-1, 26.5],
+      [1, 24.5],
+      [-1, 25.5],
+      [1, 23.5],
+    ] as const) {
+      r.push(r.at(-1)! + sign * k * v);
+    }
+    const c = [100];
+    for (const x of r) c.push(c.at(-1)! * (1 + x));
+    const vols = refVolatility(c, 2).slice(2);
+    vols.forEach((v, i) => expect(v).toBeCloseTo([23.5, 26.5, 24.5, 25.5, 23.5][i]!, 9));
+    const s = one({
+      id: 'k',
+      type: 'compare',
+      left: { indicator: 'volatility', ticker: 'Q', length: 2 },
+      op: '<',
+      right: { threshold: 25 },
+      tolerancePct: 1,
+    });
+    // 23.5 (first day true), 26.5 (false), 24.5 (d -0.5: kept false), 25.5 (kept), 23.5 (true).
+    expect(run(s, c)).toEqual([true, false, false, false, true]);
+    // Relative (legacy), 25 +- 0.25: 24.5 is below it.
+    expect(run({ ...s, model: REF_LEGACY }, c)).toEqual([true, false, true, false, true]);
+  });
+
+  it('drawdown > -3 with t 3 never turns true again; the upper edge at 0 is a tie', () => {
+    const s = one({
+      id: 'k',
+      type: 'compare',
+      left: dd,
+      op: '>',
+      right: { threshold: -3 },
+      tolerancePct: 3,
+    });
+    // Drawdowns 0 (first day true), -1 (kept), -7 (false), 0 (d = 3: a tie, kept), 0 (kept).
+    expect(run(s, [100, 99, 93, 100, 101])).toEqual([true, true, false, false, false]);
+  });
+
+  it('a near-tie at a non-zero edge: within 1e-9 x max(t, |ref|), not 1e-9 x t', () => {
+    const s = one({
+      id: 'k',
+      type: 'compare',
+      left: { indicator: 'return', ticker: 'Q', length: 1 },
+      op: '>',
+      right: { threshold: -20 },
+      tolerancePct: 2,
+    });
+    const after = (...returns: number[]) => {
+      const c = [100];
+      for (const r of returns) c.push(c.at(-1)! * (1 + r / 100));
+      return run(s, c);
+    };
+    // First day -22.5: false. Then -18 + 1e-8: d = 2 + 1e-8, within 1e-9 x 20 = 2e-8 of the upper
+    // edge: a tie, kept (1e-9 x t = 2e-9 would flip it). -18 + 3e-8 is past it.
+    expect(after(-22.5, -18 + 1e-8)).toEqual([false, false]);
+    expect(after(-22.5, -18 + 3e-8)).toEqual([false, true]);
+    // The lower edge: from true, -22 - 1e-8 is a tie (kept true), -22 - 3e-8 past it.
+    expect(after(-15, -22 - 1e-8)).toEqual([true, true]);
+    expect(after(-15, -22 - 3e-8)).toEqual([true, false]);
+  });
+
+  it('t 0, reference 5, value 5 + 4e-9 keeps the state under both band modes', () => {
+    for (const model of [REF_CURRENT, REF_LEGACY]) {
+      const s = one(
+        {
+          id: 'k',
+          type: 'compare',
+          left: { indicator: 'return', ticker: 'Q', length: 1 },
+          op: '>',
+          right: { threshold: 5 },
+          tolerancePct: 0,
+        },
+        model,
+      );
+      // Returns +1 (false), then a return of 5 + 4e-9 percent (within 1e-9 x 5: a tie, kept).
+      const c = [100, 101, 101 * (1 + (5 + 4e-9) / 100)];
+      expect(run(s, c)).toEqual([false, false]);
+    }
+  });
+
+  // ref is the level on either side (a level on the left read as the mirror), so both spellings
+  // have the same tie room.
+  it('both spellings tie alike: return > 0 and 0 < return, t 0, r about -5e-10', () => {
+    const r1 = { indicator: 'return' as const, ticker: 'Q', length: 1 };
+    const c = [100, 101, 101 * (1 - 5e-12)];
+    for (const [left, op, right] of [
+      [r1, '>', { threshold: 0 }],
+      [{ threshold: 0 }, '<', r1],
+    ] as const) {
+      expect(run(one({ id: 'k', type: 'compare', left, op, right }), c)).toEqual([true, true]);
+    }
+  });
+
+  it('both spellings tie alike: drawdown < -20 and -20 > drawdown, t 5, D = -15 + 1.8e-8', () => {
+    for (const [close, want] of [
+      [85 + 1.8e-8, true],
+      [85 + 2.5e-8, false],
+    ] as const) {
+      for (const [left, op, right] of [
+        [dd, '<', { threshold: -20 }],
+        [{ threshold: -20 }, '>', dd],
+      ] as const) {
+        const s = one({ id: 'k', type: 'compare', left, op, right, tolerancePct: 5 });
+        expect(run(s, [100, 70, close])).toEqual([false, true, want]);
+      }
+    }
+  });
+
+  it('an edge of exactly 0: return > -0.5, t 0.5, r 7e-10 from false is a tie (room 1e-9)', () => {
+    const r1 = { indicator: 'return' as const, ticker: 'Q', length: 1 };
+    for (const [left, op, right] of [
+      [r1, '>', { threshold: -0.5 }],
+      [{ threshold: -0.5 }, '<', r1],
+    ] as const) {
+      const s = one({ id: 'k', type: 'compare', left, op, right, tolerancePct: 0.5 });
+      // Return -10 (false), then about 7e-10: within the floor of 1e-9 of the edge 0, kept.
+      expect(run(s, [100, 90, 90 * (1 + 7e-12)])).toEqual([false, false]);
+      // 1.1e-9 clears it.
+      expect(run(s, [100, 90, 90 * (1 + 1.1e-11)])).toEqual([false, true]);
+    }
+    // `volatility < 0.5` style: a lower edge of 0 (ref 0.5, t 0.5) on a return against a level.
+    const lt = one({
+      id: 'k',
+      type: 'compare',
+      left: r1,
+      op: '<',
+      right: { threshold: 0.5 },
+      tolerancePct: 0.5,
+    });
+    expect(run(lt, [100, 110, 110 * (1 - 7e-12)])).toEqual([false, false]);
+    expect(run(lt, [100, 110, 110 * (1 - 1.1e-11)])).toEqual([false, true]);
+  });
+
+  // Requirements 05 "Tolerance semantics": between two indicators the room is 1e-9 x max(t,
+  // |left|, |right|), at least 1e-9 when an edge read from either side is exactly 0, so a swap of
+  // the sides never changes a tie.
+  it('between two indicators a swap never changes a tie (D_B 0, D_A tiny; and the left side)', () => {
+    const a = { indicator: 'drawdown' as const, ticker: 'X', totalReturn: true };
+    const b = { indicator: 'drawdown' as const, ticker: 'Y' };
+    const two = (x: number[], y: number[]) => ({ ...series(x, 'X'), ...series(y, 'Y') });
+    for (const [left, op, right] of [
+      [a, '>', b],
+      [b, '<', a],
+    ] as const) {
+      // Day 3: D_A = -100 x 2^-53, D_B = 0, t 0: a tie, kept true.
+      const s = one({ id: 'k', type: 'compare', left, op, right, tolerancePct: 0 });
+      const days = refEvaluate(s, two([1, 1, 1 - 2 ** -53], [1, 0.9, 1]));
+      expect(days.map((d) => d.signals.k)).toEqual([false, true, true]);
+      // Day 3: D_A = -60 - 5.5e-8, D_B = -10, t 50: |d + t| 5.5e-8 is within 1e-9 x 60 (the
+      // left side's size), kept true; 7e-8 is not.
+      const wide = one({ id: 'k', type: 'compare', left, op, right, tolerancePct: 50 });
+      const at = (e: number) =>
+        refEvaluate(wide, two([1, 1, 0.4 * (1 - e)], [1, 0.4, 0.9])).map((d) => d.signals.k);
+      // (0.4 x (1 - e) is a drawdown of -60 - 40e.)
+      expect(at(5.5e-8 / 40)).toEqual([false, true, true]);
+      expect(at(7e-8 / 40)).toEqual([false, true, false]);
+    }
+  });
+
+  // Requirements 05: under points a relative band with a fixed level takes the level as ref (a
+  // level on the left read as the mirror); under relative ref stays the right side.
+  it('a relative band with the level on the left: ref the level under points only', () => {
+    const tr = { indicator: 'price' as const, ticker: 'Q', totalReturn: true };
+    const spell = (
+      left: typeof tr | { threshold: number },
+      op: '>' | '<',
+      right: typeof tr | { threshold: number },
+      model = REF_CURRENT,
+    ) => one({ id: 'k', type: 'compare', left, op, right, tolerancePct: 10 }, model);
+    // The total-return index 1, 1.105, 1, 0.895; ref 1 gives the band 0.9 to 1.1.
+    const closes = [100, 110.5, 100, 89.5];
+    const asRef = [false, true, true, false];
+    expect(run(spell(tr, '>', { threshold: 1 }), closes)).toEqual(asRef);
+    expect(run(spell({ threshold: 1 }, '<', tr), closes)).toEqual(asRef);
+    expect(run(spell(tr, '>', { threshold: 1 }, REF_LEGACY), closes)).toEqual(asRef);
+    expect(run(spell({ threshold: 1 }, '<', tr, REF_LEGACY), closes)).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it('the float trap: return(5) = 0 against return(20) = -1 with t 1 is a tie, not a flip', () => {
+    const c = Array.from({ length: 22 }, () => 100);
+    c[0] = 90;
+    c[15] = 100;
+    c[20] = 95;
+    c[16] = 99;
+    c[21] = 99;
+    const s = one({
+      id: 'k',
+      type: 'compare',
+      left: { indicator: 'return', ticker: 'Q', length: 5 },
+      op: '>',
+      right: { indicator: 'return', ticker: 'Q', length: 20 },
+      tolerancePct: 1,
+    });
+    // Day 20: return(5) -5 against return(20) about 5.6, false. Day 21: 0 against 99 / 100 - 1
+    // as a percent, -1 with float noise, so d is 1 up to rounding: a tie, kept false (d > t in
+    // float64, and the sum -1 + t is below 0).
+    expect(run(s, c)).toEqual([false, false]);
+    const [r5, r20] = [refReturn(c, 5)[21]!, refReturn(c, 20)[21]!];
+    expect(r5).toBe(0);
+    expect(r5 - r20).toBeGreaterThan(1);
   });
 });
 

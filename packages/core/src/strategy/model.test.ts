@@ -1,7 +1,7 @@
 // The engine model's reading and use (docs/indicators.md "Version freeze"; requirements 05
 // "Registering"). The build's CURRENT_MODEL is replaced here by one that differs from
-// LEGACY_MODEL, to prove a version stored before the freeze reads the legacy model, never the
-// current one (in this build the two have the same values, so equality alone proves nothing).
+// LEGACY_MODEL in every key, to prove a version stored before the freeze reads the legacy model,
+// never the current one (the build's two differ only in `bands`).
 import { describe, expect, it, vi } from 'vitest';
 import type { RawBar } from '../domain';
 import { backtest } from './backtest';
@@ -88,7 +88,11 @@ describe('reading a stored model', () => {
     expect(readModel({ ...LEGACY_MODEL, floor: 'none' }, 1)).toEqual({
       issues: [{ path: ['model', 'floor'], message: 'unknown model key "floor"' }],
     });
-    const bad = readModel({ ...LEGACY_MODEL, bands: 'points' }, 1);
+    // `points` is computed (points bands); a value no build computes is not.
+    expect(readModel({ ...LEGACY_MODEL, bands: 'points' }, 1)).toEqual({
+      model: { ...LEGACY_MODEL, bands: 'points' },
+    });
+    const bad = readModel({ ...LEGACY_MODEL, bands: 'absolute' }, 1);
     expect(bad).toEqual({
       issues: [
         { path: ['model', 'bands'], message: expect.stringMatching(/not a value this build/) },

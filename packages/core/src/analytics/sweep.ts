@@ -1,7 +1,9 @@
 // Parameter sweep driver (requirements 09 "Parameter stability"; docs/analytics.md "Statistics",
 // "Parameter sweep"): the variants of a strategy over a grid, in a fixed order, each validated and
-// evaluated by the caller; and a variant's neighbors. A variant that fails validation is kept with
-// its error (it was tried), never dropped.
+// evaluated by the caller; and a variant's neighbors. A variant that fails validation, or that
+// strategy check's comparison refusals refuse under its model, is kept with its error (it was
+// tried), never dropped.
+import { type Refusal, comparisonRefusalsOf } from '../strategy/refusals';
 import { Strategy } from '../strategy/schema';
 
 export type ParameterPath = readonly (string | number)[];
@@ -20,6 +22,9 @@ export interface SweepVariant {
   /** The validated variant, or why it is not a valid strategy. */
   strategy?: Strategy;
   error?: string;
+  /** A variant refused by strategy check: its refusals with their values, for the caller to
+   * translate through `strategyCheck` (`error` holds only their paths and codes). */
+  refusals?: Refusal[];
 }
 
 export interface SweepResult<R> extends SweepVariant {
@@ -110,17 +115,39 @@ export function sweepVariants(strategy: Strategy, grid: readonly SweepParameter[
       }
     });
     const parsed = Strategy.safeParse(copy);
-    out.push(
-      parsed.success
-        ? { index: [...index], values, strategy: { ...parsed.data, model } }
-        : {
-            index: [...index],
-            values,
-            error: parsed.error.issues
-              .map((i) => `${i.path.map(String).join('.')}: ${i.message}`)
-              .join('; '),
-          },
-    );
+    if (!parsed.success) {
+      out.push({
+        index: [...index],
+        values,
+        error: parsed.error.issues
+          .map((i) => `${i.path.map(String).join('.')}: ${i.message}`)
+          .join('; '),
+      });
+    } else {
+      // Each variant is also checked by strategy check's comparison refusals ("Fixed levels" and
+      // the band rules, not the registration-only account and CASH_BASE gates) read under its
+      // model (docs/analytics.md "Parameter sweep"): a refused variant is kept with its refusals
+      // as its error (paths and codes) and in `refusals` (with their values, which the caller
+      // translates through `strategyCheck`).
+      const variant = { ...parsed.data, model };
+      const refusals = comparisonRefusalsOf(variant);
+      out.push(
+        refusals.length === 0
+          ? { index: [...index], values, strategy: variant }
+          : {
+              index: [...index],
+              values,
+              refusals,
+              error: refusals
+                .map((r) =>
+                  r.path.length
+                    ? `${r.path.map(String).join('.')}: refused (${r.code})`
+                    : `refused (${r.code})`,
+                )
+                .join('; '),
+            },
+      );
+    }
     let k = grid.length - 1;
     while (k >= 0 && index[k] === grid[k]!.values.length - 1) {
       index[k] = 0;

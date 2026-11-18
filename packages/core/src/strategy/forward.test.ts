@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RawBar } from '../domain';
+import { LEGACY_MODEL } from './engine-model';
 import { SAFE_STATE, dependencies, forwardDecision } from './forward';
 import { Strategy } from './schema';
 import { parsePlainAgainstLevel } from './testkit';
@@ -395,6 +396,42 @@ describe('forwardDecision', () => {
     // Day 4's 90 leaves the band (off whatever came before): the stand-in no longer counts.
     const after = forwardDecision(band, day(4), input, health);
     expect(after).toMatchObject({ dataStatus: 'green', allocation: 'Calm', reasons: [] });
+  });
+
+  it('the margin test on a points band: a stand-in that could reach inside the band is red', () => {
+    // Return(1) > 0 with t 2: under the current model a points band (on above 2, off below -2,
+    // else kept; requirements 05 "Tolerance semantics"). Days 1-2 return 0 (off: a tie on the
+    // first day, then kept); day 3's stand-in close 103 returns 3, on.
+    const pts = one({
+      type: 'compare',
+      left: { indicator: 'return', ticker: 'X', length: 1 },
+      op: '>',
+      right: { threshold: 0 },
+      tolerancePct: 2,
+    });
+    expect(pts.model.bands).toBe('points');
+    const input = { X: bars([100, 100, 100, 103]) };
+    const health = (band: number) => ({
+      X: {
+        ...green,
+        status: 'yellow' as const,
+        reasons: ['stand_in@s'],
+        standIns: [{ date: D, band }],
+      },
+      X3: green,
+    });
+    // A 1% stand-in band: the low corner 101.97 returns 1.97, inside the band, so off is kept.
+    const close = forwardDecision(pts, D, input, health(0.01));
+    expect(close).toMatchObject({ dataStatus: 'red', safeStateApplied: true });
+    expect(close.reasons).toContain('X:decision_margin');
+    // A 0.5% band: the corners return 2.485 to 3.515, every one above 2: the normal decision.
+    const far = forwardDecision(pts, D, input, health(0.005));
+    expect(far).toMatchObject({ dataStatus: 'yellow', allocation: 'Risk on' });
+    expect(far.signals).toEqual({ A: true });
+    // The legacy model's relative band around a reference of 0 has no width: 1.97 > 0 is on
+    // whatever came before, so the same 1% stand-in cannot flip it.
+    const legacy = forwardDecision({ ...pts, model: LEGACY_MODEL }, D, input, health(0.01));
+    expect(legacy).toMatchObject({ dataStatus: 'yellow', allocation: 'Risk on' });
   });
 
   it('red when the day cannot be evaluated (no bar that day)', () => {

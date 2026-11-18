@@ -33,8 +33,12 @@ describe('refReadModel', () => {
     expect(refReadModel({ ...LEGACY, floor: 'none' }, 1)).toEqual({
       errors: ['reference: unknown model key floor'],
     });
+    // `points` is computed (points bands); a value no build computes is not.
     expect(refReadModel({ ...LEGACY, bands: 'points' }, 1)).toEqual({
-      errors: ['reference: model.bands "points" is not computed'],
+      model: { ...LEGACY, bands: 'points' },
+    });
+    expect(refReadModel({ ...LEGACY, bands: 'absolute' }, 1)).toEqual({
+      errors: ['reference: model.bands "absolute" is not computed'],
     });
     const { synthetic: _s, ...lacking } = LEGACY;
     expect(refReadModel(lacking, 1)).toEqual({
