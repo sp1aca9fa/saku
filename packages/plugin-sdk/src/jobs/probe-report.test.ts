@@ -172,6 +172,159 @@ describe('probeReport', () => {
     expect(text).toContain('2 left out, close time unknown');
   });
 
+  it('names the latest change after close over all probe dates, with fields and values (C81)', () => {
+    const full = (at: string, date: string, o: Partial<ProbeLine> = {}): ProbeLine => ({
+      ...bar(at, date, 10, 'beta'),
+      v: 2,
+      open: 9,
+      high: 11,
+      low: 8,
+      closeIsSplitAdjusted: false,
+      splitFactor: 1,
+      ...o,
+    });
+    const text = probeReport({
+      lines: [
+        // 2026-03-06 (close 21:00Z): open changed at 22:30Z (90 min), high and low at 03:30Z the
+        // next day (390 min): the latest after close, though the date is older.
+        full('2026-03-06T21:30:00.000Z', '2026-03-06'),
+        full('2026-03-06T22:30:00.000Z', '2026-03-06', { open: 9.1 }),
+        full('2026-03-07T03:30:00.000Z', '2026-03-06', { open: 9.1, high: 11.5, low: 7.9 }),
+        // 2026-03-09 (close 20:00Z): close changed at 22:00Z (120 min), more recent in time.
+        full('2026-03-09T20:30:00.000Z', '2026-03-09'),
+        full('2026-03-09T22:00:00.000Z', '2026-03-09', { close: 10.2 }),
+        full('2026-03-10T22:00:00.000Z', '2026-03-09', { close: 10.2 }),
+      ],
+      unreadable: 0,
+      sessions,
+    });
+    expect(text).toContain(
+      'Latest after close (first seen or changed; adjusted close left out): 2026-03-06, ' +
+        'changed 2026-03-06 22:30 (390 min after close): high 11 -> 11.5, low 8 -> 7.9 ' +
+        "(left out: 1 bar already there at the source's first probe).",
+    );
+  });
+
+  it('latest change: none seen, still changing, and dates with an unknown close left out', () => {
+    expect(
+      probeReport({
+        lines: [bar('2026-03-06T21:30:00.000Z', '2026-03-06', 10)],
+        unreadable: 0,
+        sessions,
+      }),
+    ).toContain(
+      'Latest after close (first seen or changed; adjusted close left out): none seen ' +
+        "(left out: 1 bar already there at the source's first probe).",
+    );
+    // The only change is in the latest probe: shown, marked.
+    expect(
+      probeReport({
+        lines: [
+          bar('2026-03-06T21:30:00.000Z', '2026-03-06', 10),
+          bar('2026-03-06T23:30:00.000Z', '2026-03-06', 10.5),
+        ],
+        unreadable: 0,
+        sessions,
+      }),
+    ).toContain(
+      '(150 min after close): close 10 -> 10.5; may still change ' +
+        "(left out: 1 bar already there at the source's first probe).",
+    );
+    // No calendar: every close is unknown, so no latest change is named.
+    expect(
+      probeReport({
+        lines: [
+          bar('2026-03-06T21:30:00.000Z', '2026-03-06', 10),
+          bar('2026-03-06T23:30:00.000Z', '2026-03-06', 10.5),
+          bar('2026-03-07T23:30:00.000Z', '2026-03-06', 10.5),
+        ],
+        unreadable: 0,
+      }),
+    ).toContain(
+      'Latest after close (first seen or changed; adjusted close left out): none seen ' +
+        '(left out: 2 probe lines on dates with an unknown close time).',
+    );
+  });
+
+  it('latest after close: a late first sighting counts, with the probe before it (C81)', () => {
+    const text = probeReport({
+      lines: [
+        // 2026-03-06 (close 21:00Z) was already there at the first probe: its appearance time is
+        // unknown, so its 1590 min are left out, not read as a late bar.
+        bar('2026-03-07T23:30:00.000Z', '2026-03-06', 10),
+        // 2026-03-09 (close 20:00Z): absent from the 03-09 22:20Z probe, first seen at 04:20Z
+        // the next day (500 min) and never changed: a late bar.
+        bar('2026-03-09T22:20:00.000Z', '2026-03-06', 10),
+        bar('2026-03-10T04:20:00.000Z', '2026-03-09', 11),
+        bar('2026-03-10T05:20:00.000Z', '2026-03-09', 11),
+      ],
+      unreadable: 0,
+      sessions,
+    });
+    expect(text).toContain(
+      'Latest after close (first seen or changed; adjusted close left out): 2026-03-09, ' +
+        'first seen 2026-03-10 00:20 (500 min after close; previous probe 2026-03-09 18:20), ' +
+        "no later change (left out: 1 bar already there at the source's first probe).",
+    );
+  });
+
+  it('latest after close leaves the adjusted close out and shows it on its own line (C81)', () => {
+    const text = probeReport({
+      lines: [
+        bar('2026-03-05T21:30:00.000Z', '2026-03-05', 10),
+        bar('2026-03-06T21:30:00.000Z', '2026-03-05', 10),
+        { ...bar('2026-03-06T21:30:00.000Z', '2026-03-06', 20), providerAdjClose: 20 },
+        // 2026-03-06 (close 21:00Z): close changed at 23:30Z (150 min).
+        { ...bar('2026-03-06T23:30:00.000Z', '2026-03-06', 20.5), providerAdjClose: 20 },
+        // An ex-date rewrite of the older dates' adjusted close days later: not a late bar.
+        { ...bar('2026-03-10T21:30:00.000Z', '2026-03-05', 10), providerAdjClose: 9.9 },
+        { ...bar('2026-03-10T21:30:00.000Z', '2026-03-06', 20.5), providerAdjClose: 19.9 },
+        bar('2026-03-10T22:30:00.000Z', '2026-03-05', 10),
+      ],
+      unreadable: 0,
+      sessions,
+    });
+    expect(text).toContain(
+      'Latest after close (first seen or changed; adjusted close left out): 2026-03-06, ' +
+        'changed 2026-03-06 18:30 (150 min after close): close 20 -> 20.5 ' +
+        "(left out: 1 bar already there at the source's first probe).",
+    );
+    // 2026-03-05: none -> 9.9 at 21:30Z on 03-10 (the line before had no adjusted close), and
+    // back to none at 22:30Z on 03-10: 7290 min after its 21:00Z close, the latest.
+    expect(text).toContain(
+      'Adjusted close (verification only, rewritten on ex-dates): latest change after close: ' +
+        '2026-03-05, seen 2026-03-10 18:30 (7290 min after close): providerAdjClose 9.9 -> none; ' +
+        'may still change.',
+    );
+  });
+
+  it('counts a probe line changing several fields on an unknown-close date once', () => {
+    const v2 = (at: string, o: Partial<ProbeLine> = {}): ProbeLine => ({
+      ...bar(at, '2027-01-04', 10),
+      v: 2,
+      open: 9,
+      high: 11,
+      low: 8,
+      ...o,
+    });
+    const text = probeReport({
+      lines: [
+        // 2026-03-06 is known (first seen 30 min after close, previous probe 03-05).
+        bar('2026-03-05T21:30:00.000Z', '2026-03-05', 10),
+        bar('2026-03-06T21:30:00.000Z', '2026-03-06', 10),
+        // 2027-01-04 is past the calendar: first sighting and one line of three changes, left out.
+        v2('2026-03-06T21:30:00.000Z'),
+        v2('2026-03-06T22:30:00.000Z', { open: 9.1, high: 11.1, low: 8.1 }),
+      ],
+      unreadable: 0,
+      sessions,
+    });
+    expect(text).toContain(
+      '(left out: 2 probe lines on dates with an unknown close time; ' +
+        "1 bar already there at the source's first probe).",
+    );
+  });
+
   it('says so with no lines', () => {
     expect(probeReport({ lines: [], unreadable: 0 })).toContain('No probe lines.');
   });

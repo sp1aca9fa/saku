@@ -22,13 +22,48 @@ export interface ProbeLine {
   at: string;
   source: string;
   ticker: string;
+  /**
+   * 2: the line records every field of the bar (from 2026-11-18, C81); a field the source did not
+   * send is left out. Absent (lines written before): only close, volume, divCash and
+   * providerAdjClose were recorded, so the other fields of such a line are unknown, never "none".
+   */
+  v?: 2;
   date?: string;
+  open?: number;
+  high?: number;
+  low?: number;
   close?: number;
+  closeIsSplitAdjusted?: boolean;
   volume?: number;
   divCash?: number;
+  splitFactor?: number;
   providerAdjClose?: number;
   error?: string;
 }
+
+/** Every field of a bar a probe line records (`RawBar` without its date), in report order. */
+export const PROBE_FIELDS = [
+  'open',
+  'high',
+  'low',
+  'close',
+  'closeIsSplitAdjusted',
+  'volume',
+  'divCash',
+  'splitFactor',
+  'providerAdjClose',
+] as const;
+export type ProbeField = (typeof PROBE_FIELDS)[number];
+
+/** The fields lines without `v` recorded (the probe before 2026-11-18). */
+const V1_FIELDS: readonly ProbeField[] = ['close', 'volume', 'divCash', 'providerAdjClose'];
+
+/** The fields a line recorded: a field outside them is unknown on that line, not missing. */
+export function recordedFields(l: ProbeLine): readonly ProbeField[] {
+  return l.v === 2 ? PROBE_FIELDS : V1_FIELDS;
+}
+
+type FieldValue = number | boolean | undefined;
 
 export async function probe(
   plugins: LoadedPlugins,
@@ -62,10 +97,16 @@ export async function probe(
         lines.push({
           at,
           ...base,
+          v: 2,
           date: b.date,
+          ...(b.open !== undefined && { open: b.open }),
+          ...(b.high !== undefined && { high: b.high }),
+          ...(b.low !== undefined && { low: b.low }),
           close: b.close,
+          closeIsSplitAdjusted: b.closeIsSplitAdjusted,
           ...(b.volume !== undefined && { volume: b.volume }),
           divCash: b.divCash,
+          splitFactor: b.splitFactor,
           ...(b.providerAdjClose !== undefined && { providerAdjClose: b.providerAdjClose }),
         });
       }
@@ -84,28 +125,75 @@ export async function probe(
   return lines;
 }
 
+/** One value change seen by the probe: the line at `at` differed from the field's last value. */
+export interface ProbeChange {
+  source: string;
+  date: string;
+  /** The probe time of the line that showed the new value. */
+  at: string;
+  field: ProbeField;
+  /** Undefined: the source sent no value for the field (on a line that records it). */
+  old: FieldValue;
+  new: FieldValue;
+}
+
 /**
- * Per source and date: when the bar first appeared, and when its values last changed, from the
- * probe file's lines (oldest first).
+ * Every value change per source and date over all the probe file's lines (oldest first). Each
+ * field is compared with its last recorded value for that source and date; a line that did not
+ * record a field (written before the field was recorded) neither changes it nor resets it, so a
+ * field starts being compared from the first line that records it (C81: every field, every
+ * probe date).
+ */
+export function valueChanges(lines: ProbeLine[]): ProbeChange[] {
+  const out: ProbeChange[] = [];
+  const last = new Map<string, Map<ProbeField, FieldValue>>();
+  for (const l of lines) {
+    if (!l.date) continue;
+    const key = `${l.source}|${l.date}`;
+    const known = last.get(key) ?? new Map<ProbeField, FieldValue>();
+    for (const field of recordedFields(l)) {
+      const value = l[field];
+      if (known.has(field) && known.get(field) !== value) {
+        out.push({
+          source: l.source,
+          date: l.date,
+          at: l.at,
+          field,
+          old: known.get(field),
+          new: value,
+        });
+      }
+      known.set(field, value);
+    }
+    last.set(key, known);
+  }
+  return out;
+}
+
+/**
+ * Per source and date: when the bar first appeared, and when any of its recorded values last
+ * changed (`valueChanges`), from the probe file's lines (oldest first).
  */
 export function finalization(lines: ProbeLine[]) {
   const out = new Map<
     string,
     { source: string; date: string; first: string; lastChange: string; changes: number }
   >();
-  const last = new Map<string, string>();
   for (const l of lines) {
     if (!l.date) continue;
     const key = `${l.source}|${l.date}`;
-    const values = JSON.stringify([l.close, l.volume, l.divCash, l.providerAdjClose]);
-    const seen = out.get(key);
-    if (!seen) {
+    if (!out.has(key)) {
       out.set(key, { source: l.source, date: l.date, first: l.at, lastChange: l.at, changes: 0 });
-    } else if (last.get(key) !== values) {
-      seen.lastChange = l.at;
-      seen.changes++;
     }
-    last.set(key, values);
+  }
+  // A probe line that changed several fields is one change.
+  const counted = new Set<string>();
+  for (const c of valueChanges(lines)) {
+    const key = `${c.source}|${c.date}`;
+    const seen = out.get(key)!;
+    seen.lastChange = c.at;
+    if (!counted.has(`${key}|${c.at}`)) seen.changes++;
+    counted.add(`${key}|${c.at}`);
   }
   return [...out.values()];
 }

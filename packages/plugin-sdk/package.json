@@ -16,6 +16,7 @@
     "health": "tsx src/cli/health.ts",
     "audit-report": "tsx src/cli/audit.ts",
     "drill": "tsx src/cli/drill.ts",
+    "measure": "tsx src/cli/measure.ts",
     "tax-accounts": "tsx src/cli/tax-accounts.ts"
   },
   "dependencies": {

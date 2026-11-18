@@ -1,30 +1,34 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { RawBar } from '@saku/core';
 import { describe, expect, it } from 'vitest';
 import type { UsageStore } from '../http';
 import { emptyPlugins, pluginContext } from '../registry';
 import type { BarSource } from '../types';
-import { finalization, probe } from './probe';
+import { type ProbeLine, finalization, probe, valueChanges } from './probe';
 
 const quiet = { info() {}, warn() {} };
 
 const source = (
   key: string,
-  fetch: () => Promise<{ date: string; close: number }[]>,
+  fetch: () => Promise<({ date: string; close: number } & Partial<RawBar>)[]>,
 ): BarSource => ({
   info: { key, kind: 'bar', name: key, provides: {}, suggestedRole: 'secondary', termsUrl: 'x' },
   fetchBars: async () =>
-    (await fetch()).map((b) => ({ ...b, closeIsSplitAdjusted: false, divCash: 0, splitFactor: 1 })),
+    (await fetch()).map((b) => ({ closeIsSplitAdjusted: false, divCash: 0, splitFactor: 1, ...b })),
 });
 
 describe('probe', () => {
-  it('appends what each source returned, and errors, to the probe file', async () => {
+  it('appends every field each source returned, and errors, to the probe file', async () => {
     const file = join(mkdtempSync(join(tmpdir(), 'saku-probe-')), 'probe.jsonl');
     const plugins = {
       ...emptyPlugins(),
       bars: [
-        source('a', async () => [{ date: '2026-01-05', close: 10 }]),
+        source('a', async () => [
+          { date: '2026-01-05', open: 9.5, high: 10.2, low: 9.4, close: 10, volume: 7 },
+          { date: '2026-01-06', close: 11, splitFactor: 2, closeIsSplitAdjusted: true },
+        ]),
         source('b', async () => {
           throw new Error('HTTP 503');
         }),
@@ -47,9 +51,28 @@ describe('probe', () => {
         at: '2026-01-05T22:20:00.000Z',
         source: 'a',
         ticker: 'AAA',
+        v: 2,
         date: '2026-01-05',
+        open: 9.5,
+        high: 10.2,
+        low: 9.4,
         close: 10,
+        closeIsSplitAdjusted: false,
+        volume: 7,
         divCash: 0,
+        splitFactor: 1,
+      },
+      // A field the source did not send is left out (never written as 0).
+      {
+        at: '2026-01-05T22:20:00.000Z',
+        source: 'a',
+        ticker: 'AAA',
+        v: 2,
+        date: '2026-01-06',
+        close: 11,
+        closeIsSplitAdjusted: true,
+        divCash: 0,
+        splitFactor: 2,
       },
       { at: '2026-01-05T22:20:00.000Z', source: 'b', ticker: 'AAA', error: 'HTTP 503' },
     ]);
@@ -205,5 +228,64 @@ describe('probe', () => {
     expect(finalization([l('t1', 10), l('t2', 10.1), l('t3', 10.1), l('t4', 10.1)])).toEqual([
       { source: 'a', date: 'd', first: 't1', lastChange: 't2', changes: 1 },
     ]);
+  });
+
+  it('compares every recorded field; a change of several fields at once is one change', () => {
+    const l = (at: string, o: Partial<ProbeLine>): ProbeLine => ({
+      at,
+      source: 'a',
+      ticker: 'AAA',
+      v: 2,
+      date: 'd',
+      open: 1,
+      high: 2,
+      low: 1,
+      close: 1.5,
+      closeIsSplitAdjusted: false,
+      divCash: 0,
+      splitFactor: 1,
+      ...o,
+    });
+    const lines = [
+      l('t1', {}),
+      l('t2', { low: 0.9 }),
+      l('t3', { low: 0.9, open: 1.1, splitFactor: 2 }),
+      l('t4', { low: 0.9, open: 1.1, splitFactor: 2, volume: 5 }),
+      l('t5', { low: 0.9, open: 1.1, splitFactor: 2, volume: 5 }),
+    ];
+    expect(finalization(lines)).toEqual([
+      { source: 'a', date: 'd', first: 't1', lastChange: 't4', changes: 3 },
+    ]);
+    expect(valueChanges(lines).map((c) => [c.at, c.field, c.old, c.new])).toEqual([
+      ['t2', 'low', 1, 0.9],
+      ['t3', 'open', 1, 1.1],
+      ['t3', 'splitFactor', 1, 2],
+      ['t4', 'volume', undefined, 5],
+    ]);
+  });
+
+  it('lines from before every field was recorded: the new fields are compared from their first line', () => {
+    const old: ProbeLine = {
+      at: 't1',
+      source: 'a',
+      ticker: 'AAA',
+      date: 'd',
+      close: 10,
+      divCash: 0,
+    };
+    const next: ProbeLine = {
+      ...old,
+      at: 't2',
+      v: 2,
+      open: 9,
+      closeIsSplitAdjusted: false,
+      splitFactor: 1,
+    };
+    // t2 records open for the first time: not a change. t3 changes it.
+    const lines = [old, next, { ...next, at: 't3', open: 9.1 }];
+    expect(valueChanges(lines).map((c) => [c.at, c.field])).toEqual([['t3', 'open']]);
+    expect(finalization(lines)[0]).toMatchObject({ lastChange: 't3', changes: 1 });
+    // An old line after a new one leaves the new fields' last values as they were.
+    expect(valueChanges([next, { ...old, at: 't3' }, { ...next, at: 't4' }])).toEqual([]);
   });
 });

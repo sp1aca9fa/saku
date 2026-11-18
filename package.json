@@ -30,6 +30,7 @@
     "verify": "pnpm --silent --filter @saku/plugin-sdk jobs verify",
     "checks": "pnpm --silent --filter @saku/plugin-sdk jobs checks",
     "probe": "pnpm --silent --filter @saku/plugin-sdk jobs probe",
+    "measure": "pnpm --silent --filter @saku/plugin-sdk measure",
     "health": "pnpm --silent --filter @saku/plugin-sdk health",
     "audit-report": "pnpm --silent --filter @saku/plugin-sdk audit-report",
     "spike": "pnpm --silent --filter @saku/plugin-sdk jobs spike",
