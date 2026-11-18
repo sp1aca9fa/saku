@@ -1089,12 +1089,22 @@ describe('reference: points bands', () => {
 
 describe('reference: one ticker grammar', () => {
   it('reads the well-formed forms', () => {
-    expect(refParseTicker('SPY')).toEqual({ base: 'SPY', L: 1, E: 0 });
+    // Not written: undefined (the model gives the default).
+    expect(refParseTicker('SPY')).toEqual({ base: 'SPY', L: 1 });
     expect(refParseTicker('SPY?L=3&E=0.9')).toEqual({ base: 'SPY', L: 3, E: 0.9 });
     expect(refParseTicker('SPY?E=0.9&L=3')).toEqual({ base: 'SPY', L: 3, E: 0.9 });
-    expect(refParseTicker('SPY?L=0.5')).toEqual({ base: 'SPY', L: 0.5, E: 0 });
+    expect(refParseTicker('SPY?L=0.5')).toEqual({ base: 'SPY', L: 0.5 });
     expect(refParseTicker('SPY?E=0')).toEqual({ base: 'SPY', L: 1, E: 0 });
-    expect(refParseTicker('CASH_USD')).toEqual({ base: 'CASH_USD', L: 1, E: 0 });
+    expect(refParseTicker('CASH_USD')).toEqual({ base: 'CASH_USD', L: 1 });
+    expect(refParseTicker('SPY?SP=10&SW=0&L=-1.5')).toBeUndefined();
+    expect(refParseTicker('SPY?SW=0&L=-1.5')).toEqual({ base: 'SPY', L: -1.5, SW: 0 });
+    expect(refParseTicker('SPY?SP=10&SW=2&E=1&L=3')).toEqual({
+      base: 'SPY',
+      L: 3,
+      E: 1,
+      SW: 2,
+      SP: 10,
+    });
   });
 
   it('refuses everything else', () => {
@@ -1116,8 +1126,17 @@ describe('reference: one ticker grammar', () => {
       'X?L=3&',
       'X?L=3&E=1&E=1',
       'X?L=0',
-      'X?L=-1',
+      'X?L=-0',
       'X?E=-0.1',
+      'X?L=3&SW=-1',
+      'X?L=3&SP=11',
+      'X?L=3&SP=-0.5',
+      'X?L=-1&SP=0.4',
+      'X?L=3&FR=CASHX',
+      'X?FR=x',
+      'X?L=3&SW=1&SW=1',
+      'X?L=3&SP=0.4&SP=0.4',
+      'X?L=3&sw=1',
       `X?L=${'9'.repeat(400)}`,
       'CASH_USD?L=2',
       'CASH_USD?E=0',
@@ -1140,7 +1159,7 @@ describe('reference: one ticker grammar', () => {
         closeIsSplitAdjusted: false,
       })),
     };
-    for (const ticker of ['X?L=', 'X?L=1e1', 'X?L=2&L=3', 'X?L=-1', 'CASH_USD?L=2']) {
+    for (const ticker of ['X?L=', 'X?L=1e1', 'X?L=2&L=3', 'X?L=3&FR=CASHX', 'CASH_USD?L=2']) {
       const days: RefDay[] = ['2026-06-01', '2026-06-02'].map((date) => ({
         date,
         signals: {},
@@ -1455,10 +1474,14 @@ describe('reference: bars between sessions (docs/indicators.md "Returns")', () =
   const hold = (t: string) => [{ ticker: t, weight: 100 }];
   const decide = (t: string, dates: string[]): RefDay[] =>
     dates.map((date) => ({ date, signals: {}, allocation: 'a', holdings: hold(t) }));
-  const strategy = (t: string, execution: 'next_close' | 'next_open' = 'next_close') => ({
+  const strategy = (
+    t: string,
+    execution: 'next_close' | 'next_open' = 'next_close',
+    model: RefStrategy['model'] = REF_CURRENT,
+  ) => ({
     execution,
     costs: ZERO,
-    model: REF_CURRENT,
+    model,
     allocations: [
       { name: 'a', holdings: hold(t) },
       { name: 'g', holdings: hold('G') },
@@ -1495,11 +1518,15 @@ describe('reference: bars between sessions (docs/indicators.md "Returns")', () =
   });
 
   it('a synthetic ticker resets daily over a gap, financing per covered day', () => {
-    // X: 100, 100, gap 110, 121. L = 2, rate 25.2% (0.001 a day): two covered days, each
-    // 1 + 2 x 0.1 - (2 - 1) x 0.001 = 1.199: 1.199^2 = 1.437601.
+    // X: 100, 100, gap 110, 121. L = 2, rate 25.2% (0.001 a day): two covered days.
     const X = mk([{ close: 100 }, { close: 100 }, { close: 110 }, { close: 121 }]);
+    // saku-v0: each 1 + 2 x 0.1 - (2 - 1) x 0.001 = 1.199: 1.199^2 = 1.437601.
+    const legacy = strategy('X?L=2', 'next_close', REF_LEGACY);
+    const v0 = refBacktest(legacy, decide('X?L=2', sessionDates), { X, G }, () => 25.2);
+    expect(v0.equity[2]).toBeCloseTo(1.199 ** 2, 12);
+    // testfol: SW 1.1, SP 0.4, E 0.5: each 1.2 - 1.1 x 1 x (25.2 + 0.4) / 25200 - 0.5 / 25200.
     const r = refBacktest(strategy('X?L=2'), decide('X?L=2', sessionDates), { X, G }, () => 25.2);
-    expect(r.equity[2]).toBeCloseTo(1.199 ** 2, 12);
+    expect(r.equity[2]).toBeCloseTo((1.2 - (1.1 * 25.6) / 25200 - 0.5 / 25200) ** 2, 12);
   });
 
   it('a cash-only strategy takes its sessions from the evaluated dates', () => {
@@ -1675,10 +1702,14 @@ describe('reference: covered days (docs/indicators.md "Returns", "Cash", "Synthe
     );
   const G = mk([10, 10, undefined, undefined, undefined, 10]);
   const hold = (t: string) => [{ ticker: t, weight: 100 }];
-  const strategy = (t: string, execution: 'next_close' | 'same_close' = 'next_close') => ({
+  const strategy = (
+    t: string,
+    execution: 'next_close' | 'same_close' = 'next_close',
+    model: RefStrategy['model'] = REF_CURRENT,
+  ) => ({
     execution,
     costs: ZERO,
-    model: REF_CURRENT,
+    model,
     allocations: [
       { name: 'a', holdings: hold(t) },
       { name: 'g', holdings: hold('G') },
@@ -1690,22 +1721,51 @@ describe('reference: covered days (docs/indicators.md "Returns", "Cash", "Synthe
 
   it('X?L=3 falling 15% a day over a 3-day gap stays positive and equals the daily reset', () => {
     const X = mk([100, 100, 85, 72.25, 61.4125, 52.200625]);
-    const r = refBacktest(strategy('X?L=3'), decide('X?L=3', sessions), { X, G }, () => 0);
+    const legacy = strategy('X?L=3', 'next_close', REF_LEGACY);
+    const r = refBacktest(legacy, decide('X?L=3', sessions), { X, G }, () => 0);
     expect(r.dates).toEqual(sessions);
-    // Four covered days (D[2..4], D[5]), each 1 - 3 x 0.15 = 0.55.
+    // saku-v0: four covered days (D[2..4], D[5]), each 1 - 3 x 0.15 = 0.55.
     expect(r.equity[2]).toBeCloseTo(0.55 ** 4, 12);
     expect(r.equity[2]).toBeGreaterThan(0);
     // With a rate of 25.2% (0.001 a day): each day 1 - 0.45 - 2 x 0.001 = 0.548.
-    const f = refBacktest(strategy('X?L=3'), decide('X?L=3', sessions), { X, G }, () => 25.2);
+    const f = refBacktest(legacy, decide('X?L=3', sessions), { X, G }, () => 25.2);
     expect(f.equity[2]).toBeCloseTo(0.548 ** 4, 12);
+    // testfol (SW 1.1, SP 0.4, E 1): each day 0.55 - 1.1 x 2 x (25.2 + 0.4) / 25200 - 1 / 25200.
+    const t = refBacktest(strategy('X?L=3'), decide('X?L=3', sessions), { X, G }, () => 25.2);
+    expect(t.equity[2]).toBeCloseTo((0.55 - (2.2 * 25.6) / 25200 - 1 / 25200) ** 4, 12);
+    expect(t.floored).toBeUndefined();
   });
 
-  it('a day whose growth is not above 0 fails', () => {
+  it('saku-v0: a day whose growth is not above 0 fails', () => {
     // X falls 40% on a covered day: 1 - 3 x 0.4 = -0.2.
     const X = mk([100, 100, 60, 60, 60, 60]);
-    expect(() =>
-      refBacktest(strategy('X?L=3'), decide('X?L=3', sessions), { X, G }, () => 0),
-    ).toThrow(/growth/);
+    const legacy = strategy('X?L=3', 'next_close', REF_LEGACY);
+    expect(() => refBacktest(legacy, decide('X?L=3', sessions), { X, G }, () => 0)).toThrow(
+      /growth/,
+    );
+  });
+
+  it('testfol: a covered day at or below -100% is floored at 0, listed, and stays 0', () => {
+    const X = mk([100, 100, 60, 60, 60, 60]);
+    const r = refBacktest(strategy('X?L=3'), decide('X?L=3', sessions), { X, G }, () => 0);
+    expect(r.equity).toEqual([1, 1, 0]);
+    expect(r.floored).toHaveLength(1);
+    expect(r.floored![0]!.ticker).toBe('X?L=3');
+    expect(r.floored![0]!.date).toBe(D[2]);
+    expect(r.floored![0]!.baseReturn).toBeCloseTo(-0.4, 12);
+    // Exactly -1/3: 1 - 3 x 1/3 less the carry is below 0, floored too.
+    const third = mk([90, 90, 60, 60, 60, 60]);
+    const z = refBacktest(strategy('X?L=3'), decide('X?L=3', sessions), { X: third, G }, () => 0);
+    expect(z.equity[2]).toBe(0);
+  });
+
+  it('testfol: a base return at or below -100%, or not a number, fails, never floored', () => {
+    for (const close of [0, Number.NaN]) {
+      const X = mk([100, 100, close, 60, 60, 60]);
+      expect(() =>
+        refBacktest(strategy('X?L=3'), decide('X?L=3', sessions), { X, G }, () => 0),
+      ).toThrow(/bad data, not floored/);
+    }
   });
 
   it('cash earns each covered day at that day rate', () => {
@@ -2043,7 +2103,7 @@ describe('reference: base currency, CASH_BASE, FX spread (docs/indicators.md)', 
   });
 
   it('the ticker grammar: CASH_BASE takes no parameters', () => {
-    expect(refParseTicker('CASH_BASE')).toEqual({ base: 'CASH_BASE', L: 1, E: 0 });
+    expect(refParseTicker('CASH_BASE')).toEqual({ base: 'CASH_BASE', L: 1 });
     expect(refParseTicker('CASH_BASE?E=0.1')).toBeUndefined();
     expect(refParseTicker('CASH_BASE?L=1')).toBeUndefined();
   });

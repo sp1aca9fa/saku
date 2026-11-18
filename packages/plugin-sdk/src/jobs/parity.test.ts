@@ -242,12 +242,136 @@ const plainCase = (stats: Record<string, number>) =>
 const run = (dir: string | undefined, on: Db = db, seriesSessions = sessions) =>
   parity(on, { dir, to: TARGET, sessions, seriesSessions });
 const STATS = { cagr: 0.1, maxDrawdown: -0.2, switches: 4 };
+/** A leveraged case as testfol ran it: SW and SP written, FR=CASHX on testfol's side. */
+const LEVERAGED_CASE = {
+  strategy: alwaysIn({ holding: 'SPY?L=3&E=0.9&SW=1.1&SP=0.4' }),
+  testfolTickers: { 'SPY?L=3&E=0.9&SW=1.1&SP=0.4': 'SPY?L=3&E=0.9&SW=1.1&SP=0.4&FR=CASHX' },
+};
 const caseOf = (strategy: unknown) => ({ strategy, from: FROM, to: TARGET, stats: STATS });
 
 describe('parseCase', () => {
   it('accepts a same_close case with synthetic leverage', () => {
-    const r = parseCase(validCase(STATS, { strategy: alwaysIn({ holding: 'SPY?L=3&E=0.9' }) }));
+    const r = parseCase(validCase(STATS, LEVERAGED_CASE));
     expect('case' in r && r.case.stats).toEqual(STATS);
+  });
+
+  describe('testfolTickers (docs/parity.md "A case")', () => {
+    const errorsOf = (extra: Record<string, unknown>) => {
+      const r = parseCase(validCase(STATS, extra));
+      return 'errors' in r ? r.errors.join('; ') : '';
+    };
+    const fund = 'SPY?L=3&E=0.9&SW=1.1&SP=0.4';
+    const withTestfol = (theirs: string, holding = fund) => ({
+      strategy: alwaysIn({ holding }),
+      testfolTickers: { [holding]: theirs },
+    });
+
+    it('accepts the same L, E, SW and SP with FR=CASHX, in any order', () => {
+      expect(errorsOf(withTestfol('SPY?FR=CASHX&SP=0.4&SW=1.1&E=0.9&L=3'))).toBe('');
+      // A plain holding: named, with or without FR=CASHX or L=1.
+      expect(errorsOf({ testfolTickers: { AAA: 'AAA' } })).toBe('');
+      expect(errorsOf({ testfolTickers: { AAA: 'AAA?L=1&FR=CASHX' } })).toBe('');
+      // Not needed for a case without parameters.
+      expect(errorsOf({})).toBe('');
+    });
+
+    it('is required for a leveraged holding, naming it', () => {
+      expect(errorsOf({ strategy: alwaysIn({ holding: fund }) })).toMatch(
+        /testfolTickers: required, since the strategy holds SPY\?L=3&E=0\.9&SW=1\.1&SP=0\.4/,
+      );
+    });
+
+    it('refuses a leveraged holding without E, SW and SP written (testfol defaults not left to Saku)', () => {
+      for (const holding of [
+        'SPY?L=3&E=0.9',
+        'SPY?L=3&SW=1.1',
+        'SPY?L=3&SP=0.4',
+        'SPY?L=3&SW=1.1&SP=0.4',
+        'SPY?L=3&E=0.9&SW=1.1',
+        'SPY?L=3&E=0.9&SP=0.4',
+        'SPY?L=2',
+      ]) {
+        expect(errorsOf(withTestfol(`${holding}&FR=CASHX`, holding)), holding).toMatch(
+          /strategy: SPY\?L=[23].* must write E, SW and SP as testfol ran them/,
+        );
+      }
+      // L 1 with parameters is no leverage: E alone is enough.
+      expect(errorsOf(withTestfol('SPY?L=1&E=0.1&FR=CASHX', 'SPY?L=1&E=0.1'))).toBe('');
+    });
+
+    it("refuses L below 0 until testfol's sign of a written SP is checked, with no example", () => {
+      for (const holding of ['SPY?L=-1&E=0.333&SW=1.1', 'SPY?L=-3']) {
+        const message = errorsOf(withTestfol(`${holding}&FR=CASHX`, holding));
+        expect(message, holding).toMatch(
+          /has L below 0: such a case is refused until testfol's sign of a written SP is checked/,
+        );
+        expect(message, holding).not.toMatch(/such as|must write/);
+      }
+    });
+
+    it('refuses a testfol ticker without FR=CASHX, or with another rate', () => {
+      expect(errorsOf(withTestfol('SPY?L=3&E=0.9&SW=1.1&SP=0.4'))).toMatch(
+        /runs in testfol with FR=CASHX .*not testfol's default rate/,
+      );
+      expect(errorsOf(withTestfol('SPY?L=3&E=0.9&SW=1.1&SP=0.4&FR=EFFRX'))).toMatch(/not FR=EFFRX/);
+      expect(errorsOf({ testfolTickers: { AAA: 'AAA?FR=EFFRX' } })).toMatch(
+        /FR=EFFRX is not the rate Saku uses/,
+      );
+    });
+
+    it.each([
+      ['L', 'SPY?L=2&E=0.9&SW=1.1&SP=0.4&FR=CASHX', /L differs \(Saku 3, testfol 2\)/],
+      ['E', 'SPY?L=3&E=1&SW=1.1&SP=0.4&FR=CASHX', /E differs \(Saku 0\.9, testfol 1\)/],
+      [
+        'E left to the default',
+        'SPY?L=3&SW=1.1&SP=0.4&FR=CASHX',
+        /E differs \(Saku 0\.9, testfol not written\)/,
+      ],
+      ['SW', 'SPY?L=3&E=0.9&SW=1&SP=0.4&FR=CASHX', /SW differs/],
+      ['SP', 'SPY?L=3&E=0.9&SW=1.1&SP=0.5&FR=CASHX', /SP differs/],
+      ['the base', 'QQQ?L=3&E=0.9&SW=1.1&SP=0.4&FR=CASHX', /testfol ran QQQ, not SPY/],
+    ])('refuses a different %s', (_, theirs, message) => {
+      expect(errorsOf(withTestfol(theirs))).toMatch(message);
+    });
+
+    it.each([
+      ['a repeated key', 'SPY?L=3&L=3&E=0.9&SW=1.1&SP=0.4&FR=CASHX', /gives L twice/],
+      [
+        'an unknown key',
+        'SPY?L=3&E=0.9&SW=1.1&SP=0.4&FR=CASHX&X=1',
+        /unknown testfol parameter "X"/,
+      ],
+      ['an exponent', 'SPY?L=3e0&E=0.9&SW=1.1&SP=0.4&FR=CASHX', /L must be a plain decimal/],
+      ['no base', '?L=3', /no readable base/],
+    ])('refuses a testfol ticker with %s', (_, theirs, message) => {
+      expect(errorsOf(withTestfol(theirs))).toMatch(message);
+    });
+
+    it('refuses a name that is no holding, a missing holding, and a value that is not text', () => {
+      expect(
+        errorsOf({
+          ...LEVERAGED_CASE,
+          testfolTickers: { ...LEVERAGED_CASE.testfolTickers, AAB: 'AAB' },
+        }),
+      ).toMatch(/"AAB" is not a holding of the strategy/);
+      expect(errorsOf({ ...LEVERAGED_CASE, testfolTickers: { CASH_USD: 'CASHX' } })).toMatch(
+        /"CASH_USD" is not a holding.*needs its testfol ticker as text/,
+      );
+      expect(errorsOf({ testfolTickers: [] })).toMatch(/must be an object/);
+    });
+
+    it('refuses FR written in the strategy (Saku finances with the cash rate)', () => {
+      expect(errorsOf(withTestfol('SPY?L=3&FR=CASHX', 'SPY?L=3&FR=CASHX'))).toMatch(
+        /FR \(financing rate\) is not a Saku parameter/,
+      );
+    });
+
+    it('refuses 0 < L < 1 (not computed under testfol)', () => {
+      const holding = 'SPY?L=0.5&E=0&SW=1.1&SP=0.4';
+      expect(errorsOf(withTestfol(`${holding}&FR=CASHX`, holding))).toMatch(
+        /leverage between 0 and 1/,
+      );
+    });
   });
 
   it.each([
@@ -565,7 +689,10 @@ describe('parity on stored bars', () => {
     // open (when the backtest reads it) the latest known value is two sessions old: the previous
     // session's not yet published is the normal lag (green).
     const leveraged = (stats = STATS) =>
-      validCase(stats, { strategy: alwaysIn({ holding: 'AAA?L=2' }) });
+      validCase(stats, {
+        strategy: alwaysIn({ holding: 'AAA?L=2&E=0.5&SW=1.1&SP=0.4' }),
+        testfolTickers: { 'AAA?L=2&E=0.5&SW=1.1&SP=0.4': 'AAA?L=2&E=0.5&SW=1.1&SP=0.4&FR=CASHX' },
+      });
     const fromIndex = DATES.indexOf(FROM);
     /** Deletes the stored cash rates of `n` sessions in a row from DATES[at]. */
     const dropCash = (on: Db, at: number, n: number) =>

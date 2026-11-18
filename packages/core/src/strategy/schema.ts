@@ -27,8 +27,8 @@ const ticker = z.string().superRefine((t, ctx) => {
 /**
  * An indicator operand's ticker: well-formed and without parameters. An indicator reads the
  * ticker's own bars by its plain name, so `SPY?L=3` would read bars no ticker has (never a value);
- * L and E apply to holdings only (docs/indicators.md "Synthetic leverage"). Refused at parse, as
- * is `CASH_BASE` (a holding only).
+ * L, E, SW and SP apply to holdings only (docs/indicators.md "Synthetic leverage"). Refused at
+ * parse, as is `CASH_BASE` (a holding only).
  */
 const operandTicker = ticker.superRefine((t, ctx) => {
   // CASH_BASE is a holding only (docs/indicators.md "Base-currency cash"): it has no bars to read.
@@ -43,7 +43,7 @@ const operandTicker = ticker.superRefine((t, ctx) => {
     ctx.addIssue({
       code: 'custom',
       message:
-        `"${t}": an indicator reads the plain ticker's bars; parameters (L, E) apply to ` +
+        `"${t}": an indicator reads the plain ticker's bars; parameters (L, E, SW, SP) apply to ` +
         `holdings only. Use "${t.slice(0, t.indexOf('?'))}"`,
     });
   }

@@ -3,7 +3,15 @@
 // and bar grades a run may be rewriting, and recompute writes append-only annotations a run writes
 // too (a race could store one twice or compute on half-rebuilt bars). The CLI prints the output
 // and exits with the code.
-import { REGISTRATION_MODEL, type Strategy, type TradingDate, dependencies } from '@saku/core';
+import {
+  REGISTRATION_MODEL,
+  type Strategy,
+  type TradingDate,
+  dependencies,
+  isCash,
+  parseTicker,
+  syntheticParams,
+} from '@saku/core';
 import type { Sessions } from '@saku/data';
 import { translator } from '@saku/content';
 import { type Db, getSetting, registerVersion } from '@saku/db';
@@ -66,6 +74,45 @@ const modelLine = (t: ReturnType<typeof translator>) =>
     modelKeys: REGISTRATION_MODEL.modelKeys,
   });
 
+/** A number as the preview shows it: at most 6 decimals, no float noise (0.333 x 3 is 0.999). */
+const shown = (x: number) => String(Number(x.toFixed(6)) + 0);
+
+/**
+ * One line per synthetic holding (allocations and safe state) that leaves E, SW or SP unwritten:
+ * the values the frozen model computes it with (docs/indicators.md "Synthetic leverage"), E's
+ * default labeled as Saku's reading of testfol's default (requirements 05). At L 1 only E is
+ * named, since SW and SP do not apply.
+ */
+const syntheticDefaultLines = (t: ReturnType<typeof translator>, strategy: Strategy) => {
+  const tickers = [
+    ...new Set(
+      [...strategy.allocations.flatMap((a) => a.holdings), ...strategy.safeState.holdings].map(
+        (h) => h.ticker,
+      ),
+    ),
+  ];
+  return tickers.flatMap((ticker) => {
+    if (isCash(ticker)) return [];
+    const parsed = parseTicker(ticker);
+    if (parsed.base === ticker) return [];
+    const p = syntheticParams(REGISTRATION_MODEL.model.synthetic, parsed);
+    // L 1 finances nothing (the formula's SW x (L - 1) term is 0): only E applies.
+    if (parsed.leverage === 1) {
+      if (parsed.expensePct !== undefined) return [];
+      return [t('registration.syntheticDefaultsExpense', { ticker, expense: shown(p.expensePct) })];
+    }
+    if ([parsed.expensePct, parsed.swap, parsed.spreadPct].every((v) => v !== undefined)) return [];
+    return [
+      t('registration.syntheticDefaults', {
+        ticker,
+        expense: shown(p.expensePct),
+        swap: shown(p.swap),
+        spread: shown(p.spreadPct),
+      }),
+    ];
+  });
+};
+
 /**
  * What `register` would say, without registering: the same problems from the same function,
  * under the same lock. Writes nothing.
@@ -85,7 +132,13 @@ export function previewRegistration(db: Db, o: RegistrationInput): Promise<Comma
     const t = translator((await getSetting(db, 'primary_language')) ?? 'en');
     return {
       exitCode: 0,
-      stdout: ['Ready to register.', costsLine(costs), modelLine(t), ...noteLines(notes)],
+      stdout: [
+        'Ready to register.',
+        costsLine(costs),
+        modelLine(t),
+        ...syntheticDefaultLines(t, o.strategy),
+        ...noteLines(notes),
+      ],
       stderr: [],
     };
   });

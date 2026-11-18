@@ -513,6 +513,10 @@ function refPointsStep(
 /** Signals and allocations per date (daily evaluation). */
 export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): RefDay[] {
   const model = refModelOf(s);
+  // A holding the model does not compute is refused before anything runs (refSyntheticParams).
+  for (const h of [...s.allocations.flatMap((a) => a.holdings), ...(s.safeState?.holdings ?? [])]) {
+    if (h.ticker !== 'CASH_USD' && h.ticker !== 'CASH_BASE') refSyntheticParams(model, h.ticker);
+  }
   // An omitted `signals` is none, as core's schema reads it (its default is []).
   const declared = s.signals ?? [];
   const comparisons = (sig: RefSignal): RefComparison[] => {
@@ -657,6 +661,52 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
   return out;
 }
 
+/** A synthetic ticker's parameters under the model, its defaults filled in. */
+export interface RefSyntheticParams {
+  base: string;
+  L: number;
+  /** Percent a year. */
+  E: number;
+  SW: number;
+  /** Percent a year. */
+  SP: number;
+}
+
+/**
+ * The parameters the model computes a ticker with, written from requirements 05 "Synthetic
+ * leverage" and docs/indicators.md "Version freeze", or a throw when the model does not compute
+ * it. `saku-v0`: SW 1, SP 0, E 0 unless written; L < 0 and a written SW or SP are not computed.
+ * `testfol`: E unless written 0.5 x max(0, L - 1) + 0.333 x max(0, -L), SW 1.1, SP 0.4 for
+ * L > 0 and -0.4 for L < 0; 0 < L < 1 is refused.
+ */
+export function refSyntheticParams(model: RefModel, ticker: string): RefSyntheticParams {
+  const t = refParseTicker(ticker);
+  if (t === undefined) throw new Error(`reference: malformed ticker ${JSON.stringify(ticker)}`);
+  const rule = model.synthetic;
+  switch (rule) {
+    case 'saku-v0':
+      if (t.L < 0 || t.SW !== undefined || t.SP !== undefined) {
+        throw new Error(`reference: saku-v0 does not compute ${ticker} (L below 0, SW or SP)`);
+      }
+      return { base: t.base, L: t.L, E: t.E ?? 0, SW: 1, SP: 0 };
+    case 'testfol': {
+      const L = t.L;
+      if (L > 0 && L < 1) {
+        throw new Error(`reference: testfol refuses ${ticker}: a leverage between 0 and 1`);
+      }
+      let E = t.E;
+      if (E === undefined) {
+        E = 0;
+        if (L > 1) E += 0.5 * (L - 1);
+        if (L < 0) E += 0.333 * -L;
+      }
+      return { base: t.base, L, E, SW: t.SW ?? 1.1, SP: t.SP ?? (L > 0 ? 0.4 : -0.4) };
+    }
+    default:
+      return refUnknownModel('synthetic', rule);
+  }
+}
+
 /**
  * Equity curve: a position is a set of share-like units per holding; each session is split into
  * the night (close to open, with the ex-date dividend and the split) and the day (open to close).
@@ -743,19 +793,46 @@ export function refBacktest(
    * base's move from its previous close (with the ex-date dividend and split) - financing -
    * expense, the move taken to the open or to the close.
    */
-  /** `saku-v0` (SW 1, SP 0, E 0 unless written): the only synthetic rule computed. */
-  const syntheticRule = (): void => {
+  /** The model's synthetic rule for a ticker (refSyntheticParams; throws when not computed). */
+  const paramsOf = (ticker: string) => refSyntheticParams(model, ticker);
+  /** Whether the model floors a synthetic day at -100% (`testfol`) or not (`saku-v0`). */
+  const floorsSynthetic = ((): boolean => {
     const rule = model.synthetic;
     switch (rule) {
       case 'saku-v0':
-        return;
+        return false;
+      case 'testfol':
+        return true;
       default:
-        refUnknownModel('synthetic', rule);
+        return refUnknownModel('synthetic', rule);
+    }
+  })();
+  /**
+   * Financing and expense of one covered day, as a return. `saku-v0`: (L - 1) x rate / 100 / 252
+   * + E / 100 / 252. `testfol`: SW x (L - 1) x (rate + SP) / 100 / 252 + E / 100 / 252. L 1
+   * finances nothing (the rate is not read).
+   */
+  const carryOf = (p: RefSyntheticParams, day: string): number => {
+    let financing = 0;
+    if (p.L !== 1) {
+      financing = floorsSynthetic
+        ? (p.SW * (p.L - 1) * (cashRate(day) + p.SP)) / 100 / 252
+        : (p.L - 1) * rate(day);
+    }
+    return financing + p.E / 100 / 252;
+  };
+  /** Under `testfol`: a base return a synthetic fund is computed from must be finite and > -1. */
+  const checkBase = (ticker: string, day: string, r: number) => {
+    if (floorsSynthetic && !(Number.isFinite(r) && r > -1)) {
+      throw new Error(`reference: ${ticker}'s base moves ${r} on ${day}: bad data, not floored`);
     }
   };
-  const fundValues = (ticker: string, day: string): { atOpen: number; atClose: number } => {
-    syntheticRule();
-    const { base, L, E } = parse(ticker);
+  const fundValues = (
+    ticker: string,
+    day: string,
+  ): { atOpen: number; atClose: number; night: number; close: number } => {
+    const p = paramsOf(ticker);
+    const { base, L } = p;
     const b = steps().barOn(base, day)!;
     const prev = steps().prevBar(base, day);
     if (!prev) throw new Error(`reference: no bar for ${base} before ${day}`);
@@ -765,9 +842,26 @@ export function refBacktest(
       throw new Error(`reference: ${base} has no usable open on ${day}`);
     }
     const k = b.closeIsSplitAdjusted ? 1 : b.splitFactor;
-    const carry = (L === 1 ? 0 : (L - 1) * rate(day)) + E / 100 / 252;
-    const at = (price: number) => 1 + L * (((price + b.divCash) * k) / prev.close - 1) - carry;
-    return { atOpen: at(open), atClose: at(b.close) };
+    const carry = carryOf(p, day);
+    const move = (price: number) => ((price + b.divCash) * k) / prev.close - 1;
+    const night = move(open);
+    const close = move(b.close);
+    checkBase(ticker, day, night);
+    checkBase(ticker, day, close);
+    return { atOpen: 1 + L * night - carry, atClose: 1 + L * close - carry, night, close };
+  };
+  /**
+   * The base's move on a covered day from its previous bar, to the open (`night`) or the close
+   * (`whole`), with the ex-date dividend and split; 0 on a day without its bar.
+   */
+  const baseMove = (base: string, day: string, kind: 'night' | 'whole'): number => {
+    const b = steps().barOn(base, day);
+    if (!b) return 0;
+    const prev = steps().prevBar(base, day);
+    if (!prev) throw new Error(`reference: no bar for ${base} before ${day}`);
+    const k = b.closeIsSplitAdjusted ? 1 : b.splitFactor;
+    const end = kind === 'whole' ? b.close : b.open!;
+    return ((end + b.divCash) * k) / prev.close - 1;
   };
   /** A ticker with parameters, e.g. `X?L=3` (its text is not its base's). */
   const synthetic = (ticker: string) =>
@@ -792,23 +886,14 @@ export function refBacktest(
       }
       return v.atClose / v.atOpen - 1;
     }
-    syntheticRule();
-    const { base, L, E } = parse(ticker);
-    const b = steps().barOn(base, day);
-    let r = 0;
-    if (b) {
-      if (kind === 'day') r = b.close / b.open! - 1;
-      else {
-        const prev = steps().prevBar(base, day);
-        if (!prev) throw new Error(`reference: no bar for ${base} before ${day}`);
-        const k = b.closeIsSplitAdjusted ? 1 : b.splitFactor;
-        const end = kind === 'whole' ? b.close : b.open!;
-        r = ((end + b.divCash) * k) / prev.close - 1;
-      }
+    const p = paramsOf(ticker);
+    if (kind === 'day') {
+      const b = steps().barOn(p.base, day);
+      return b ? p.L * (b.close / b.open! - 1) : 0;
     }
-    if (kind === 'day') return L * r;
-    const financing = L === 1 ? 0 : (L - 1) * rate(day);
-    return L * r - financing - E / 100 / 252;
+    const r = baseMove(p.base, day, kind);
+    if (synthetic(ticker)) checkBase(ticker, day, r);
+    return p.L * r - carryOf(p, day);
   };
 
   // Money per holding: USD for every ticker, base-currency units for CASH_BASE (docs/indicators.md
@@ -832,6 +917,13 @@ export function refBacktest(
   // Set once every holding is worth 0: the curve ends at 0 (docs/indicators.md "Synthetic
   // leverage"); nothing moves or trades after.
   let wiped = false;
+  // `testfol`: each day a synthetic holding is floored at -100%, once per ticker and date.
+  const floored: { ticker: string; date: string; baseReturn: number }[] = [];
+  const recordFloor = (ticker: string, date: string, baseReturn: number) => {
+    if (!floored.some((f) => f.ticker === ticker && f.date === date)) {
+      floored.push({ ticker, date, baseReturn });
+    }
+  };
   const move = (prevDate: string, date: string, part: 'night' | 'day' | 'whole') => {
     if (lost !== undefined || wiped) return; // the position is unknown or gone: nothing to move
     const covered = part === 'day' ? [date] : steps().covered(prevDate, date);
@@ -864,9 +956,28 @@ export function refBacktest(
       for (const day of covered) {
         if (day === date && zeroAtOpen(t)) {
           value[t] = 0;
+          if (floorsSynthetic) recordFloor(t, date, fundValues(t, date).night);
           break;
         }
-        const growth = 1 + dailyReturn(t, day, day === date ? part : 'whole');
+        const kind = day === date ? part : 'whole';
+        if (floorsSynthetic && synthetic(t)) {
+          // testfol's -100% floor: a finite day at or below -100% from a usable base is 0.
+          const base =
+            kind === 'day' ? fundValues(t, day).close : baseMove(parse(t).base, day, kind);
+          checkBase(t, day, base);
+          const growth = 1 + dailyReturn(t, day, kind);
+          if (!Number.isFinite(growth)) {
+            throw new Error(`reference: growth ${growth} for ${t} on ${day} is not a number`);
+          }
+          if (growth <= 0) {
+            value[t] = 0;
+            recordFloor(t, day, base);
+            break;
+          }
+          value[t] = value[t]! * growth;
+          continue;
+        }
+        const growth = 1 + dailyReturn(t, day, kind);
         // The session's night of a synthetic fund: an open value at or below 0 is 0 from there.
         if (
           part === 'night' &&
@@ -950,7 +1061,8 @@ export function refBacktest(
     for (const x of h) {
       if (x.ticker === 'CASH_BASE') holdsBase = true;
       // Cash (USD or base) gives no session dates.
-      if (x.ticker !== 'CASH_USD' && x.ticker !== 'CASH_BASE') mayHold.add(parse(x.ticker).base);
+      // A ticker the model does not compute throws here, before anything runs.
+      if (x.ticker !== 'CASH_USD' && x.ticker !== 'CASH_BASE') mayHold.add(paramsOf(x.ticker).base);
       else parse(x.ticker);
     }
   };
@@ -1081,6 +1193,7 @@ export function refBacktest(
     ? { ...ws.result(), dates: sessions, switches }
     : { equity, dates: sessions, switches };
   if (!ws && unknown.length > 0) out.unknown = unknown;
+  if (floored.length > 0) out.floored = floored;
   if (!ws && conversions.count > 0) {
     out.conversions = { ...conversions, tax: 'not_applied' };
   }
@@ -1189,6 +1302,8 @@ export interface RefBacktestResult {
   conversions?: { count: number; fxSpread: number; tax: 'not_applied' };
   /** With a base currency: the base-currency series. */
   base?: RefBaseSeries;
+  /** `testfol` only, when any: each day a synthetic holding was floored at -100%. */
+  floored?: { ticker: string; date: string; baseReturn: number }[];
 }
 
 const USD = (amount: number): RefMoney => ({ amount, currency: 'USD' });

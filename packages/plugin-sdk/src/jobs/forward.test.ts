@@ -235,6 +235,66 @@ describe('forward', () => {
     );
   });
 
+  it('a synthetic holding floored at -100% today is recorded as 0 and reported once, on its date', () => {
+    // synthetic: testfol (the current model a parsed strategy carries): L 3 and the base down 40%
+    // is a day return of -120%, floored (docs/indicators.md "Synthetic leverage").
+    const fund = 'AAA?L=3&E=0&SW=0&SP=0';
+    const parsed = Strategy.parse({
+      ...strategy,
+      execution: 'same_close',
+      costs: { slippageBps: 0, feePct: 0 },
+      allocations: [{ name: 'All', holdings: [{ ticker: fund, weight: 100 }] }],
+    });
+    const day = (date: string) => ({
+      date,
+      signals: {},
+      allocation: 'All',
+      holdings: [{ ticker: fund, weight: 100 }],
+      ties: [],
+    });
+    // As the forward step reads them: the bars up to the day recorded.
+    const closes = [100, 100, 60, 66];
+    const unknown: string[] = [];
+    const warnings: string[] = [];
+    const at = (n: number) =>
+      forwardEquity(
+        parsed,
+        D.slice(0, n).map(day),
+        { AAA: bars(closes.slice(0, n + 1)) },
+        () => 0,
+        day(D[n]!),
+        false,
+        (r) => unknown.push(r),
+        undefined,
+        (r) => warnings.push(r),
+      );
+    expect(at(1)).toBe(1);
+    expect(warnings).toEqual([]);
+    expect(at(2)).toBe(0);
+    expect(warnings).toEqual([`${fund} floored at -100% on ${D[2]}, base return -0.4`]);
+    // The next day stays at 0; its floor was reported by the run that recorded its date.
+    expect(at(3)).toBe(0);
+    expect(warnings).toHaveLength(1);
+    expect(unknown).toEqual([]);
+    // A covered gap day (a bar between two recorded days) floored is reported by the next run.
+    const gap: string[] = [];
+    expect(
+      forwardEquity(
+        parsed,
+        [day(D[0]!), day(D[1]!)],
+        { AAA: bars(closes) },
+        () => 0,
+        day(D[3]!),
+        false,
+        (r) => unknown.push(r),
+        undefined,
+        (r) => gap.push(r),
+      ),
+    ).toBe(0);
+    expect(gap).toEqual([`${fund} floored at -100% on ${D[2]}, base return -0.4`]);
+    expect(unknown).toEqual([]);
+  });
+
   it('a stored version that no longer parses is reported and skipped; the others still run', async () => {
     const { db, version, runId } = await setup();
     // Registered before the good one (so read first), with a rule added later: a ticker twice.

@@ -1,18 +1,8 @@
-// The inverse guard in metrics' leverage reader. The ticker parser refuses L <= 0 today, so the
-// guard is reached only by mocking the parser (a file of its own: vi.mock applies file-wide).
-import { describe, expect, it, vi } from 'vitest';
+// The inverse guard in metrics' leverage reader: the ticker grammar reads L < 0 (the `testfol`
+// model computes inverse funds, requirements 05), but an inverse ticker's exposure has no value
+// (`holdingsMissing`), since whether it counts L or |L| is not defined yet (docs/analytics.md).
+import { describe, expect, it } from 'vitest';
 import { metrics } from './metrics';
-
-vi.mock('../strategy/ticker', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../strategy/ticker')>();
-  return {
-    ...actual,
-    parseTicker: (ticker: string) =>
-      ticker === 'SH?L=-1'
-        ? { base: 'SH', leverage: -1, expensePct: 0 }
-        : actual.parseTicker(ticker),
-  };
-});
 
 describe('average exposure with an inverse ticker', () => {
   it('is no value (holdingsMissing) while metrics do not build inverse exposure', () => {

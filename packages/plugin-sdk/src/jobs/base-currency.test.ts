@@ -351,7 +351,9 @@ describe('the forward record grades each FX it reads', () => {
     });
     const w3 = entry(base, 3);
     expect(w3.equity).not.toBeNull();
-    expect(w3.warnings).toEqual([`USDXXX is 2 sessions behind ${W[3]} (last value ${W[0]})`]);
+    expect(w3.warnings).toEqual([
+      `FX warning: USDXXX is 2 sessions behind ${W[3]} (last value ${W[0]})`,
+    ]);
     const w7 = entry(base, 7);
     expect(w7.equity).toBeNull();
     expect(w7.unknown).toEqual([
@@ -444,7 +446,7 @@ describe('the forward record grades each FX it reads', () => {
     const w2 = entry(base, 2);
     expect(w2.equity).not.toBeNull();
     expect(w2.warnings).toEqual([
-      `USDXXX of ${W[2]} is from fq alone: no current secondary checked it`,
+      `FX warning: USDXXX of ${W[2]} is from fq alone: no current secondary checked it`,
     ]);
     // A version holding AAA that day reads no FX: no warning.
   });

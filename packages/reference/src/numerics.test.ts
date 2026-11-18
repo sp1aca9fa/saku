@@ -1,7 +1,7 @@
 // The reference's own checks for the core-numerics rules (docs/indicators.md "Near-ties",
 // "ensemble", data errors, "Synthetic leverage"), written from the doc and against the reference
 // only (no @saku/core).
-import { REF_CURRENT } from './model';
+import { REF_CURRENT, REF_LEGACY } from './model';
 import { describe, expect, it } from 'vitest';
 import {
   type RefBar,
@@ -145,9 +145,9 @@ describe('reference: synthetic leverage under next_open', () => {
       allocation: String(i),
       holdings: typeof t === 'string' ? [{ ticker: t, weight: 100 }] : t,
     }));
-  const run = (days: RefDay[], X: RefBar[]) =>
+  const run = (days: RefDay[], X: RefBar[], model: RefStrategy['model'] = REF_CURRENT) =>
     refBacktest(
-      { model: REF_CURRENT, execution: 'next_open', costs: { slippageBps: 0, feePct: 0 } },
+      { model, execution: 'next_open', costs: { slippageBps: 0, feePct: 0 } },
       days,
       { X },
       () => rate,
@@ -157,12 +157,19 @@ describe('reference: synthetic leverage under next_open', () => {
   it('the day part is the close value over the open value, so the session is the daily formula', () => {
     const X = mk([100, 104, 103, 106], [100, 102, 105, 104], [0, 0, 1, 0]);
     const e = 0.9 / 100 / 252;
-    const fund = (r: number) => 1 + 3 * r - 2 * c - e;
-    const r = run(plan(['X?L=3&E=0.9', 'X?E=0.9&L=3', 'X?L=3&E=0.9', 'X?L=3&E=0.9']), X);
-    const eq = r.equity as number[];
-    expect(rel(eq[1]!, fund(0.04) / fund(0.02))).toBeLessThanOrEqual(1e-12);
-    expect(rel(eq[2]! / eq[1]!, fund((103 + 1) / 104 - 1))).toBeLessThanOrEqual(1e-12);
-    expect(rel(eq[3]! / eq[2]!, fund(106 / 103 - 1))).toBeLessThanOrEqual(1e-12);
+    const days = plan(['X?L=3&E=0.9', 'X?E=0.9&L=3', 'X?L=3&E=0.9', 'X?L=3&E=0.9']);
+    // saku-v0: (L - 1) x rate; testfol: SW 1.1 x (L - 1) x (rate + SP 0.4).
+    const v0 = (r: number) => 1 + 3 * r - 2 * c - e;
+    const tf = (r: number) => 1 + 3 * r - (1.1 * 2 * (rate + 0.4)) / 100 / 252 - e;
+    for (const [model, fund] of [
+      [REF_LEGACY, v0],
+      [REF_CURRENT, tf],
+    ] as const) {
+      const eq = run(days, X, model).equity as number[];
+      expect(rel(eq[1]!, fund(0.04) / fund(0.02))).toBeLessThanOrEqual(1e-12);
+      expect(rel(eq[2]! / eq[1]!, fund((103 + 1) / 104 - 1))).toBeLessThanOrEqual(1e-12);
+      expect(rel(eq[3]! / eq[2]!, fund(106 / 103 - 1))).toBeLessThanOrEqual(1e-12);
+    }
   });
 
   const crash = () => mk([100, 100, 100, 101], [100, 100, 60, 100]);
@@ -220,16 +227,47 @@ describe('reference: synthetic leverage under next_open', () => {
 
   it("bought at the open after a session without the base's bar: the night from its last bar", () => {
     const X = mk([100, 0, 104, 106], [100, 0, 102, 105]).filter((_, i) => i !== 1);
-    const r = run(plan(['CASH_USD', 'X?L=3', 'X?L=3', 'X?L=3']), X);
+    const r = run(plan(['CASH_USD', 'X?L=3', 'X?L=3', 'X?L=3']), X, REF_LEGACY);
     expect(r.dates).toEqual([0, 1, 2, 3].map(dateOf));
     const eq = r.equity as number[];
     const fund = (x: number) => 1 + 3 * x - 2 * c;
     expect(rel(eq[2]! / eq[1]!, ((1 + c) * fund(0.04)) / fund(0.02))).toBeLessThanOrEqual(1e-12);
+    // testfol: SW 1.1, SP 0.4, E 1.
+    const t = run(plan(['CASH_USD', 'X?L=3', 'X?L=3', 'X?L=3']), X).equity as number[];
+    const tf = (x: number) => 1 + 3 * x - (2.2 * (rate + 0.4) + 1) / 100 / 252;
+    expect(rel(t[2]! / t[1]!, ((1 + c) * tf(0.04)) / tf(0.02))).toBeLessThanOrEqual(1e-12);
   });
 
-  it('a whole day below -100% with an open above 0 still throws (no floor yet)', () => {
+  it('saku-v0: a whole day below -100% with an open above 0 throws', () => {
     const X = mk([100, 100, 60], [100, 100, 100]);
-    expect(() => run(plan(['X?L=3', 'X?L=3', 'X?L=3']), X)).toThrow(/growth/);
+    expect(() => run(plan(['X?L=3', 'X?L=3', 'X?L=3']), X, REF_LEGACY)).toThrow(/growth/);
+  });
+
+  it('testfol: an open above 0 and a close at or below 0, traded or not: floored at the close', () => {
+    // Session 2: base open 100 (fund 1 at the open), close 60 (1 - 1.2 less carry, below 0).
+    const X = mk([100, 100, 60], [100, 100, 100]);
+    const untraded = run(plan(['X?L=3', 'X?L=3', 'X?L=3']), X);
+    expect(untraded.equity).toEqual([1, 1, 0]);
+    expect(untraded.floored).toEqual([{ ticker: 'X?L=3', date: dateOf(2), baseReturn: -0.4 }]);
+    // Bought at session 2's open (from cash): the day part is floored.
+    const traded = run(plan(['CASH_USD', 'X?L=3', 'X?L=3']), X);
+    expect(traded.equity[2]).toBe(0);
+    expect(traded.floored?.map((f) => f.date)).toEqual([dateOf(2)]);
+    // 50/50 with cash: the cash half goes on.
+    const halfRun = run(plan([half, half, half]), X).equity as number[];
+    expect(rel(halfRun[2]!, 0.5 * (1 + c))).toBeLessThanOrEqual(1e-12);
+  });
+
+  it('testfol: bought later after a floor, the fund starts fresh', () => {
+    // Floored on session 2 (close 60), out to cash on 3, back in on 4 at the open of 60.
+    const X = mk([100, 100, 60, 60, 60, 63], [100, 100, 100, 60, 60, 60]);
+    const days = plan([half, half, 'CASH_USD', half, half, half]);
+    const eq = run(days, X).equity as number[];
+    // After the floor only the cash half is left; rebalanced 50/50 at session 4's open, the
+    // fund half grows on session 5 by its daily formula (60 to 63, +5%).
+    const tf = (x: number) => 1 + 3 * x - (2.2 * (rate + 0.4) + 1) / 100 / 252;
+    expect(eq[5]! / eq[4]!).toBeGreaterThan(1);
+    expect(rel(eq[5]! / eq[4]!, 0.5 * tf(0.05) + 0.5 * (1 + c))).toBeLessThanOrEqual(1e-12);
   });
 
   it.each([0, Number.NaN])(

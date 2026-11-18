@@ -283,7 +283,7 @@ describe('checkStrategy (pnpm strategy check)', () => {
 
 /** The preview's model line (docs/indicators.md "Version freeze"): what register stores. */
 const MODEL_LINE =
-  'Engine model frozen into the version: bands points, synthetic leverage saku-v0, rebalancing drift, total-return basis first-day (key set 1). A later engine change does not reach this version.';
+  'Engine model frozen into the version: bands points, synthetic leverage testfol, rebalancing drift, total-return basis first-day (key set 1). A later engine change does not reach this version.';
 
 describe('previewRegistration', () => {
   const input = (execution: string, dir: string) => ({
@@ -316,6 +316,42 @@ describe('previewRegistration', () => {
     });
     expect(await db.select().from(schema.strategyVersions)).toHaveLength(0);
     expect(existsSync(join(dir, 'jobs.lock'))).toBe(false);
+  });
+
+  it("names the E, SW and SP a synthetic holding runs with, E labeled as Saku's reading", async () => {
+    const db = await passed();
+    const lev = (ticker: string) =>
+      Strategy.parse({
+        ...draft(),
+        allocations: [{ name: 'All', holdings: [{ ticker, weight: 100 }] }],
+      });
+    const out = await previewRegistration(db, {
+      ...input('next_open', lockDir()),
+      strategy: lev('AAA?L=3&SW=1'),
+    });
+    expect(out.stdout).toContain(
+      "AAA?L=3&SW=1 runs with E 1% a year, SW 1 and SP 0.4% a year; each one the ticker does not write is the default. E's default is Saku's reading of testfol's default expense (0.5% a year per point of leverage above 1, 0.333% per point below 0), not a figure testfol states for this fund.",
+    );
+    // All three written: nothing to name.
+    const all = await previewRegistration(db, {
+      ...input('next_open', lockDir()),
+      strategy: lev('AAA?L=3&E=0.9&SW=1.1&SP=0.4'),
+    });
+    expect(all.stdout.some((l) => l.includes('runs with E'))).toBe(false);
+    // L 1 finances nothing: only E is named, and nothing when E is written.
+    const unlevered = await previewRegistration(db, {
+      ...input('next_open', lockDir()),
+      strategy: lev('AAA?L=1&SW=1.1'),
+    });
+    expect(unlevered.stdout).toContain(
+      "AAA?L=1&SW=1.1 runs with E 0% a year, the default, since the ticker does not write it; at L 1 nothing is financed, so SW and SP do not apply. E's default is Saku's reading of testfol's default expense (0.5% a year per point of leverage above 1, 0.333% per point below 0), not a figure testfol states for this fund.",
+    );
+    expect(unlevered.stdout.some((l) => l.includes(' SW 1'))).toBe(false);
+    const written = await previewRegistration(db, {
+      ...input('next_open', lockDir()),
+      strategy: lev('AAA?L=1&E=0.2'),
+    });
+    expect(written.stdout.some((l) => l.includes('runs with E'))).toBe(false);
   });
 
   it('refuses while a job holds the lock', async () => {

@@ -4,18 +4,20 @@
 // means one thing everywhere, and a malformed one is refused rather than read loosely (Pillar 1:
 // `Number('')` is 0, so `X?L=` would otherwise hold X at no leverage).
 //
-//   ticker  = base | base "?" param [ "&" param ]
-//   param   = ("L" | "E") "=" decimal        each key at most once, in either order
+//   ticker  = base | base "?" param *( "&" param )
+//   param   = ("L" | "E" | "SW" | "SP") "=" decimal    each key at most once, in any order
 //   decimal = ["-"] digits [ "." digits ]    no exponent, no "+", no spaces, no escapes
 //   base    = one or more characters, none of them whitespace or ? & = %
 //
-// L (leverage) is finite and > 0 today; E (expense, percent a year) is finite and >= 0, 0 when
-// absent. CASH_USD and
-// CASH_BASE take no parameters (they accrue a cash or deposit rate; a leverage or an expense on
-// them means nothing defined).
-// Today's behavior, not the planned one: docs/indicators.md "Synthetic leverage" plans L finite
-// and not 0 (inverse funds, requirements 05, C43), testfol's default E and its SW and SP keys; none
-// of that is built yet, so L <= 0 is refused and SW and SP are refused as unknown keys.
+// L (leverage) is finite and not 0 (L < 0 an inverse fund; requirements 05, C43), 1 when absent.
+// E (expense, percent a year) is finite and >= 0; SW (swap multiplier) is finite and >= 0; SP
+// (spread, percent a year) is from 0 to 10, and a written SP with L < 0 is refused until the
+// testfol check of its sign (requirements 05, a Saku choice). An omitted E, SW or SP stays
+// undefined here: the engine model resolves it (`synthetic: testfol`'s defaults, or saku-v0's).
+// testfol's FR key is refused, permanently: Saku finances with the cash rate (requirements 05).
+// CASH_USD and CASH_BASE take no parameters (they accrue a cash or deposit rate; a leverage or an
+// expense on them means nothing defined). The grammar's limits are the same under every model;
+// a model that cannot compute a parameter refuses it in the engine.
 
 export const CASH_USD = 'CASH_USD';
 /**
@@ -28,14 +30,20 @@ export const isCash = (ticker: string): boolean => ticker === CASH_USD || ticker
 
 const BASE = /^[^\s?&=%]+$/;
 const DECIMAL = /^-?\d+(\.\d+)?$/;
-const KEYS = ['L', 'E'] as const;
+const KEYS = ['L', 'E', 'SW', 'SP'] as const;
+/** The written SP's upper bound, percent a year (requirements 05, a Saku choice). */
+const SP_MAX = 10;
 
 export interface ParsedTicker {
   base: string;
   /** L: 1 without it. */
   leverage: number;
-  /** E, percent a year: 0 without it. */
-  expensePct: number;
+  /** E, percent a year, as written; undefined without it (the engine model's default). */
+  expensePct?: number;
+  /** SW, the swap multiplier, as written; undefined without it (the engine model's default). */
+  swap?: number;
+  /** SP, the spread in percent a year, as written; undefined without it (the model's default). */
+  spreadPct?: number;
 }
 
 type Read = { ok: true; value: ParsedTicker } | { ok: false; reason: string };
@@ -50,7 +58,7 @@ function read(ticker: string): Read {
       `"${ticker}": the ticker before "?" must be non-empty, without spaces or the characters ? & = %`,
     );
   }
-  const parsed: ParsedTicker = { base, leverage: 1, expensePct: 0 };
+  const parsed: ParsedTicker = { base, leverage: 1 };
   if (q < 0) return { ok: true, value: parsed };
   if (isCash(base)) return fail(`"${ticker}": ${base} takes no parameters`);
   const query = ticker.slice(q + 1);
@@ -58,9 +66,16 @@ function read(ticker: string): Read {
   for (const part of query.split('&')) {
     const eq = part.indexOf('=');
     const key = eq < 0 ? part : part.slice(0, eq);
+    if (key === 'FR') {
+      return fail(
+        `"${ticker}": FR (financing rate) is not a Saku parameter: Saku finances with the cash ` +
+          'rate; remove FR',
+      );
+    }
     if (!(KEYS as readonly string[]).includes(key)) {
       return fail(
-        `"${ticker}": unknown parameter "${key}"; write the ticker as BASE?L=3&E=0.9 (L and E only)`,
+        `"${ticker}": unknown parameter "${key}"; write the ticker as BASE?L=3&E=0.9 (L, E, SW ` +
+          'and SP only)',
       );
     }
     if (seen.has(key)) return fail(`"${ticker}": ${key} is given twice; give it once`);
@@ -72,16 +87,31 @@ function read(ticker: string): Read {
           'spaces or escapes)',
       );
     }
-    // + 0 turns -0 into 0 (E=-0 is a valid 0, never a negative zero carried on).
+    // + 0 turns -0 into 0 (E=-0 is a valid 0 and L=-0 an L of 0, never a negative zero).
     const v = Number(text) + 0;
     if (!Number.isFinite(v)) return fail(`"${ticker}": ${key} is not a finite number`);
     if (key === 'L') {
-      if (!(v > 0)) return fail(`"${ticker}": L (leverage) must be greater than 0`);
+      if (v === 0) return fail(`"${ticker}": L (leverage) must not be 0`);
       parsed.leverage = v;
-    } else {
+    } else if (key === 'E') {
       if (!(v >= 0)) return fail(`"${ticker}": E (expense, percent a year) must be 0 or more`);
       parsed.expensePct = v;
+    } else if (key === 'SW') {
+      if (!(v >= 0)) return fail(`"${ticker}": SW (swap multiplier) must be 0 or more`);
+      parsed.swap = v;
+    } else {
+      if (!(v >= 0 && v <= SP_MAX)) {
+        return fail(`"${ticker}": SP (spread, percent a year) must be from 0 to ${SP_MAX}`);
+      }
+      parsed.spreadPct = v;
     }
+  }
+  // Checked after every key, so the order of L and SP does not matter.
+  if (parsed.spreadPct !== undefined && parsed.leverage < 0) {
+    return fail(
+      `"${ticker}": SP cannot be written with L below 0 until testfol's sign of a written SP is ` +
+        'checked; remove SP to use the default -0.4',
+    );
   }
   return { ok: true, value: parsed };
 }
@@ -94,7 +124,7 @@ export function tickerProblem(ticker: string): string | undefined {
 
 /**
  * A holding's ticker read by the grammar above, e.g. `SPY?L=3&E=0.9` (leverage 3, expense 0.9% a
- * year). Throws on a malformed ticker: never a 0 or NaN read silently. A parsed strategy has no
+ * year; SW and SP undefined, so the engine model's defaults apply). Throws on a malformed ticker: never a 0 or NaN read silently. A parsed strategy has no
  * malformed ticker (the schema refuses it).
  */
 export function parseTicker(ticker: string): ParsedTicker {

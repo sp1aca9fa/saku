@@ -299,7 +299,8 @@
     "totalReturn": "Total return: the value of the fund with its dividends reinvested on the ex-dividend date (the first day the price no longer includes them), not only the price.",
     "annualized": "Per year (annualized): daily volatility scaled to a year with the square root of 252 trading days, so periods of any length compare.",
     "intradayPrices": "Open, high and low: the day's first trade, highest and lowest price. Some volatility methods need them; a day without them gives no value, never an estimate.",
-    "allTimeHigh": "All-time high: the highest value since the first day Saku stores for the fund, not necessarily the fund's first trading day."
+    "allTimeHigh": "All-time high: the highest value since the first day Saku stores for the fund, not necessarily the fund's first trading day.",
+    "syntheticLeverage": "Synthetic leverage (a ticker such as SPY?L=3): a fund built from its base fund's daily return times L (L, the leverage; below 0 an inverse fund), less financing, SW x (L - 1) x (cash rate + SP), and the expense E, reset every day like a leveraged fund. Without them, E is Saku's reading of testfol's default (0.5% a year per point of leverage above 1, 0.333% per point below 0), SW (swap multiplier) 1.1 and SP (spread) 0.4% a year, negative for L below 0. A day at or below -100% leaves the holding at 0."
   },
   "metrics": {
     "cagr": {
@@ -512,10 +513,13 @@
   "benchmarkDeposit": "deposit rate",
   "registration": {
     "cashBaseNote": "This strategy may hold cash in the base currency (CASH_BASE): tax on currency conversion is not applied yet, and the FX spread is charged only on conversions between USD holdings and CASH_BASE.",
-    "modelLine": "Engine model frozen into the version: bands {bands}, synthetic leverage {synthetic}, rebalancing {rebalance}, total-return basis {totalReturnBasis} (key set {modelKeys}). A later engine change does not reach this version."
+    "modelLine": "Engine model frozen into the version: bands {bands}, synthetic leverage {synthetic}, rebalancing {rebalance}, total-return basis {totalReturnBasis} (key set {modelKeys}). A later engine change does not reach this version.",
+    "syntheticDefaults": "{ticker} runs with E {expense}% a year, SW {swap} and SP {spread}% a year; each one the ticker does not write is the default. E's default is Saku's reading of testfol's default expense (0.5% a year per point of leverage above 1, 0.333% per point below 0), not a figure testfol states for this fund.",
+    "syntheticDefaultsExpense": "{ticker} runs with E {expense}% a year, the default, since the ticker does not write it; at L 1 nothing is financed, so SW and SP do not apply. E's default is Saku's reading of testfol's default expense (0.5% a year per point of leverage above 1, 0.333% per point below 0), not a figure testfol states for this fund."
   },
   "strategyCheck": {
     "refused": "Refused by strategy check (the strategy still parses; nothing is registered):",
+    "fractionalLeverage": "holding {ticker} has a leverage between 0 and 1. How testfol finances such a fund is not checked yet (its help states the borrowing spread only above 1x), so it is refused until a testfol run shows it. Use a leverage of 1 or more, or below 0.",
     "totalReturnOmitted": "this indicator does not say totalReturn. Write totalReturn: true (dividends reinvested) or totalReturn: false (price only). An omitted value reads the price only today, and its default is to change to total return, so it would change meaning; refused until that change is built.",
     "trPriceAgainstLevel": "a total-return price, average, high or low is compared with a fixed level or a percentage. Fixed levels are to follow the fund's splits and dividends, which is not built yet, so this comparison is refused until then. Compare the fund with its own average, or a percentage (return, volatility or drawdown) with the level, instead.",
     "twoFunds": "two funds' prices are compared ({left} and {right}). Such a comparison is to be read as the ratio of the two, following both funds' splits and dividends, which is not built yet, so it is refused until then.",

@@ -1,4 +1,4 @@
-import { CURRENT_MODEL } from './engine-model';
+import { CURRENT_MODEL, LEGACY_MODEL } from './engine-model';
 import { describe, expect, it } from 'vitest';
 import type { RawBar } from '../domain';
 import { backtest, parseTicker, sameHoldings, summary } from './backtest';
@@ -145,11 +145,11 @@ describe('backtest', () => {
     expect(r.costs).toBeCloseTo(0.002 + 0.004, 12);
   });
 
-  it('synthetic leverage: L x return minus financing and expense, per day', () => {
+  it('saku-v0 synthetic leverage: L x return minus financing and expense, per day', () => {
     expect(parseTicker('SPY?L=3&E=0.9')).toEqual({ base: 'SPY', leverage: 3, expensePct: 0.9 });
     const r = backtest({
       strategy: {
-        model: CURRENT_MODEL,
+        model: LEGACY_MODEL,
         execution: 'same_close',
         costs: { slippageBps: 0, feePct: 0 },
       },
@@ -505,7 +505,7 @@ describe('bars between sessions', () => {
     ).toThrow(/A has no bar on 2026-01-06, the session before 2026-01-07/);
   });
 
-  it('synthetic leverage over a 3-day gap resets daily (requirements 05), each day its own rate', () => {
+  it('saku-v0 synthetic leverage over a 3-day gap resets daily (requirements 05), each day its own rate', () => {
     // X falls 15% a day; Y (in an allocation) has no bar on 01-06 and 01-07: one step covers
     // 01-06, 01-07 and 01-08. L x the compounded fall would be 3 x (0.85^3 - 1) = -115.7%.
     const dates = ['2026-01-05', '2026-01-06', '2026-01-07', '2026-01-08'];
@@ -514,7 +514,7 @@ describe('bars between sessions', () => {
     const rates: Record<string, number> = { '2026-01-06': 2.52, '2026-01-07': 5.04 };
     const run = (y: RawBar[], cashRate: (d: string) => number) =>
       backtest({
-        strategy: { model: CURRENT_MODEL, execution: 'same_close', costs: zero, ...yAllocation },
+        strategy: { model: LEGACY_MODEL, execution: 'same_close', costs: zero, ...yAllocation },
         days: [at('2026-01-05', lev), at('2026-01-08', lev)],
         bars: { X: xs, Y: y },
         cashRate,
@@ -526,7 +526,7 @@ describe('bars between sessions', () => {
     expect(gap.points[1]!.equity).toBeGreaterThan(0);
     // The same as with every day a session (no gap).
     const daily = backtest({
-      strategy: { model: CURRENT_MODEL, execution: 'same_close', costs: zero, ...yAllocation },
+      strategy: { model: LEGACY_MODEL, execution: 'same_close', costs: zero, ...yAllocation },
       days: dates.map((d) => at(d, lev)),
       bars: { X: xs, Y: dates.map((d) => bar(d, 10)) },
       cashRate: (d) => rates[d] ?? 0,
@@ -584,12 +584,12 @@ describe('bars between sessions', () => {
     expect(w.points[1]!.value!.amount).toBeCloseTo(900 + (100 * 1.0001 + 3) * 1.0001 ** 2, 10);
   });
 
-  it('a day whose growth is at or below 0 stops the backtest (fractional)', () => {
-    // 3 x -40% = -120%: nothing left to compound.
+  it('saku-v0: a day whose growth is at or below 0 stops the backtest (fractional)', () => {
+    // 3 x -40% = -120%: nothing left to compound. (testfol floors it: synthetic.test.ts.)
     const lev = [{ ticker: 'X?L=3', weight: 100 }];
     expect(() =>
       backtest({
-        strategy: { model: CURRENT_MODEL, execution: 'same_close', costs: zero },
+        strategy: { model: LEGACY_MODEL, execution: 'same_close', costs: zero },
         days: [at('2026-01-05', lev), at('2026-01-06', lev)],
         bars: { X: [bar('2026-01-05', 100), bar('2026-01-06', 60)] },
         cashRate: none,
@@ -598,7 +598,7 @@ describe('bars between sessions', () => {
     // Inside a gap too (one covered day of -40%).
     expect(() =>
       backtest({
-        strategy: { model: CURRENT_MODEL, execution: 'same_close', costs: zero, ...yAllocation },
+        strategy: { model: LEGACY_MODEL, execution: 'same_close', costs: zero, ...yAllocation },
         days: [at('2026-01-05', lev), at('2026-01-07', lev)],
         bars: {
           X: [bar('2026-01-05', 100), bar('2026-01-06', 60), bar('2026-01-07', 60)],

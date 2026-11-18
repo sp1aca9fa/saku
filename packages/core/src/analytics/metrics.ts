@@ -341,9 +341,10 @@ function rolling5y(points: readonly EquitySample[], target: number | undefined) 
  * Read through the one ticker grammar (`parseTicker`, docs/indicators.md "Synthetic leverage");
  * NaN when the ticker is
  * malformed (`holdingsMissing`): an `L` given without a number (`?L=`, `?L`), with an exponent,
- * twice, or not above 0 is unknown, never the 0 that `Number('')` would read (docs/analytics.md,
- * `averageExposure`). An inverse ticker (L < 0, requirements 05, C43) is refused here too
- * (`holdingsMissing`) until metrics build it, whatever the grammar later accepts.
+ * twice, or 0 is unknown, never the 0 that `Number('')` would read (docs/analytics.md,
+ * `averageExposure`). An inverse ticker (L < 0, which the `testfol` model computes, requirements
+ * 05) has no value here either (`holdingsMissing`): whether its exposure counts L or |L| is not
+ * defined yet (not built yet).
  */
 function leverageOf(ticker: string): number {
   if (isCash(ticker)) return 0;

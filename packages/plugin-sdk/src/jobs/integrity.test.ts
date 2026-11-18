@@ -240,9 +240,9 @@ describe('integrity (layer E)', () => {
     const [ref] = await integrity(db, { to: TARGET, sessions });
     expect(ref).toMatchObject({ check: 'core_vs_reference', status: 'red' });
     expect(ref!.message).toContain(
-      'model differs (core bands points, floor (none), rebalance drift, synthetic saku-v0, ' +
+      'model differs (core bands points, floor (none), rebalance drift, synthetic testfol, ' +
         'totalReturnBasis first-day; reference bands points, floor none, rebalance drift, ' +
-        'synthetic saku-v0, totalReturnBasis first-day)',
+        'synthetic testfol, totalReturnBasis first-day)',
     );
   });
 

@@ -227,7 +227,8 @@ function cagrOf(list: readonly RefEquitySample[]): RefMetric<number> {
 
 /**
  * The `L` parameter of a ticker (one grammar, ./ticker): 0 for cash (USD or base); undefined when
- * unreadable, and for an inverse ticker (L < 0: refused today, `holdingsMissing`, until built).
+ * unreadable, and for an inverse ticker (L < 0, which the `testfol` model computes, requirements
+ * 05; `holdingsMissing`): whether its exposure counts L or |L| is not defined yet (not built yet).
  */
 function leverageOf(ticker: string): number | undefined {
   const t = refParseTicker(ticker);

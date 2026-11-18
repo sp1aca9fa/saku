@@ -37,9 +37,23 @@ const MALFORMED: [string, string][] = [
   ['', 'empty'],
   ['X?L=0', 'L of 0'],
   ['X?L=0.0', 'L of 0, with a point'],
-  ['X?L=-1', 'L below 0 (a short synthetic is not in the requirements)'],
   ['X?L=-0', 'L of negative 0'],
   ['X?E=-0.1', 'E below 0'],
+  ['X?L=3&SW=-1', 'SW below 0'],
+  ['X?L=3&SW=-0.0001', 'SW just below 0'],
+  ['X?L=3&SP=11', 'SP above 10'],
+  ['X?L=3&SP=10.0001', 'SP just above 10'],
+  ['X?L=3&SP=-0.1', 'SP below 0'],
+  ['X?L=-1&SP=0.4', 'SP written with L below 0'],
+  ['X?SP=0.4&L=-3', 'SP written with L below 0, SP first'],
+  ['X?L=3&FR=CASHX', 'FR (refused permanently)'],
+  ['X?FR=x', 'FR alone'],
+  ['X?L=3&SW=1&SW=1.1', 'SW twice'],
+  ['X?L=3&SP=0&SP=0.4', 'SP twice'],
+  ['X?L=3&sw=1', 'lower-case SW'],
+  ['X?L=3&SW=1e0', 'SW with an exponent'],
+  ['X?L=3&S=1', 'a key that is no key'],
+  [`X?L=3&SW=${'9'.repeat(400)}`, 'SW not finite'],
   [`X?L=${'9'.repeat(400)}`, 'L not finite'],
   ['X?L=Infinity', 'Infinity spelled out'],
   ['X?L=NaN', 'NaN spelled out'],
@@ -50,19 +64,53 @@ const MALFORMED: [string, string][] = [
 
 describe('ticker grammar', () => {
   it('reads well-formed tickers as before', () => {
-    expect(parseTicker('SPY')).toEqual({ base: 'SPY', leverage: 1, expensePct: 0 });
+    // An omitted E, SW or SP stays undefined: the engine model gives its default.
+    expect(parseTicker('SPY')).toEqual({ base: 'SPY', leverage: 1 });
     expect(parseTicker('SPY?L=3&E=0.9')).toEqual({ base: 'SPY', leverage: 3, expensePct: 0.9 });
     expect(parseTicker('SPY?E=0.9&L=3')).toEqual({ base: 'SPY', leverage: 3, expensePct: 0.9 });
-    expect(parseTicker('UPRO?L=2.5')).toEqual({ base: 'UPRO', leverage: 2.5, expensePct: 0 });
+    expect(parseTicker('UPRO?L=2.5')).toEqual({ base: 'UPRO', leverage: 2.5 });
     expect(parseTicker('TLT?E=0.2')).toEqual({ base: 'TLT', leverage: 1, expensePct: 0.2 });
     expect(parseTicker('X?L=0.5&E=0')).toEqual({ base: 'X', leverage: 0.5, expensePct: 0 });
-    expect(parseTicker('CASH_USD')).toEqual({ base: 'CASH_USD', leverage: 1, expensePct: 0 });
-    expect(parseTicker('BRK.B')).toEqual({ base: 'BRK.B', leverage: 1, expensePct: 0 });
-    expect(parseTicker('^GSPC')).toEqual({ base: '^GSPC', leverage: 1, expensePct: 0 });
+    expect(parseTicker('CASH_USD')).toEqual({ base: 'CASH_USD', leverage: 1 });
+    expect(parseTicker('BRK.B')).toEqual({ base: 'BRK.B', leverage: 1 });
+    expect(parseTicker('^GSPC')).toEqual({ base: '^GSPC', leverage: 1 });
+  });
+
+  it('reads SW and SP in any order, L below 0, and the bounds of each', () => {
+    expect(parseTicker('X?SP=0.4&SW=1.1&E=1&L=3')).toEqual({
+      base: 'X',
+      leverage: 3,
+      expensePct: 1,
+      swap: 1.1,
+      spreadPct: 0.4,
+    });
+    expect(parseTicker('X?L=-1')).toEqual({ base: 'X', leverage: -1 });
+    expect(parseTicker('X?L=-3&SW=0&E=0')).toEqual({
+      base: 'X',
+      leverage: -3,
+      swap: 0,
+      expensePct: 0,
+    });
+    expect(parseTicker('X?L=2&SP=0').spreadPct).toBe(0);
+    expect(parseTicker('X?L=2&SP=10').spreadPct).toBe(10);
+    expect(parseTicker('X?L=2&SW=0').swap).toBe(0);
+    // Each refusal names its reason.
+    expect(tickerProblem('X?L=0')).toMatch(/L \(leverage\) must not be 0/);
+    expect(tickerProblem('X?L=3&SW=-1')).toMatch(/SW \(swap multiplier\) must be 0 or more/);
+    expect(tickerProblem('X?L=3&SP=11')).toMatch(
+      /SP \(spread, percent a year\) must be from 0 to 10/,
+    );
+    expect(tickerProblem('X?SP=0.4&L=-1')).toMatch(/SP cannot be written with L below 0/);
+    expect(tickerProblem('X?L=3&FR=CASHX')).toMatch(
+      /FR \(financing rate\) is not a Saku parameter/,
+    );
+    expect(tickerProblem('X?L=3&SW=1&SW=2')).toMatch(/SW is given twice/);
   });
 
   it('reads E=-0 as 0, never a negative zero', () => {
     expect(Object.is(parseTicker('X?E=-0').expensePct, 0)).toBe(true);
+    expect(Object.is(parseTicker('X?L=2&SW=-0').swap, 0)).toBe(true);
+    expect(Object.is(parseTicker('X?L=2&SP=-0').spreadPct, 0)).toBe(true);
   });
 
   it.each(MALFORMED)('refuses %j (%s): parseTicker throws, tickerProblem names it', (t) => {
@@ -71,7 +119,7 @@ describe('ticker grammar', () => {
   });
 
   it('tickerProblem is undefined for a well-formed ticker', () => {
-    for (const t of ['SPY', 'SPY?L=3&E=0.9', 'CASH_USD', 'X?L=00003']) {
+    for (const t of ['SPY', 'SPY?L=3&E=0.9', 'CASH_USD', 'X?L=00003', 'X?L=-2', 'X?SW=1&L=2']) {
       expect(tickerProblem(t)).toBeUndefined();
     }
   });
@@ -192,7 +240,7 @@ describe('the backtest and the metrics read the same grammar', () => {
 });
 
 describe('core and the independent reference read the grammar alike (seeded)', () => {
-  it('accept the same tickers, and read the same base, L and E', () => {
+  it('accept the same tickers, and read the same base, L, E, SW and SP', () => {
     // mulberry32: a fixed seed, so a failure replays.
     let a = 20261101;
     const rand = () => {
@@ -208,6 +256,11 @@ describe('core and the independent reference read the grammar alike (seeded)', (
       '?',
       'L',
       'E',
+      'S',
+      'W',
+      'P',
+      'F',
+      'R',
       'e',
       'x',
       'l',
@@ -234,7 +287,8 @@ describe('core and the independent reference read the grammar alike (seeded)', (
       const len = 1 + Math.floor(rand() * 9);
       for (let j = 0; j < len; j++) t += parts[Math.floor(rand() * parts.length)];
       // Seeded random strings rarely form a valid query; bias a share towards `X?L=..&E=..`.
-      if (i % 4 === 0) t = `X?L=${t.slice(0, 4)}&E=${t.slice(4)}`;
+      if (i % 8 === 0) t = `X?L=${t.slice(0, 4)}&E=${t.slice(4)}`;
+      if (i % 8 === 4) t = `X?L=${t.slice(0, 3)}&SW=${t.slice(3, 6)}&SP=${t.slice(6)}`;
       if (i % 4 === 1) t = `X?${t}`;
       const core = tickerProblem(t) === undefined;
       const ref = refParseTicker(t);
@@ -244,8 +298,12 @@ describe('core and the independent reference read the grammar alike (seeded)', (
         const p = parseTicker(t);
         expect(p.base, JSON.stringify(t)).toBe(ref.base);
         expect(p.leverage, JSON.stringify(t)).toBe(ref.L);
-        // + 0 folds a negative zero.
-        expect(p.expensePct + 0, JSON.stringify(t)).toBe(ref.E + 0);
+        // Undefined when not written in both; + 0 folds a negative zero.
+        const same = (x: number | undefined, y: number | undefined) =>
+          expect(x === undefined ? x : x + 0, JSON.stringify(t)).toBe(y === undefined ? y : y + 0);
+        same(p.expensePct, ref.E);
+        same(p.swap, ref.SW);
+        same(p.spreadPct, ref.SP);
       }
     }
     expect(accepted).toBeGreaterThan(100);

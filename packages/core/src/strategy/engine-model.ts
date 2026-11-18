@@ -19,8 +19,12 @@ export type EngineModel = {
    * requirements 05 "Tolerance semantics").
    */
   bands: 'relative' | 'points';
-  /** Synthetic leverage: `saku-v0` (SW 1, SP 0, E 0 unless written, no -100% day floor). */
-  synthetic: 'saku-v0';
+  /**
+   * Synthetic leverage: `saku-v0` (SW 1, SP 0, E 0 unless written, no -100% day floor) or
+   * `testfol` (requirements 05's formula: SW 1.1, SP sgn(L) x 0.4 and E 0.5 x max(0, L - 1) +
+   * 0.333 x max(0, -L) unless written, 0 < L < 1 refused, a synthetic day floored at -100%).
+   */
+  synthetic: 'saku-v0' | 'testfol';
   /** Weights within an allocation: `drift` (they drift until the allocation changes). */
   rebalance: 'drift';
   /** The total-return index: `first-day` (1.0 on the first stored day). */
@@ -46,12 +50,12 @@ export const LEGACY_MODEL: Readonly<EngineModel> = Object.freeze({
 
 /**
  * The model new registrations freeze and drafts run with. A separate constant: it differs from
- * LEGACY_MODEL as each engine change is built (points bands: `bands` is `points`), and
- * LEGACY_MODEL never changes.
+ * LEGACY_MODEL as each engine change is built (points bands: `bands` is `points`; synthetic-testfol:
+ * `synthetic` is `testfol`), and LEGACY_MODEL never changes.
  */
 export const CURRENT_MODEL: Readonly<EngineModel> = Object.freeze({
   bands: 'points',
-  synthetic: 'saku-v0',
+  synthetic: 'testfol',
   rebalance: 'drift',
   totalReturnBasis: 'first-day',
 });
@@ -85,10 +89,11 @@ export const MODEL_KEY_SETS: ModelKeyTable = Object.freeze({
     legacy: LEGACY_MODEL.bands,
     values: ['relative', 'points'] as const,
   }),
+  // `testfol` came with requirements 05's formula, defaults and floor: same key, key set 1.
   synthetic: Object.freeze({
     set: 1,
     legacy: LEGACY_MODEL.synthetic,
-    values: ['saku-v0'] as const,
+    values: ['saku-v0', 'testfol'] as const,
   }),
   rebalance: Object.freeze({ set: 1, legacy: LEGACY_MODEL.rebalance, values: ['drift'] as const }),
   totalReturnBasis: Object.freeze({

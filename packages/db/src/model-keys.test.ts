@@ -205,7 +205,7 @@ describe('registerVersion and the engine model', () => {
     expect(await db.select().from(strategyVersions)).toEqual([]);
   });
 
-  // The build's current model differs from the legacy one (points bands): only the current model
+  // The build's current model differs from the legacy one (points bands, testfol synthetic): only the current model
   // registers, never the legacy model a version stored before the freeze reads.
   it('under a current model that differs from the legacy one: only the current model registers', async () => {
     const db = await testDb();
@@ -220,7 +220,7 @@ describe('registerVersion and the engine model', () => {
         modelKeys: 1,
       }),
     ).rejects.toThrow(
-      "registerVersion: the strategy's model is not the current model (bands relative, current points)",
+      "registerVersion: the strategy's model is not the current model (bands relative, current points; synthetic saku-v0, current testfol)",
     );
     expect(await db.select().from(strategyVersions)).toEqual([]);
     // The strategy carrying the current model: registered, frozen to it.
@@ -229,6 +229,7 @@ describe('registerVersion and the engine model', () => {
     expect(JSON.parse(v.canonicalJson).strategy.model).toEqual({
       ...LEGACY_MODEL,
       bands: 'points',
+      synthetic: 'testfol',
     });
   });
 });

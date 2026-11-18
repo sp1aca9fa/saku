@@ -2,7 +2,7 @@
 // "Summary"; requirements 05, 06): the near-tie at a bound of 0 (C27), the ensemble's exact count,
 // no value from a non-positive price, the daily-reset split at the open, a worthless open, and no
 // summary for a curve too short to give one. Expected values are written from the doc's formulas.
-import { CURRENT_MODEL } from './engine-model';
+import { LEGACY_MODEL } from './engine-model';
 import { describe, expect, it } from 'vitest';
 import type { RawBar } from '../domain';
 import { backtest, summary } from './backtest';
@@ -223,7 +223,9 @@ describe('price, sma and close volatility: no value from a non-positive or non-f
   });
 });
 
-describe('synthetic leverage under next_open: the daily-reset split and a worthless open', () => {
+// saku-v0's financing ((L - 1) x the rate, no SW or SP) and its failing whole day; testfol's
+// formula and -100% floor are in synthetic.test.ts.
+describe('saku-v0 synthetic leverage under next_open: the daily-reset split and a worthless open', () => {
   const D = [day(0), day(1), day(2), day(3)];
   const rate = 4; // percent a year
   const c = rate / 100 / 252;
@@ -239,7 +241,7 @@ describe('synthetic leverage under next_open: the daily-reset split and a worthl
   const one = (ticker: string): Holding[] => [{ ticker, weight: 100 }];
   const run = (targets: Holding[][], x: RawBar[]) =>
     backtest({
-      strategy: { model: CURRENT_MODEL, execution: 'next_open', costs },
+      strategy: { model: LEGACY_MODEL, execution: 'next_open', costs },
       days: plan(targets),
       bars: { X: x },
       cashRate: () => rate,
@@ -381,7 +383,7 @@ describe('synthetic leverage under next_open: the daily-reset split and a worthl
     expect(rel(eq[2]! / eq[1]!, ((1 + c) * f(0.04)) / f(0.02))).toBeLessThanOrEqual(1e-12);
   });
 
-  it('a whole day below -100% still fails the run (the -100% floor is not built yet)', () => {
+  it('a whole day below -100% fails the run under saku-v0 (it has no -100% floor)', () => {
     // No trade on D2, so the session is not split: the day's formula 1 + 3 x (-40%) - 2c < 0.
     const x = bars([100, 100, 60], (i) => ({ open: [100, 100, 100][i] }));
     expect(() => run([one('X?L=3'), one('X?L=3'), one('X?L=3')], x)).toThrow(

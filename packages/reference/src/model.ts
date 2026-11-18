@@ -7,7 +7,8 @@
 export interface RefModel {
   /** `relative`: every band relative; `points`: percentage points with a percent-unit side. */
   bands: 'relative' | 'points';
-  synthetic: 'saku-v0';
+  /** `saku-v0`: SW 1, SP 0, E 0 unless written, no floor; `testfol`: requirements 05's formula. */
+  synthetic: 'saku-v0' | 'testfol';
   rebalance: 'drift';
   totalReturnBasis: 'first-day';
 }
@@ -25,11 +26,11 @@ export const REF_LEGACY: Readonly<RefModel> = Object.freeze({
 
 /**
  * The current model, its own constant (equal to the legacy one when the freeze was built; points
- * bands made `bands` `points`).
+ * bands made `bands` `points`, synthetic-testfol `synthetic` `testfol`).
  */
 export const REF_CURRENT: Readonly<RefModel> = Object.freeze({
   bands: 'points',
-  synthetic: 'saku-v0',
+  synthetic: 'testfol',
   rebalance: 'drift',
   totalReturnBasis: 'first-day',
 });
@@ -44,7 +45,8 @@ export type RefKeyRow = readonly [key: string, set: number, legacy: string, valu
 export const REF_KEY_ROWS: readonly RefKeyRow[] = [
   // `points` added with points bands, in the same key: still key set 1.
   ['bands', 1, 'relative', ['relative', 'points']],
-  ['synthetic', 1, 'saku-v0', ['saku-v0']],
+  // `testfol` added with requirements 05's synthetic formula, in the same key: key set 1.
+  ['synthetic', 1, 'saku-v0', ['saku-v0', 'testfol']],
   ['rebalance', 1, 'drift', ['drift']],
   ['totalReturnBasis', 1, 'first-day', ['first-day']],
 ];

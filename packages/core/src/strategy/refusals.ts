@@ -5,6 +5,9 @@
 // applies to new strategies only). Nothing here reads data: each rule is on the definition alone.
 //
 // The rules, each with its source:
+// - fractionalLeverage: under `synthetic: testfol` a holding (an allocation's or the safe state's)
+//   with 0 < L < 1 (requirements 05 "Synthetic leverage": refused until a testfol run shows how
+//   testfol finances it; the engine refuses it too, ./synthetic). Reported first.
 // - totalReturnOmitted: an indicator operand without an explicit `totalReturn` (requirements 05
 //   "Signals": the default is to be true, as testfol; the schema reads an omitted value as the
 //   plain price until that is built, so it would change meaning; decisions log 2026-11-18, Saku
@@ -108,11 +111,14 @@ import {
   comparisonsOf,
   valueKey,
 } from './schema';
+import { isFractionalLeverage } from './synthetic';
+import { isCash, parseTicker } from './ticker';
 
 /** The account type every tax regime defines (requirements 05 "Account type"). */
 export const DEFAULT_ACCOUNT = 'taxable';
 
 export type RefusalCode =
+  | 'fractionalLeverage'
   | 'totalReturnOmitted'
   | 'trPriceAgainstLevel'
   | 'twoFunds'
@@ -442,13 +448,43 @@ function comparisonRefusals(
  * same definition always gives the same list, in file order.
  */
 export function strategyRefusals(s: Strategy): Refusal[] {
-  const out: Refusal[] = [];
+  const out: Refusal[] = [...fractionalLeverageOf(s)];
   if (s.account !== DEFAULT_ACCOUNT) {
     out.push({ code: 'account', path: ['account'], values: { account: s.account } });
   }
   if (mayHoldCashBase(s)) out.push({ code: 'cashBase', path: [], values: {} });
   out.push(...comparisonRefusalsOf(s));
   return out;
+}
+
+/** `fractionalLeverage` (header): each holding with 0 < L < 1 under `synthetic: testfol`. */
+function fractionalLeverageOf(s: Strategy): Refusal[] {
+  const synthetic = requireModel(s, 'strategyRefusals').synthetic;
+  switch (synthetic) {
+    case 'saku-v0':
+      return [];
+    case 'testfol':
+      break;
+    default:
+      return unknownModelValue('synthetic', synthetic);
+  }
+  const targets: { holdings: Strategy['safeState']['holdings']; path: (string | number)[] }[] = [
+    ...s.allocations.map((a, i) => ({ holdings: a.holdings, path: ['allocations', i] })),
+    { holdings: s.safeState.holdings, path: ['safeState'] },
+  ];
+  return targets.flatMap(({ holdings, path }) =>
+    holdings.flatMap((h, j): Refusal[] =>
+      !isCash(h.ticker) && isFractionalLeverage(parseTicker(h.ticker).leverage)
+        ? [
+            {
+              code: 'fractionalLeverage',
+              path: [...path, 'holdings', j, 'ticker'],
+              values: { ticker: h.ticker },
+            },
+          ]
+        : [],
+    ),
+  );
 }
 
 /**

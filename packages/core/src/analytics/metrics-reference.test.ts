@@ -447,7 +447,8 @@ describe('metrics: core vs reference', () => {
       });
       expect(metrics(laterFlag).averageExposure.ok).toBe(true);
       same(laterFlag);
-      // Inverse (L < 0, requirements 05, C43): refused today, holdingsMissing.
+      // Inverse (L < 0, which the testfol model computes, requirements 05): no value
+      // (holdingsMissing), since whether its exposure counts L or |L| is not defined yet.
       for (const ticker of ['SH?L=-1', 'SDS?L=-2&E=0.9']) {
         const inverse = base();
         (inverse.points as MetricsPoint[])[3]!.weights = { [ticker]: 0.5, SPY: 0.5 };

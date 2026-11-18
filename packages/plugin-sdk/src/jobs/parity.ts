@@ -6,7 +6,11 @@
 //
 // A case is a folder `<dir>/<case>/` (the private `private/test/testfol/`, registry's PARITY_DIR) holding `case.json`:
 //   { "strategy": <strategy JSON, execution same_close>, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD",
-//     "stats": { "cagr": <fraction>, "maxDrawdown": <negative fraction>, "switches": <integer> } }
+//     "stats": { "cagr": <fraction>, "maxDrawdown": <negative fraction>, "switches": <integer> },
+//     "testfolTickers": { "<holding>": "<the ticker as testfol ran it>", ... } }
+// `testfolTickers` (docs/parity.md "A case") is required when the strategy may hold a ticker
+// with parameters, and then names every holding but cash; a leveraged one (L not 1) writes E, SW
+// and SP in the strategy (L < 0 refused for now), and its testfol ticker writes FR=CASHX and the same L, E, SW and SP.
 // `from` is the first day of testfol's results and must be Saku's first decision day (the warm-up
 // covered); `to` is the last (a trading day with stored bars). All three stats are required:
 // requirements 13 sets a tolerance for each, so a case without one would overstate parity.
@@ -23,11 +27,13 @@ import {
   rateReadDates,
   strategyTickers,
   evaluate,
+  isCash,
   isTradingDate,
   parseTicker,
   readsCashRate,
   signalTickers,
   summary,
+  syntheticProblem,
 } from '@saku/core';
 import { type CheckResult, MAX_STALE_DAYS, type Sessions, seriesHealthAtOpen } from '@saku/data';
 import type { Db } from '@saku/db';
@@ -83,7 +89,7 @@ export function parseCase(raw: unknown): { case: ParityCase } | { errors: string
       if (!allowed.includes(k)) errors.push(`${where}: unknown key "${k}"`);
     }
   };
-  unknownKeys(raw, ['strategy', 'from', 'to', 'stats'], 'case');
+  unknownKeys(raw, ['strategy', 'from', 'to', 'stats', 'testfolTickers'], 'case');
 
   let strategy: Strategy | undefined;
   const parsed = Strategy.safeParse(raw.strategy);
@@ -120,6 +126,18 @@ export function parseCase(raw: unknown): { case: ParityCase } | { errors: string
         }
       });
     });
+    // A holding the strategy's engine model does not compute (`testfol`: 0 < L < 1) is refused
+    // here, before any run (requirements 05; core `syntheticProblem`).
+    const model = strategy.model;
+    const holdings = [
+      ...strategy.allocations.flatMap((a) => a.holdings),
+      ...strategy.safeState.holdings,
+    ];
+    for (const t of model ? new Set(holdings.map((h) => h.ticker)) : []) {
+      const problem = syntheticProblem(model!.synthetic, t);
+      if (problem !== undefined) errors.push(`strategy: ${problem}`);
+    }
+    errors.push(...testfolTickerErrors(strategy, raw.testfolTickers));
   }
 
   const date = (key: 'from' | 'to') => {
@@ -162,6 +180,149 @@ export function parseCase(raw: unknown): { case: ParityCase } | { errors: string
   }
   if (errors.length > 0 || !strategy || !from || !to || !stats) return { errors };
   return { case: { strategy, from, to, stats } };
+}
+
+/** testfol's ticker text as `testfolTickers` gives it: base, L, E, SW, SP and FR as written. */
+interface TestfolTicker {
+  base: string;
+  values: Partial<Record<'L' | 'E' | 'SW' | 'SP', number>>;
+  fr?: string;
+}
+
+const TESTFOL_BASE = /^[^\s?&=%]+$/;
+const TESTFOL_DECIMAL = /^-?\d+(\.\d+)?$/;
+const TESTFOL_NUMERIC = ['L', 'E', 'SW', 'SP'] as const;
+type TestfolNumeric = (typeof TESTFOL_NUMERIC)[number];
+
+/**
+ * Reads a ticker as testfol writes it (read: https://testfol.io/help "By default, L is 1 ... SW
+ * is 1.1, and SP is sgn(L) * 0.4%."; "FR can be set to EFFRX, CASHX/TBILL, CASHCAD"): `BASE` or
+ * `BASE?k=v&...`, k one of L, E, SW, SP (plain decimals) or FR (a name), each at most once.
+ * Anything else is refused with the reason, never read loosely.
+ */
+function readTestfolTicker(text: string): TestfolTicker | { error: string } {
+  const q = text.indexOf('?');
+  const base = q < 0 ? text : text.slice(0, q);
+  if (!TESTFOL_BASE.test(base)) return { error: `"${text}" has no readable base ticker` };
+  const out: TestfolTicker = { base, values: {} };
+  if (q < 0) return out;
+  const seen = new Set<string>();
+  for (const part of text.slice(q + 1).split('&')) {
+    const eq = part.indexOf('=');
+    const key = eq < 0 ? part : part.slice(0, eq);
+    const value = eq < 0 ? '' : part.slice(eq + 1);
+    if (seen.has(key)) return { error: `"${text}" gives ${key} twice` };
+    seen.add(key);
+    if (key === 'FR') {
+      if (!/^[A-Z0-9]+$/.test(value)) return { error: `"${text}": FR must name a rate` };
+      out.fr = value;
+    } else if ((TESTFOL_NUMERIC as readonly string[]).includes(key)) {
+      if (!TESTFOL_DECIMAL.test(value)) {
+        return { error: `"${text}": ${key} must be a plain decimal number` };
+      }
+      out.values[key as TestfolNumeric] = Number(value) + 0;
+    } else {
+      return { error: `"${text}": unknown testfol parameter "${key}" (L, E, SW, SP and FR only)` };
+    }
+  }
+  return out;
+}
+
+/**
+ * The `testfolTickers` rules (docs/parity.md "A case"): a case compares like for like only when
+ * testfol ran each holding with the costs Saku computes. A leveraged holding (L not 1) writes E,
+ * SW and SP in the strategy (testfol's defaults left to Saku would differ by about 0.2 x the cash
+ * rate + 0.88 points a year, which can hide inside the tolerance; E so that no case rests on
+ * Saku's reading of testfol's E default); L < 0 is refused until testfol's sign of a written SP
+ * is checked. testfol's ticker for it writes `FR=CASHX` (testfol's 3-month T-bill series; Saku finances with the T-bill rate, DTB3)
+ * and the same L, E, SW and SP as the strategy, each written in both or in neither. Required when
+ * the strategy may hold a ticker with parameters (an allocation's or the safe state's); then
+ * every holding but cash is named, and a name that is no holding is refused (a misspelling).
+ */
+export function testfolTickerErrors(strategy: Strategy, given: unknown): string[] {
+  const errors: string[] = [];
+  const held = [
+    ...new Set(
+      [...strategy.allocations.flatMap((a) => a.holdings), ...strategy.safeState.holdings]
+        .map((h) => h.ticker)
+        .filter((t) => !isCash(t)),
+    ),
+  ];
+  const withParameters = held.filter((t) => parseTicker(t).base !== t);
+  for (const t of withParameters) {
+    const p = parseTicker(t);
+    if (p.leverage < 0) {
+      // A written SP with L < 0 is refused by the ticker grammar until testfol's sign of it is
+      // checked, so such a case cannot write all three (docs/parity.md "A case").
+      errors.push(
+        `strategy: ${t} has L below 0: such a case is refused until testfol's sign of a written SP is checked`,
+      );
+    } else if (
+      p.leverage !== 1 &&
+      (p.expensePct === undefined || p.swap === undefined || p.spreadPct === undefined)
+    ) {
+      errors.push(
+        `strategy: ${t} must write E, SW and SP as testfol ran them (such as ${p.base}?L=${p.leverage}&E=0.9&SW=1.1&SP=0.4, with the values testfol ran); testfol's defaults are not to hide inside the tolerance`,
+      );
+    }
+  }
+  if (given === undefined) {
+    if (withParameters.length > 0) {
+      errors.push(
+        `testfolTickers: required, since the strategy holds ${withParameters.join(', ')}: each holding (cash left out) as testfol ran it, such as {"SPY?L=3&E=0.9&SW=1.1&SP=0.4": "SPY?L=3&E=0.9&SW=1.1&SP=0.4&FR=CASHX"}`,
+      );
+    }
+    return errors;
+  }
+  if (!isObject(given)) {
+    errors.push('testfolTickers: must be an object from each holding to its testfol ticker');
+    return errors;
+  }
+  for (const key of Object.keys(given)) {
+    if (!held.includes(key)) {
+      errors.push(`testfolTickers: "${key}" is not a holding of the strategy (cash is left out)`);
+    }
+  }
+  for (const t of held) {
+    const text = given[t];
+    if (typeof text !== 'string') {
+      errors.push(`testfolTickers: "${t}" needs its testfol ticker as text`);
+      continue;
+    }
+    const theirs = readTestfolTicker(text);
+    if ('error' in theirs) {
+      errors.push(`testfolTickers.${t}: ${theirs.error}`);
+      continue;
+    }
+    const ours = parseTicker(t);
+    if (theirs.base !== ours.base) {
+      errors.push(`testfolTickers.${t}: testfol ran ${theirs.base}, not ${ours.base}`);
+    }
+    const written: Record<TestfolNumeric, number | undefined> = {
+      L: ours.base === t ? undefined : ours.leverage,
+      E: ours.expensePct,
+      SW: ours.swap,
+      SP: ours.spreadPct,
+    };
+    for (const key of TESTFOL_NUMERIC) {
+      // L 1 is testfol's default: written or not, the same fund. The others as written.
+      const a = key === 'L' ? (written.L ?? 1) : written[key];
+      const b = key === 'L' ? (theirs.values.L ?? 1) : theirs.values[key];
+      if (a !== b) {
+        errors.push(
+          `testfolTickers.${t}: ${key} differs (Saku ${a ?? 'not written'}, testfol ${b ?? 'not written'})`,
+        );
+      }
+    }
+    if (ours.leverage !== 1 && theirs.fr !== 'CASHX') {
+      errors.push(
+        `testfolTickers.${t}: a leveraged ticker runs in testfol with FR=CASHX (the 3-month T-bill series Saku's cash rate matches), not ${theirs.fr === undefined ? "testfol's default rate" : `FR=${theirs.fr}`}`,
+      );
+    } else if (ours.leverage === 1 && theirs.fr !== undefined && theirs.fr !== 'CASHX') {
+      errors.push(`testfolTickers.${t}: FR=${theirs.fr} is not the rate Saku uses (CASHX)`);
+    }
+  }
+  return errors;
 }
 
 export interface StatComparison {
@@ -512,6 +673,9 @@ export async function parity(
           : '') +
         (cashYellow.length
           ? `; cash rate 2 to ${MAX_STALE_DAYS} business days behind: ${cashYellow.length} days it is read (first ${cashYellow[0]})`
+          : '') +
+        (run.floored?.length
+          ? `; floored at -100%: ${run.floored.length} days (first ${run.floored[0]!.ticker} on ${run.floored[0]!.date})`
           : '');
       out.push(
         result(

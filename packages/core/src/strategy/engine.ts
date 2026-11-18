@@ -32,6 +32,7 @@ import {
   derivedOrder,
   isDerived,
 } from './schema';
+import { refuseUncomputedHoldings } from './synthetic';
 
 /** Values within this relative distance of a bound are a tie: the previous state is kept (06). */
 export const NEAR_TIE = 1e-9;
@@ -568,6 +569,13 @@ function firstRead(o: IndicatorOperand, i: number): number {
 export function evaluate(strategy: Strategy, bars: Record<string, RawBar[]>): StrategyDay[] {
   // The version's frozen model (or a draft's current one): its bands and total-return basis.
   const model = requireModel(strategy, 'evaluate');
+  // A holding the model does not compute (`testfol`: 0 < L < 1; `saku-v0`: L < 0, a written SW
+  // or SP) is refused before anything is computed (requirements 05, ./synthetic).
+  refuseUncomputedHoldings(
+    model.synthetic,
+    [...strategy.allocations.flatMap((a) => a.holdings), ...strategy.safeState.holdings],
+    'Evaluation',
+  );
   const step = bandStep(model);
   if (strategy.evaluation.frequency !== 'daily') {
     throw new Error('Only daily evaluation is supported so far.');

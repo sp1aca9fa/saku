@@ -21,6 +21,7 @@ import {
   forwardDecision,
   CASH_BASE,
   type EquityPoint,
+  type FlooredDay,
   mayHoldCashBase,
   NEAR_TIE,
   zonedInstant,
@@ -98,7 +99,8 @@ export interface ForwardSummary {
   /**
    * Days recorded on data graded yellow outside the strategy's own grade (a CASH_BASE value read
    * on an FX 2 to 5 sessions late or from a single source): computed with a visible warning
-   * (requirements 04 yellow), logged; the run stays complete.
+   * (requirements 04 yellow), logged; the run stays complete. Also each synthetic holding floored
+   * at -100% on a recorded day (docs/indicators.md "Synthetic leverage").
    */
   warnings: string[];
 }
@@ -356,8 +358,9 @@ export async function forward(db: Db, o: ForwardOptions): Promise<ForwardSummary
         // Recorded with an unknown equity, and reported: the run is not a silent success.
         (reason) => summary.problems.push(`${name} ${date}: equity unknown: ${reason}`),
         base,
-        // Recorded, with the FX warning reported (a single-source or late FX is never green).
-        (reason) => summary.warnings.push(`${name} ${date}: FX warning: ${reason}`),
+        // Recorded, with the warning reported: a single-source or late FX (never green), or a
+        // synthetic holding floored at -100% that day.
+        (reason) => summary.warnings.push(`${name} ${date}: ${reason}`),
       );
       const input = {
         date,
@@ -1155,7 +1158,9 @@ const asDay = (e: ForwardEntry): StrategyDay => ({
  * guard, or an earlier conversion that could not be priced) is null, with the backtest's reason
  * and the guard's (docs/indicators.md "Base-currency cash"); a day with a usable FX after it is
  * valued. When today's value read an FX the guard graded yellow (stale by 2 to 5 sessions, or
- * single source), it is recorded and `onWarning` gets the reason.
+ * single source), it is recorded and `onWarning` gets "FX warning: <reason>". Each synthetic
+ * holding floored at -100% since the previous recorded day (`synthetic: testfol`) is recorded as computed and
+ * `onWarning` gets "<ticker> floored at -100% on <date>, base return <r>".
  */
 export function forwardEquity(
   strategy: Strategy,
@@ -1171,8 +1176,11 @@ export function forwardEquity(
   const days = [...prior, today];
   const inputs = cashBaseInputs(strategy, base);
   let points: EquityPoint[];
+  let floored: FlooredDay[];
   try {
-    points = backtest({ strategy, days, bars, cashRate, omittedCostsAsZero, ...inputs }).points;
+    const result = backtest({ strategy, days, bars, cashRate, omittedCostsAsZero, ...inputs });
+    points = result.points;
+    floored = result.floored ?? [];
   } catch (e) {
     onUnknown?.(e instanceof Error ? e.message : String(e));
     return null;
@@ -1192,7 +1200,17 @@ export function forwardEquity(
     p !== undefined && (CASH_BASE in p.weights || p.equity === null);
   if (readsFx(point) || readsFx(points.at(-2))) {
     const problem = inputs.fxProblem?.(point.date);
-    if (problem?.level === 'yellow') onWarning?.(problem.reason);
+    if (problem?.level === 'yellow') onWarning?.(`FX warning: ${problem.reason}`);
+  }
+  // A synthetic holding floored at -100% since the previous recorded day (`synthetic: testfol`, docs/indicators.md
+  // "Synthetic leverage"): recorded (it is what the strategy held), and reported once, on the
+  // run that records its date; earlier dates were reported by their own runs.
+  for (const f of floored) {
+    // Every floor since the previous recorded day: a covered gap day between two recorded days
+    // is reported by the run that records the day after it.
+    if (f.date > (prior.at(-1)?.date ?? '') && f.date <= today.date) {
+      onWarning?.(`${f.ticker} floored at -100% on ${f.date}, base return ${f.baseReturn}`);
+    }
   }
   return point.equity;
 }

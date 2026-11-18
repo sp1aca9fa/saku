@@ -8,14 +8,16 @@ import type { RawBar, TradingDate } from '../domain';
 import type { StrategyDay } from './engine';
 import { type EngineModel, requireModel, unknownModelValue } from './engine-model';
 import type { Holding, Strategy } from './schema';
+import { refuseUncomputedHoldings, syntheticParams } from './synthetic';
 import { CASH_BASE, CASH_USD, isCash, parseTicker } from './ticker';
 
 export { CASH_BASE, CASH_USD, isCash, parseTicker };
 
 /**
  * Whether the backtest reads the cash rate for a holding (requirements 05, execution model):
- * CASH_USD accrues it, and any leverage other than 1 pays `(leverage - 1)` times it as financing
- * (today's formula: testfol's SW 1.1 and SP are not built yet, docs/indicators.md).
+ * CASH_USD accrues it, and any leverage other than 1 pays financing on it (`saku-v0`:
+ * (L - 1) x the rate; `testfol`: SW x (L - 1) x (the rate + SP), docs/indicators.md); L 1
+ * finances nothing under either model.
  * The one rule; parity's cash health check uses it too. Throws on a malformed ticker
  * (`parseTicker`), which a parsed strategy does not have.
  */
@@ -166,6 +168,20 @@ export interface BacktestResult {
   base?: BaseCurrencyResult;
   /** Only when a trade converted between USD holdings and CASH_BASE. */
   conversions?: Conversions;
+  /**
+   * `synthetic: testfol` only, and only when there are any: each day a synthetic holding's
+   * return was floored at -100% (docs/indicators.md "Synthetic leverage"), in the order met, with
+   * the base's return over the floored part from its previous close (to the open for an open
+   * value, to the close otherwise).
+   */
+  floored?: FlooredDay[];
+}
+
+/** A synthetic holding floored at -100% on a day (it is 0 from there). */
+export interface FlooredDay {
+  ticker: string;
+  date: TradingDate;
+  baseReturn: number;
 }
 
 type Segment = 'overnight' | 'intraday' | 'day';
@@ -802,6 +818,9 @@ export function backtest(input: BacktestInput): BacktestResult {
       }
     }
   }
+  // A holding the model does not compute (`saku-v0`: L < 0, a written SW or SP; `testfol`:
+  // 0 < L < 1) is refused before anything is computed (requirements 05, ./synthetic).
+  refuseUncomputedHoldings(model.synthetic, allHoldings(input), 'The backtest');
   const decided = new Map(input.days.map((d) => [d.date, d]));
   const holdable = holdableOf(input);
   const initial = input.wholeShares && wholeSharesAmount(input.wholeShares);
@@ -874,12 +893,15 @@ export function backtest(input: BacktestInput): BacktestResult {
     for (const d of covered(prev, date)) growth *= growthOf(CASH_BASE, d, depositDay(d));
     return growth;
   };
-  // One covered day of a holding (requirements 05: synthetic leverage is daily): L x the base's
-  // return that day, minus (L - 1) x that day's cash rate / 100 / 252 and E / 100 / 252. Not built
-  // yet: the -100% floor (a day whose growth is at or below 0 fails the run, except the open value
-  // under `next_open`, which is 0; docs/indicators.md "Synthetic leverage").
-  // The model's `synthetic` (docs/indicators.md "Version freeze"): `saku-v0` is this formula
-  // with SW 1, SP 0 and E 0 unless written.
+  // One covered day of a holding (requirements 05: synthetic leverage is daily), by the model's
+  // `synthetic` (docs/indicators.md "Version freeze"; parameters and defaults in ./synthetic):
+  // - `saku-v0`: L x the base's return that day, minus (L - 1) x that day's cash rate / 100 / 252
+  //   and E / 100 / 252 (SW 1, SP 0, E 0 unless written); no -100% floor (a day whose growth is
+  //   at or below 0 fails the run, except the open value under `next_open`, which is 0).
+  // - `testfol`: L x r - SW x (L - 1) x (cash rate + SP) / 100 / 252 - E / 100 / 252 (cash rate,
+  //   SP and E in percent a year), floored at -100% (`floors`, below).
+  // A plain ticker (L 1, nothing written) is its base return to the bit under both: no financing
+  // (L - 1 is 0 and the rate is not read) and E 0.
   const synthetic = model.synthetic;
   const dayReturn = (
     ticker: string,
@@ -891,10 +913,55 @@ export function backtest(input: BacktestInput): BacktestResult {
       case 'saku-v0': {
         const lr = t.leverage * r;
         const financing = readsCashRate(ticker) ? (t.leverage - 1) * cashDay(date) : 0;
-        return lr - financing - t.expensePct / 100 / 252;
+        return lr - financing - (t.expensePct ?? 0) / 100 / 252;
+      }
+      case 'testfol': {
+        const p = syntheticParams(synthetic, t);
+        const financing = readsCashRate(ticker)
+          ? p.swap * (p.leverage - 1) * (cashDay(date) + p.spreadPct / 100 / 252)
+          : 0;
+        return p.leverage * r - financing - p.expensePct / 100 / 252;
       }
       default:
         return unknownModelValue('synthetic', synthetic);
+    }
+  };
+  /**
+   * The -100% floor (docs/indicators.md "Synthetic leverage"): only under `testfol`. A synthetic
+   * holding whose day return (or `next_open` open value) is at or below -100% is 0 from there,
+   * and the day is listed (`floored`). Only a finite synthetic return from a base return that is
+   * finite and above -100% is floored; anything else fails the run (bad data, never a wipe-out).
+   */
+  const floors = ((): boolean => {
+    switch (synthetic) {
+      case 'saku-v0':
+        return false;
+      case 'testfol':
+        return true;
+      default:
+        return unknownModelValue('synthetic', synthetic);
+    }
+  })();
+  const floored: FlooredDay[] = [];
+  const flooredSeen = new Set<string>();
+  const floor = (ticker: string, date: TradingDate, baseReturn: number) => {
+    const key = `${ticker}\u0000${date}`;
+    if (flooredSeen.has(key)) return;
+    flooredSeen.add(key);
+    floored.push({ ticker, date, baseReturn });
+  };
+  /** Under `testfol`: a base return a synthetic holding is computed from, refused unless usable. */
+  const usableBase = (ticker: string, base: string, date: TradingDate, r: number) => {
+    if (floors && !(Number.isFinite(r) && r > -1)) {
+      throw new Error(
+        `${base} on ${date}: a return of ${r} is not above -100%; ${ticker} is not floored on bad data, the backtest stops.`,
+      );
+    }
+  };
+  /** Under `testfol`: a synthetic value that is not a number fails, never floored. */
+  const finiteSynthetic = (ticker: string, date: TradingDate, v: number, what: string) => {
+    if (!Number.isFinite(v)) {
+      throw new Error(`${ticker} on ${date}: ${what} ${v} is not a number; the backtest stops.`);
     }
   };
   /**
@@ -921,9 +988,15 @@ export function backtest(input: BacktestInput): BacktestResult {
     if (bar.open === undefined || !Number.isFinite(bar.open) || !(bar.open > 0)) {
       throw new Error(`${t.base} has no usable open on ${date}.`);
     }
+    const night = assetReturn(last, bar, 'overnight', t.base);
+    const day = assetReturn(last, bar, 'day', t.base);
+    usableBase(ticker, t.base, date, night);
+    usableBase(ticker, t.base, date, day);
     return {
-      open: 1 + dayReturn(ticker, t, assetReturn(last, bar, 'overnight', t.base), date),
-      close: 1 + dayReturn(ticker, t, assetReturn(last, bar, 'day', t.base), date),
+      open: 1 + dayReturn(ticker, t, night, date),
+      close: 1 + dayReturn(ticker, t, day, date),
+      night,
+      day,
     };
   };
   /** An open value at or below 0 (`next_open`): the holding is 0 from that open. */
@@ -962,7 +1035,18 @@ export function backtest(input: BacktestInput): BacktestResult {
         throw new Error(`${ticker} is worth ${v.open} at the open of ${date}: not a number.`);
       }
       // Bought at an open where it is worth 0 or less: 0 from that open.
-      if (v.open <= 0) return null;
+      if (v.open <= 0) {
+        if (floors) floor(ticker, date, v.night);
+        return null;
+      }
+      if (floors) {
+        // testfol: the open-to-close part floored too (a close value at or below 0 is 0).
+        finiteSynthetic(ticker, date, v.close, 'the close value');
+        if (v.close <= 0) {
+          floor(ticker, date, v.day);
+          return null;
+        }
+      }
       return v.close / v.open - 1;
     }
     const days = covered(prev, date);
@@ -992,11 +1076,40 @@ export function backtest(input: BacktestInput): BacktestResult {
       (segment === 'overnight'
         ? Number.isFinite(r) && 1 + r <= 0
         : openCheck && deadAtOpen(ticker, t, date));
+    const synth = isSynthetic(ticker, t);
+    /**
+     * One covered day `d` with the base's return `r` on it: the day return, or null when the
+     * holding is 0 from there. Under `testfol` a synthetic holding is floored at -100% on every
+     * covered day, and on an untraded `next_open` session its open value is floored first, then
+     * the session's day (docs/indicators.md "Synthetic leverage"); `saku-v0` only zeroes the
+     * `next_open` open value.
+     */
+    const oneDay = (d: TradingDate, r: number): number | null => {
+      if (!(floors && synth)) {
+        const dr = dayReturn(ticker, t, r, d);
+        return worthless(d, dr) ? null : dr;
+      }
+      usableBase(ticker, t.base, d, r);
+      if (d === date && openCheck) {
+        const v = syntheticSession(ticker, t, date);
+        finiteSynthetic(ticker, date, v.open, 'the open value');
+        if (v.open <= 0) {
+          floor(ticker, date, v.night);
+          return null;
+        }
+      }
+      const dr = dayReturn(ticker, t, r, d);
+      finiteSynthetic(ticker, d, dr, 'the day return');
+      if (1 + dr <= 0) {
+        floor(ticker, d, r);
+        return null;
+      }
+      return dr;
+    };
     if (days.length === 1) {
       if (s.gap.length > 0)
         throw new Error(`${t.base} has a bar on no covered day before ${date}.`);
-      const r = dayReturn(ticker, t, assetReturn(s.base, s.bar, segment, t.base), date);
-      return worthless(date, r) ? null : r;
+      return oneDay(date, assetReturn(s.base, s.bar, segment, t.base));
     }
     let growth = 1;
     let last = s.base;
@@ -1008,8 +1121,8 @@ export function backtest(input: BacktestInput): BacktestResult {
         r = totalReturn(last, s.gap[g]!);
         last = s.gap[g++]!;
       }
-      const dr = dayReturn(ticker, t, r, d);
-      if (worthless(d, dr)) return null;
+      const dr = oneDay(d, r);
+      if (dr === null) return null;
       growth *= growthOf(ticker, d, dr);
     }
     if (g !== s.gap.length)
@@ -1152,6 +1265,7 @@ export function backtest(input: BacktestInput): BacktestResult {
     }),
     ...(baseCurrency !== undefined && { base: baseSeries(points, baseCurrency, input.fxRate) }),
     ...(conversions && { conversions }),
+    ...(floored.length > 0 && { floored }),
   };
 }
 

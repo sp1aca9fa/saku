@@ -7,4 +7,5 @@ export * from './backtest';
 export * from './forward';
 export * from './costs';
 export * from './refusals';
+export * from './synthetic';
 export { tickerProblem } from './ticker';

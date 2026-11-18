@@ -1133,196 +1133,218 @@ describe('core vs reference: core numerics', () => {
     );
   });
 
-  describe('synthetic leverage under next_open', () => {
-    const fund = 'X?L=3&E=0.9';
-    const same = 'X?E=0.9&L=3';
-    const targets = [
-      [{ ticker: fund, weight: 100 }],
-      [{ ticker: same, weight: 100 }],
-      [
-        { ticker: fund, weight: 60 },
-        { ticker: 'CASH_USD', weight: 40 },
-      ],
-      [{ ticker: 'X', weight: 100 }],
-      [{ ticker: 'CASH_USD', weight: 100 }],
-    ];
-    /** Random sessions with a dividend now and then and, with `crash`, a night of -30% to -45%. */
-    const sessions = (seed: number, n: number, crash: boolean): RawBar[] => {
-      const rnd = random(seed);
-      const out: RawBar[] = [];
-      let close = 100;
-      for (let i = 0; i < n; i++) {
-        const night = crash && rnd() < 0.05 ? -0.3 - rnd() * 0.15 : (rnd() - 0.5) * 0.04;
-        const open = close * (1 + night);
-        const divCash = rnd() < 0.1 ? open * 0.01 : 0;
-        close = open * (1 + (rnd() - 0.5) * 0.04);
-        out.push({
-          date: new Date(Date.UTC(2022, 0, 3) + i * 86_400_000).toISOString().slice(0, 10),
-          open,
-          close,
-          closeIsSplitAdjusted: false,
-          divCash,
-          splitFactor: 1,
-        });
-      }
-      return out;
-    };
-    const plan = (seed: number, list: RawBar[]): StrategyDay[] => {
-      const rnd = random(seed + 1000);
-      return list.map((b) => ({
-        date: b.date,
-        signals: {},
-        allocation: 'p',
-        holdings: targets[Math.floor(rnd() * targets.length)]!,
-        ties: [],
-      }));
-    };
-    const run = (seed: number, crash: boolean) => {
-      const list = sessions(seed, 120, crash);
-      const days = plan(seed, list);
-      const strategy = {
-        execution: 'next_open' as const,
-        costs: { slippageBps: 5, feePct: 0.1 },
-        model: CURRENT_MODEL,
-      };
-      const cashRate = (date: string) => 1 + (Date.parse(date) % 5) / 10;
-      const outcome = <T>(f: () => T): T | Error => {
-        try {
-          return f();
-        } catch (e) {
-          return e as Error;
-        }
-      };
-      return {
-        a: outcome(() => backtest({ strategy, days, bars: { X: list }, cashRate })),
-        b: outcome(() => refBacktest(strategy, days, { X: list }, cashRate)),
-      };
-    };
-
-    it('the daily-reset split: equity within 1e-9 on random sessions with dividends', () => {
-      for (const seed of [11, 12, 13, 14, 15]) {
-        const { a, b } = run(seed, false);
-        if (a instanceof Error || b instanceof Error) throw a instanceof Error ? a : b;
-        expect(a.switches).toBe(b.switches);
-        expectSameEquity(a, b);
-      }
-    });
-
-    it('worthless opens: both give 0 on the same sessions, or both fail a whole day below -100%', () => {
-      const seen = { wiped: 0, part: 0, dayBelow: 0 };
-      for (let seed = 1; seed <= 60; seed++) {
-        const { a, b } = run(seed, true);
-        if (a instanceof Error || b instanceof Error) {
-          expect(a instanceof Error && b instanceof Error, `seed ${seed}`).toBe(true);
-          // Only a whole day below -100% with an open above 0 still fails (no floor yet).
-          expect((a as Error).message, `seed ${seed}`).toMatch(/growth/);
-          expect((b as Error).message, `seed ${seed}`).toMatch(/growth/);
-          seen.dayBelow++;
-          continue;
-        }
-        expect(a.switches, `seed ${seed}`).toBe(b.switches);
-        expect(a.points.map((p) => p.date)).toEqual(b.dates);
-        a.points.forEach((p, i) => {
-          const theirs = b.equity[i]!;
-          if (theirs === 0) expect(p.equity, `seed ${seed} ${p.date}`).toBe(0);
-          else
-            expect(Math.abs(p.equity! / theirs - 1), `seed ${seed} ${p.date}`).toBeLessThanOrEqual(
-              1e-9,
-            );
-        });
-        if (a.points.some((p) => p.equity === 0)) seen.wiped++;
-        if (a.points.some((p) => p.equity! > 0 && Object.values(p.weights).includes(0))) {
-          seen.part++;
-        }
-      }
-      expect(seen.wiped).toBeGreaterThan(0);
-      expect(seen.part).toBeGreaterThan(0);
-    });
-
-    it('the worked cases: dead opens held, bought, half in cash, and a night from the last bar', () => {
-      const day = (i: number) =>
-        new Date(Date.UTC(2026, 0, 5) + i * 86_400_000).toISOString().slice(0, 10);
-      const mk = (closes: number[], opens: number[]): RawBar[] =>
-        closes.map((close, i) => ({
-          date: day(i),
-          open: opens[i]!,
-          close,
-          closeIsSplitAdjusted: false,
-          divCash: 0,
-          splitFactor: 1,
-        }));
-      const half = [
-        { ticker: 'X?L=3', weight: 50 },
-        { ticker: 'CASH_USD', weight: 50 },
+  describe.each(MODELS)(
+    'synthetic leverage under next_open, the %s model',
+    (label, coreModel, refModel) => {
+      const fund = 'X?L=3&E=0.9';
+      const same = 'X?E=0.9&L=3';
+      const targets = [
+        [{ ticker: fund, weight: 100 }],
+        [{ ticker: same, weight: 100 }],
+        [
+          { ticker: fund, weight: 60 },
+          { ticker: 'CASH_USD', weight: 40 },
+        ],
+        [{ ticker: 'X', weight: 100 }],
+        [{ ticker: 'CASH_USD', weight: 100 }],
       ];
-      const one = (ticker: string) => [{ ticker, weight: 100 }];
-      const crash = mk([100, 100, 100, 101], [100, 100, 60, 100]);
-      const cases: [string, { ticker: string; weight: number }[][], RawBar[]][] = [
-        ['held through a dead open', [0, 1, 2, 3].map(() => one('X?L=3')), crash],
-        [
-          'held 50/50 through C0 100, O 60, C 80',
-          [half, half, half, half],
-          mk([100, 100, 80, 80], [100, 100, 60, 80]),
-        ],
-        ['bought 50/50 at a dead open', [one('CASH_USD'), half, half, half], crash],
-        [
-          'bought 100% at a dead open',
-          [one('CASH_USD'), one('X?L=3'), one('X?L=3'), one('X?L=3')],
-          crash,
-        ],
-        [
-          'bought after a session without the base bar',
-          [one('CASH_USD'), one('X?L=3'), one('X?L=3'), one('X?L=3')],
-          mk([100, 0, 104, 106], [100, 0, 102, 105]).filter((_, i) => i !== 1),
-        ],
-      ];
-      const strategy = {
-        execution: 'next_open' as const,
-        costs: { slippageBps: 5, feePct: 0.1 },
-        model: CURRENT_MODEL,
+      /** Random sessions with a dividend now and then and, with `crash`, a night of -30% to -45%. */
+      const sessions = (seed: number, n: number, crash: boolean): RawBar[] => {
+        const rnd = random(seed);
+        const out: RawBar[] = [];
+        let close = 100;
+        for (let i = 0; i < n; i++) {
+          const night = crash && rnd() < 0.05 ? -0.3 - rnd() * 0.15 : (rnd() - 0.5) * 0.04;
+          const open = close * (1 + night);
+          const divCash = rnd() < 0.1 ? open * 0.01 : 0;
+          close = open * (1 + (rnd() - 0.5) * 0.04);
+          out.push({
+            date: new Date(Date.UTC(2022, 0, 3) + i * 86_400_000).toISOString().slice(0, 10),
+            open,
+            close,
+            closeIsSplitAdjusted: false,
+            divCash,
+            splitFactor: 1,
+          });
+        }
+        return out;
       };
-      for (const [name, targets, list] of cases) {
-        const days: StrategyDay[] = targets.map((holdings, i) => ({
-          date: day(i),
+      const plan = (seed: number, list: RawBar[]): StrategyDay[] => {
+        const rnd = random(seed + 1000);
+        return list.map((b) => ({
+          date: b.date,
           signals: {},
-          allocation: String(i),
-          holdings,
+          allocation: 'p',
+          holdings: targets[Math.floor(rnd() * targets.length)]!,
           ties: [],
         }));
-        const a = backtest({ strategy, days, bars: { X: list }, cashRate: () => 4 });
-        const b = refBacktest(strategy, days, { X: list }, () => 4);
-        expect(
-          a.points.map((p) => p.date),
-          name,
-        ).toEqual(b.dates);
-        expect(a.switches, name).toBe(b.switches);
-        a.points.forEach((p, i) => {
-          const theirs = b.equity[i]!;
-          if (theirs === 0) expect(p.equity, `${name} ${p.date}`).toBe(0);
-          else
-            expect(Math.abs(p.equity! / theirs - 1), `${name} ${p.date}`).toBeLessThanOrEqual(
-              1e-12,
-            );
-        });
-      }
-      // Fault cases: a held fund over an untraded session whose base opens at 0 or NaN is bad
-      // data; both throw, neither reads it as a fund worth 0.
-      for (const open of [0, Number.NaN]) {
-        const list = mk([100, 100, 100, 101], [100, 100, open, 100]);
-        const days: StrategyDay[] = [0, 1, 2, 3].map((i) => ({
-          date: day(i),
-          signals: {},
-          allocation: String(i),
-          holdings: one('X?L=3'),
-          ties: [],
-        }));
-        expect(() => backtest({ strategy, days, bars: { X: list }, cashRate: () => 4 })).toThrow(
-          /X has no usable open/,
-        );
-        expect(() => refBacktest(strategy, days, { X: list }, () => 4)).toThrow(
-          /X has no usable open/,
-        );
-      }
-    });
-  });
+      };
+      const testfol = coreModel.synthetic === 'testfol';
+      const run = (seed: number, crash: boolean) => {
+        const list = sessions(seed, 120, crash);
+        const days = plan(seed, list);
+        const strategy = {
+          execution: 'next_open' as const,
+          costs: { slippageBps: 5, feePct: 0.1 },
+          model: coreModel,
+        };
+        const refStrategy = { ...strategy, model: refModel };
+        const cashRate = (date: string) => 1 + (Date.parse(date) % 5) / 10;
+        const outcome = <T>(f: () => T): T | Error => {
+          try {
+            return f();
+          } catch (e) {
+            return e as Error;
+          }
+        };
+        return {
+          a: outcome(() => backtest({ strategy, days, bars: { X: list }, cashRate })),
+          b: outcome(() => refBacktest(refStrategy, days, { X: list }, cashRate)),
+        };
+      };
+
+      it('the daily-reset split: equity within 1e-9 on random sessions with dividends', () => {
+        for (const seed of [11, 12, 13, 14, 15]) {
+          const { a, b } = run(seed, false);
+          if (a instanceof Error || b instanceof Error) throw a instanceof Error ? a : b;
+          expect(a.switches).toBe(b.switches);
+          expectSameEquity(a, b);
+        }
+      });
+
+      it('worthless opens: both give 0 on the same sessions; a whole day below -100% floored (testfol) or failing on both (saku-v0)', () => {
+        const seen = { wiped: 0, part: 0, dayBelow: 0, floored: 0 };
+        for (let seed = 1; seed <= 60; seed++) {
+          const { a, b } = run(seed, true);
+          if (a instanceof Error || b instanceof Error) {
+            // testfol floors every finite day at or below -100%: nothing fails on good data.
+            if (testfol) throw a instanceof Error ? a : b;
+            expect(a instanceof Error && b instanceof Error, `seed ${seed}`).toBe(true);
+            // saku-v0: a whole day below -100% with an open above 0 fails (it has no floor).
+            expect((a as Error).message, `seed ${seed}`).toMatch(/growth/);
+            expect((b as Error).message, `seed ${seed}`).toMatch(/growth/);
+            seen.dayBelow++;
+            continue;
+          }
+          expect(a.switches, `seed ${seed}`).toBe(b.switches);
+          expect(a.points.map((p) => p.date)).toEqual(b.dates);
+          // The same floored days on both sides (ticker, date and base return).
+          expect(
+            a.floored?.map((f) => [f.ticker, f.date]),
+            `seed ${seed}`,
+          ).toEqual(b.floored?.map((f) => [f.ticker, f.date]));
+          (a.floored ?? []).forEach((f, i) =>
+            expect(Math.abs(f.baseReturn - b.floored![i]!.baseReturn)).toBeLessThanOrEqual(1e-12),
+          );
+          if (a.floored) seen.floored++;
+          if (!testfol) expect(a.floored).toBeUndefined();
+          a.points.forEach((p, i) => {
+            const theirs = b.equity[i]!;
+            if (theirs === 0) expect(p.equity, `seed ${seed} ${p.date}`).toBe(0);
+            else
+              expect(
+                Math.abs(p.equity! / theirs - 1),
+                `seed ${seed} ${p.date}`,
+              ).toBeLessThanOrEqual(1e-9);
+          });
+          if (a.points.some((p) => p.equity === 0)) seen.wiped++;
+          if (a.points.some((p) => p.equity! > 0 && Object.values(p.weights).includes(0))) {
+            seen.part++;
+          }
+        }
+        expect(seen.wiped).toBeGreaterThan(0);
+        expect(seen.part).toBeGreaterThan(0);
+        if (testfol) expect(seen.floored).toBeGreaterThan(0);
+        else expect(seen.dayBelow).toBeGreaterThan(0);
+      });
+
+      it('the worked cases: dead opens held, bought, half in cash, and a night from the last bar', () => {
+        const day = (i: number) =>
+          new Date(Date.UTC(2026, 0, 5) + i * 86_400_000).toISOString().slice(0, 10);
+        const mk = (closes: number[], opens: number[]): RawBar[] =>
+          closes.map((close, i) => ({
+            date: day(i),
+            open: opens[i]!,
+            close,
+            closeIsSplitAdjusted: false,
+            divCash: 0,
+            splitFactor: 1,
+          }));
+        const half = [
+          { ticker: 'X?L=3', weight: 50 },
+          { ticker: 'CASH_USD', weight: 50 },
+        ];
+        const one = (ticker: string) => [{ ticker, weight: 100 }];
+        const crash = mk([100, 100, 100, 101], [100, 100, 60, 100]);
+        const cases: [string, { ticker: string; weight: number }[][], RawBar[]][] = [
+          ['held through a dead open', [0, 1, 2, 3].map(() => one('X?L=3')), crash],
+          [
+            'held 50/50 through C0 100, O 60, C 80',
+            [half, half, half, half],
+            mk([100, 100, 80, 80], [100, 100, 60, 80]),
+          ],
+          ['bought 50/50 at a dead open', [one('CASH_USD'), half, half, half], crash],
+          [
+            'bought 100% at a dead open',
+            [one('CASH_USD'), one('X?L=3'), one('X?L=3'), one('X?L=3')],
+            crash,
+          ],
+          [
+            'bought after a session without the base bar',
+            [one('CASH_USD'), one('X?L=3'), one('X?L=3'), one('X?L=3')],
+            mk([100, 0, 104, 106], [100, 0, 102, 105]).filter((_, i) => i !== 1),
+          ],
+        ];
+        const strategy = {
+          execution: 'next_open' as const,
+          costs: { slippageBps: 5, feePct: 0.1 },
+          model: coreModel,
+        };
+        const refStrategy = { ...strategy, model: refModel };
+        for (const [name, targets, list] of cases) {
+          const days: StrategyDay[] = targets.map((holdings, i) => ({
+            date: day(i),
+            signals: {},
+            allocation: String(i),
+            holdings,
+            ties: [],
+          }));
+          const a = backtest({ strategy, days, bars: { X: list }, cashRate: () => 4 });
+          const b = refBacktest(refStrategy, days, { X: list }, () => 4);
+          expect(a.floored, name).toEqual(b.floored);
+          expect(
+            a.points.map((p) => p.date),
+            name,
+          ).toEqual(b.dates);
+          expect(a.switches, name).toBe(b.switches);
+          a.points.forEach((p, i) => {
+            const theirs = b.equity[i]!;
+            if (theirs === 0) expect(p.equity, `${name} ${p.date}`).toBe(0);
+            else
+              expect(Math.abs(p.equity! / theirs - 1), `${name} ${p.date}`).toBeLessThanOrEqual(
+                1e-12,
+              );
+          });
+        }
+        // Fault cases: a held fund over an untraded session whose base opens at 0 or NaN is bad
+        // data; both throw, neither reads it as a fund worth 0.
+        for (const open of [0, Number.NaN]) {
+          const list = mk([100, 100, 100, 101], [100, 100, open, 100]);
+          const days: StrategyDay[] = [0, 1, 2, 3].map((i) => ({
+            date: day(i),
+            signals: {},
+            allocation: String(i),
+            holdings: one('X?L=3'),
+            ties: [],
+          }));
+          expect(() => backtest({ strategy, days, bars: { X: list }, cashRate: () => 4 })).toThrow(
+            /X has no usable open/,
+          );
+          expect(() => refBacktest(refStrategy, days, { X: list }, () => 4)).toThrow(
+            /X has no usable open/,
+          );
+        }
+      });
+    },
+  );
 });
