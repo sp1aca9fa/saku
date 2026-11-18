@@ -23,6 +23,11 @@ const v = <T>(s: Statistic<T>): T => {
   return s.value;
 };
 const reason = (s: { ok: boolean; reason?: string }) => (s.ok ? 'value' : s.reason);
+/** Every trial in XYZ (the made-up currency of these tests). */
+const tr = (ts: readonly (readonly EquitySample[])[], currency = 'XYZ') =>
+  ts.map((equity) => ({ currency, equity }));
+/** The cash return in XYZ. */
+const cr = (at: (date: string) => number | undefined, currency = 'XYZ') => ({ currency, at });
 
 const DAY = 86_400_000;
 const dates = (count: number, start = '2024-01-01') =>
@@ -55,7 +60,7 @@ describe('trials', () => {
       Array.from({ length: 22 }, (_, i) => 0.02 * ((i % 2) - 0.5)),
       '2024-01-04',
     );
-    const t = v(alignTrials({ trials: [a, b], cashReturn: () => 0.001 }));
+    const t = v(alignTrials({ currency: 'XYZ', trials: tr([a, b]), cashReturn: cr(() => 0.001) }));
     // Common dates: 2024-01-04 .. 2024-01-26 (23 dates), so 22 returns ending 2024-01-05 .. 26.
     expect(t.dates).toHaveLength(22);
     expect(t.dates[0]).toBe('2024-01-05');
@@ -68,37 +73,59 @@ describe('trials', () => {
     const a = curve(block(0.001, 30));
     // b lacks 2024-01-10, so a's 2024-01-10 falls between the common dates 01-09 and 01-11.
     const b = a.filter((p) => p.date !== '2024-01-10');
-    expect(reason(alignTrials({ trials: [a, b], cashReturn: () => 0 }))).toBe('datesDiffer');
+    expect(
+      reason(alignTrials({ currency: 'XYZ', trials: tr([a, b]), cashReturn: cr(() => 0) })),
+    ).toBe('datesDiffer');
     // Dates before the first or after the last common date are only cut.
     const later = a.slice(3);
-    expect(reason(alignTrials({ trials: [a, later], cashReturn: () => 0 }))).toBe('value');
+    expect(
+      reason(alignTrials({ currency: 'XYZ', trials: tr([a, later]), cashReturn: cr(() => 0) })),
+    ).toBe('value');
     // Before the length check: a wiped-out trial is still reported first.
     const wiped = curve([...block(0.001, 29), -1]);
-    expect(reason(alignTrials({ trials: [wiped, b], cashReturn: () => 0 }))).toBe(
-      'equityNotPositive',
-    );
+    expect(
+      reason(alignTrials({ currency: 'XYZ', trials: tr([wiped, b]), cashReturn: cr(() => 0) })),
+    ).toBe('equityNotPositive');
   });
 
   it('gives no value with a reason, in the stated order', () => {
     const ok = curve(block(0.001, 30));
     const cash = () => 0;
-    expect(reason(alignTrials({ trials: [], cashReturn: cash }))).toBe('tooFewTrials');
+    expect(reason(alignTrials({ currency: 'XYZ', trials: tr([]), cashReturn: cr(cash) }))).toBe(
+      'tooFewTrials',
+    );
     const wiped = curve([...block(0.001, 29), -1]);
-    expect(reason(alignTrials({ trials: [ok, wiped], cashReturn: cash }))).toBe(
-      'equityNotPositive',
-    );
-    expect(reason(alignTrials({ trials: [curve(block(0.001, 19))], cashReturn: cash }))).toBe(
-      'tooShort',
-    );
-    expect(reason(alignTrials({ trials: [ok], cashReturn: () => undefined }))).toBe(
-      'cashRateMissing',
-    );
-    expect(reason(alignTrials({ trials: [ok], cashReturn: () => NaN }))).toBe('cashRateMissing');
+    expect(
+      reason(alignTrials({ currency: 'XYZ', trials: tr([ok, wiped]), cashReturn: cr(cash) })),
+    ).toBe('equityNotPositive');
+    expect(
+      reason(
+        alignTrials({
+          currency: 'XYZ',
+          trials: tr([curve(block(0.001, 19))]),
+          cashReturn: cr(cash),
+        }),
+      ),
+    ).toBe('tooShort');
+    expect(
+      reason(alignTrials({ currency: 'XYZ', trials: tr([ok]), cashReturn: cr(() => undefined) })),
+    ).toBe('cashRateMissing');
+    expect(
+      reason(alignTrials({ currency: 'XYZ', trials: tr([ok]), cashReturn: cr(() => NaN) })),
+    ).toBe('cashRateMissing');
+    // A constant return above the cash has no spread: no Sharpe, no value.
+    const steady = curve(Array.from({ length: 30 }, () => 0.001));
+    expect(
+      reason(alignTrials({ currency: 'XYZ', trials: tr([ok, steady]), cashReturn: cr(cash) })),
+    ).toBe('noDispersion');
+    // Earning exactly the cash (here 0) is cash only: kept, not noDispersion.
     const flat = curve(Array.from({ length: 30 }, () => 0));
-    expect(reason(alignTrials({ trials: [ok, flat], cashReturn: cash }))).toBe('noDispersion');
-    expect(() => alignTrials({ trials: [[ok[1]!, ok[0]!]], cashReturn: cash })).toThrow(
-      'ascending',
-    );
+    expect(
+      reason(alignTrials({ currency: 'XYZ', trials: tr([ok, flat]), cashReturn: cr(cash) })),
+    ).toBe('value');
+    expect(() =>
+      alignTrials({ currency: 'XYZ', trials: tr([[ok[1]!, ok[0]!]]), cashReturn: cr(cash) }),
+    ).toThrow('ascending');
   });
 });
 
@@ -119,6 +146,7 @@ describe('effective number of trials', () => {
       trials: 1,
       averageCorrelation: undefined,
       returns: 4,
+      fewRows: false,
     });
     expect(reason(effectiveTrials([]))).toBe('tooFewTrials');
     // A trial without swings has no correlation: no value, not a guess.
@@ -378,22 +406,258 @@ describe('overfitting', () => {
   it('gives the three statistics of a selected trial from equity curves', () => {
     const returns = [0, 1, 2].map((j) => normals(700 + j, 60, 0.0005 * j, 0.01));
     const trials = returns.map((r) => curve(r));
-    const o = overfitting({ trials, cashReturn: () => 0, selected: 2, partitions: 2 });
-    const excess = v(alignTrials({ trials, cashReturn: () => 0 })).excess;
-    expect(o.effectiveTrials).toEqual(effectiveTrials(excess));
-    expect(o.deflatedSharpe).toEqual(deflatedSharpe(excess, 2));
-    expect(o.overfittingProbability).toEqual(backtestOverfitting(excess, 2));
+    const o = overfitting({
+      currency: 'XYZ',
+      trials: tr(trials),
+      cashReturn: cr(() => 0),
+      selected: 2,
+      partitions: 2,
+    });
+    const excess = v(
+      alignTrials({ currency: 'XYZ', trials: tr(trials), cashReturn: cr(() => 0) }),
+    ).excess;
+    // Each value carries the common dates it covers.
+    const span = { firstDate: '2024-01-01', lastDate: '2024-03-01' };
+    expect(v(o.effectiveTrials)).toEqual({ ...v(effectiveTrials(excess)), ...span });
+    expect(v(o.deflatedSharpe)).toEqual({ ...v(deflatedSharpe(excess, 2)), ...span });
+    expect(v(o.overfittingProbability)).toEqual({ ...v(backtestOverfitting(excess, 2)), ...span });
     // Caller errors first: with no trial no index is in range; odd partitions throw even when
     // the trials have a no-value reason.
-    expect(() => overfitting({ trials: [], cashReturn: () => 0, selected: 0 })).toThrow('no trial');
+    expect(() =>
+      overfitting({ currency: 'XYZ', trials: tr([]), cashReturn: cr(() => 0), selected: 0 }),
+    ).toThrow('no trial');
     const one = [curve([0.01, 0.02])];
     expect(() =>
-      overfitting({ trials: one, cashReturn: () => 0, selected: 0, partitions: 3 }),
+      overfitting({
+        currency: 'XYZ',
+        trials: tr(one),
+        cashReturn: cr(() => 0),
+        selected: 0,
+        partitions: 3,
+      }),
     ).toThrow('partitions');
     // PBO: fewer than 2 trials comes before any per-trial reason; the DSR has its own.
-    const short = overfitting({ trials: one, cashReturn: () => 0, selected: 0 });
+    const short = overfitting({
+      currency: 'XYZ',
+      trials: tr(one),
+      cashReturn: cr(() => 0),
+      selected: 0,
+    });
     expect(reason(short.overfittingProbability)).toBe('tooFewTrials');
     expect(reason(short.deflatedSharpe)).toBe('tooShort');
-    expect(() => overfitting({ trials, cashReturn: () => 0, selected: 5 })).toThrow('no trial 5');
+    expect(() =>
+      overfitting({ currency: 'XYZ', trials: tr(trials), cashReturn: cr(() => 0), selected: 5 }),
+    ).toThrow('no trial 5');
+  });
+});
+
+describe('cash-only trials', () => {
+  const x = normals(41, 40, 0.001, 0.01);
+  const y = normals(42, 40, 0.0005, 0.01);
+  const zero = Array.from({ length: 40 }, () => 0);
+  /** Within DISPERSION_FLOOR (1e-12) of 0 but not exactly 0: still cash only. */
+  const nearZero = zero.map((_, i) => (i % 2 === 0 ? 1e-12 : -1e-12));
+
+  it('are kept: Sharpe 0, correlation 0 with every other trial (counted independent)', () => {
+    expect(dailySharpe(zero)).toBe(0);
+    expect(dailySharpe(nearZero)).toBe(0);
+    const pair = v(effectiveTrials([x, zero]));
+    // rho = 0 for the only pair: N = 2.
+    expect(pair).toMatchObject({ effective: 2, averageCorrelation: 0, fewRows: false });
+    // Pairs (x, x) = 1, (x, 0) = 0, (x, 0) = 0: rho = 1/3, N = 1/3 + 2/3 x 3 = 7/3.
+    expect(v(effectiveTrials([x, x, nearZero])).effective).toBeCloseTo(7 / 3, 14);
+    // One return of 0 is cash only too (fewer than 2 returns is otherwise noDispersion).
+    expect(v(effectiveTrials([[0]]))).toMatchObject({ effective: 1, trials: 1 });
+    // A spread of 2e-12 is neither cash only nor a real swing.
+    const tiny = zero.map((_, i) => (i === 0 ? 2e-12 : 0));
+    expect(reason(effectiveTrials([x, tiny]))).toBe('noDispersion');
+  });
+
+  it('the DSR: V the larger of the variance with and without the zeros', () => {
+    const z = normals(43, 40, -0.0005, 0.01);
+    const s = [x, y, z].map(dailySharpe);
+    const mean = (a: number[]) => a.reduce((p, q) => p + q, 0) / a.length;
+    const variance = (a: number[]) =>
+      a.reduce((p, q) => p + (q - mean(a)) ** 2, 0) / (a.length - 1);
+    const n = (rows: number[][]) => v(effectiveTrials(rows)).effective;
+    const { skewness, kurtosis } = moments(x);
+    const expected = (V: number, N: number) =>
+      v(
+        deflatedSharpeFromMoments({
+          sharpe: s[0]!,
+          returns: 40,
+          skewness,
+          kurtosis,
+          trialSharpeVariance: V,
+          effectiveTrials: N,
+        }),
+      );
+    // Both branches: Sharpes close together and far from 0 (the zero raises V), and Sharpes
+    // spread around 0 (the zero lowers V, so the variance without it is used).
+    const near = [x, x.map((r) => r * 1.1 + 0.0001), x.map((r) => r * 0.9 + 0.0002)];
+    const spread = [x, x.map((r) => -r), y];
+    for (const trials of [near, spread]) {
+      const sh = trials.map(dailySharpe);
+      const withZero = variance([...sh, 0]);
+      const without = variance(sh);
+      const rows = [...trials, zero];
+      const d = v(deflatedSharpe(rows, 0));
+      const { skewness: g3, kurtosis: g4 } = moments(trials[0]!);
+      const want = v(
+        deflatedSharpeFromMoments({
+          sharpe: sh[0]!,
+          returns: 40,
+          skewness: g3,
+          kurtosis: g4,
+          trialSharpeVariance: Math.max(withZero, without),
+          effectiveTrials: n(rows),
+        }),
+      );
+      expect(d).toEqual(want);
+    }
+    expect(variance([...near.map(dailySharpe), 0])).toBeGreaterThan(
+      variance(near.map(dailySharpe)),
+    );
+    expect(variance([...spread.map(dailySharpe), 0])).toBeLessThan(
+      variance(spread.map(dailySharpe)),
+    );
+    const four = [x, y, z, zero];
+    expect(v(deflatedSharpe(four, 0)).sharpe).toBe(s[0]);
+    // One swinging trial and a cash-only one: V only with the zero (one Sharpe has no variance).
+    expect(v(deflatedSharpe([x, zero], 0))).toEqual(expected(variance([s[0]!, 0]), 2));
+    // A selected cash-only trial has no DSR (skewness and kurtosis 0 / 0).
+    expect(reason(deflatedSharpe(four, 3))).toBe('noDispersion');
+  });
+
+  it('PBO: a cash-only trial has Sharpe 0 in every set', () => {
+    // Split {0}: a best (Sharpe > 0) in block 0; OOS block 1: a < 0 below the zero: rank 1 of 2.
+    // Split {1}: the zero trial is best in block 0 only if a is below 0 there: a is below 0 in
+    // block 1 (IS), so the zero trial (0) is best IS; OOS block 0: a > 0 above it, rank 1.
+    const a = [...block(0.002, 20), ...block(-0.002, 20)];
+    expect(v(backtestOverfitting([a, zero], 2))).toMatchObject({ pbo: 1, trials: 2 });
+    const b = [...block(0.002, 20), ...block(0.002, 20)];
+    expect(v(backtestOverfitting([b, nearZero], 2)).pbo).toBe(0);
+  });
+
+  it('PBO: a trial cash only in one set has Sharpe 0 in that set, before the variance floor', () => {
+    // a: Sharpe 0.2 in both blocks. c: cash only in block 0, then Sharpe 0.4 in block 1.
+    // Split {0}: a best IS (0.2 > 0); OOS block 1: c above a, a rank 1 of 2 (overfit).
+    // Split {1}: c best IS (0.4 > 0.2); OOS block 0: a above c's 0, c rank 1 (overfit). PBO 1.
+    const a = [...block(0.002, 20), ...block(0.002, 20)];
+    const c = [...Array.from({ length: 20 }, () => 0), ...block(0.004, 20)];
+    expect(v(backtestOverfitting([a, c], 2))).toMatchObject({ pbo: 1, trials: 2 });
+    // Within the floor counts as cash too; above it does not.
+    const tiny = [
+      ...Array.from({ length: 20 }, (_, i) => (i % 2 ? 1e-13 : -1e-13)),
+      ...block(0.004, 20),
+    ];
+    expect(v(backtestOverfitting([a, tiny], 2)).pbo).toBe(1);
+    // A constant non-zero return in a set is not cash: still noDispersion.
+    const constant = [...Array.from({ length: 20 }, () => 0.0037), ...block(0.004, 20)];
+    expect(reason(backtestOverfitting([a, constant], 2))).toBe('noDispersion');
+  });
+
+  it("PBO's first date is the start of the first row used, a_(rowsDropped)", () => {
+    // T = 41 rows on 42 common dates (2024-01-01 .. 2024-02-11), S = 2: b = 20, one row dropped.
+    const one = curve([...block(0.002, 20), ...block(0.001, 21)]);
+    const two = curve([...block(0.001, 21), ...block(0.003, 20)]);
+    const o = overfitting({
+      currency: 'XYZ',
+      trials: tr([one, two]),
+      cashReturn: cr(() => 0),
+      selected: 0,
+      partitions: 2,
+    });
+    expect(v(o.overfittingProbability)).toMatchObject({
+      rowsDropped: 1,
+      rowsUsed: 40,
+      firstDate: '2024-01-02',
+      lastDate: '2024-02-11',
+    });
+    // The DSR and N cover every row, from a_0.
+    expect(v(o.deflatedSharpe).firstDate).toBe('2024-01-01');
+    expect(v(o.effectiveTrials).firstDate).toBe('2024-01-01');
+    // With no row dropped the first date is a_0.
+    const even = overfitting({
+      currency: 'XYZ',
+      trials: tr([curve(block(0.002, 40)), curve(block(0.001, 40))]),
+      cashReturn: cr(() => 0),
+      selected: 0,
+      partitions: 2,
+    });
+    expect(v(even.overfittingProbability)).toMatchObject({
+      rowsDropped: 0,
+      firstDate: '2024-01-01',
+    });
+  });
+});
+
+describe('fewer rows than pairs', () => {
+  it('N = M with fewRows when T < M (M - 1) / 2; at T = M (M - 1) / 2 the estimate is used', () => {
+    // M = 7: 21 pairs. Copies would give N = 1; with 20 rows N = M = 7.
+    const x = normals(51, 20, 0, 0.01);
+    const seven = Array.from({ length: 7 }, () => x);
+    expect(v(effectiveTrials(seven))).toMatchObject({
+      effective: 7,
+      trials: 7,
+      averageCorrelation: 1,
+      returns: 20,
+      fewRows: true,
+    });
+    const x21 = normals(52, 21, 0, 0.01);
+    const n = v(effectiveTrials(Array.from({ length: 7 }, () => x21)));
+    expect(n.fewRows).toBe(false);
+    expect(n.effective).toBeCloseTo(1, 12);
+    // The DSR uses N = M too.
+    expect(v(deflatedSharpe(seven, 0)).effectiveTrials).toBe(7);
+  });
+});
+
+describe('one currency', () => {
+  it('a missing or malformed currency throws (a caller error, before any data state)', () => {
+    const t = [curve(block(0.001, 30))];
+    for (const currency of [undefined, '', 'usd', 'US', 'USDX', 'U$D', 1]) {
+      const input = { currency, trials: t, cashReturn: () => 0 } as never;
+      expect(() => alignTrials(input)).toThrow('currency');
+      expect(() => overfitting({ ...(input as object), selected: 0 } as never)).toThrow('currency');
+    }
+    // Every trial and the cash return in the input's currency, each well formed; else it throws,
+    // before any no-value reason (even with too few rows).
+    const ok = curve(block(0.001, 30));
+    const short = curve(block(0.001, 3));
+    const cases: [string, unknown, unknown][] = [
+      [
+        'a trial in another currency',
+        [ok, ok].map((e, j) => ({ currency: j ? 'ABC' : 'XYZ', equity: e })),
+        cr(() => 0),
+      ],
+      ['a malformed trial currency', [{ currency: 'xyz', equity: ok }], cr(() => 0)],
+      ['a trial without a currency', [ok], cr(() => 0)],
+      ['the cash in another currency', tr([ok]), cr(() => 0, 'ABC')],
+      ['a malformed cash currency', tr([ok]), cr(() => 0, 'XY')],
+      ['no cash return', tr([ok]), undefined],
+      ['a cash return that is a function', tr([ok]), () => 0],
+      ['a cash reader that is not a function', tr([ok]), { currency: 'XYZ', at: 0 }],
+      ['a short trial in another currency', tr([short], 'ABC'), cr(() => 0)],
+    ];
+    for (const [label, trials, cashReturn] of cases) {
+      const input = { currency: 'XYZ', trials, cashReturn } as never;
+      expect(() => alignTrials(input), label).toThrow();
+      expect(() => overfitting({ ...(input as object), selected: 0 } as never), label).toThrow();
+    }
+    expect(() =>
+      alignTrials({ currency: 'XYZ', trials: tr([ok], 'ABC'), cashReturn: cr(() => 0) }),
+    ).toThrow('trial 0 is in ABC, not XYZ');
+    expect(() =>
+      alignTrials({ currency: 'XYZ', trials: tr([ok]), cashReturn: cr(() => 0, 'ABC') }),
+    ).toThrow('cashReturn is in ABC, not XYZ');
+    // The same series in the input's currency is fine.
+    expect(alignTrials({ currency: 'XYZ', trials: tr([ok]), cashReturn: cr(() => 0) }).ok).toBe(
+      true,
+    );
+    // Even with no trial: the currency is checked first.
+    expect(() =>
+      overfitting({ trials: tr([]), cashReturn: cr(() => 0), selected: 0 } as never),
+    ).toThrow('currency');
   });
 });

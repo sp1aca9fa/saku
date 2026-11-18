@@ -171,12 +171,50 @@ const distinctIds = z
     }
   });
 
+/**
+ * What an operand reads, as one key: two operands with the same key have the same value on every
+ * day. An omitted `totalReturn` reads the plain price and an omitted volatility method `close`
+ * (above), so they key as written out; field order does not matter.
+ */
+export function valueKey(o: Operand): string {
+  if ('threshold' in o) return JSON.stringify(['level', o.threshold]);
+  const method = o.indicator === 'volatility' ? ('method' in o && o.method) || 'close' : null;
+  const length = 'length' in o ? (o.length ?? null) : null;
+  return JSON.stringify([o.indicator, o.ticker, o.totalReturn === true, length, method]);
+}
+
+/**
+ * An ensemble's members, each a different comparison, as testfol (read: https://testfol.io/help
+ * "Counting modes require distinct source signals"): two members that read the same values the
+ * same way (`valueKey` of each side, the op and the tolerance, so an omitted default equals it
+ * written out) are refused at the later one's path. A repeat would count one comparison twice
+ * toward N.
+ */
+const distinctMembers = z
+  .array(Comparison)
+  .min(1)
+  .superRefine((members, ctx) => {
+    const seen = new Map<string, number>();
+    members.forEach((m, i) => {
+      const text = JSON.stringify([valueKey(m.left), m.op, valueKey(m.right), m.tolerancePct]);
+      const first = seen.get(text);
+      if (first === undefined) seen.set(text, i);
+      else {
+        ctx.addIssue({
+          code: 'custom',
+          path: [i],
+          message: `member ${i + 1} repeats member ${first + 1}; each member must be a different comparison`,
+        });
+      }
+    });
+  });
+
 export const Signal = z.discriminatedUnion('type', [
   z.strictObject({ id: signalId, type: z.literal('compare'), ...comparison }),
   z.strictObject({
     id: signalId,
     type: z.literal('ensemble'),
-    members: z.array(Comparison).min(1),
+    members: distinctMembers,
     /** True when at least this share of members is true. */
     threshold: z.number().gt(0).max(1),
   }),

@@ -216,11 +216,26 @@ export function refStationaryBootstrap(
 
 // ---- Trials ----
 
+/** An equity series with the ISO 4217 code it is in. */
+export interface RefCurrencySeries {
+  currency: string;
+  /** Dates strictly ascending, equity finite. */
+  equity: readonly RefEquitySample[];
+}
+
+/** The cash's simple return over the session ending at the date's close (asOf), in `currency`. */
+export interface RefCashReturn {
+  currency: string;
+  at: (date: string) => number | undefined;
+}
+
 export interface RefTrialsInput {
-  /** Every variant tried, each its equity (dates strictly ascending, finite). */
-  trials: readonly (readonly RefEquitySample[])[];
-  /** The cash's simple return over the session ending at the date's close (asOf). */
-  cashReturn?: (date: string) => number | undefined;
+  /** The one ISO 4217 code (three capital letters) every trial and the cash must be in. */
+  currency: string;
+  /** Every variant tried. */
+  trials: readonly RefCurrencySeries[];
+  /** Required. */
+  cashReturn: RefCashReturn;
 }
 
 const isLeapYear = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
@@ -258,6 +273,53 @@ export interface RefAlignedRows {
   dates: string[];
 }
 
+/** The common dates a trial statistic covers: a_0 and a_T. */
+export interface RefDates {
+  firstDate: string;
+  lastDate: string;
+}
+
+/** Throws unless `currency` is three capital letters (ISO 4217's form): missing is a caller error. */
+export function refCheckCurrency(currency: unknown, name: string): void {
+  if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) {
+    throw new Error(`reference: ${name} needs one ISO 4217 currency`);
+  }
+}
+
+/**
+ * Throws unless `what` (a series or the cash return) is in exactly `currency`: amounts in two
+ * currencies are never compared (pillar 1); the caller converts first.
+ */
+export function refCheckSameCurrency(what: string, theirs: unknown, currency: string): void {
+  refCheckCurrency(theirs, what);
+  if (theirs !== currency) {
+    throw new Error(`reference: ${what} is in ${String(theirs)}, not ${currency}`);
+  }
+}
+
+/** Throws unless `cash` is `{ currency, at }` with `at` a function, in `currency`. */
+export function refCheckCash(cash: unknown, currency: string): void {
+  if (cash === null || typeof cash !== 'object') {
+    throw new Error('reference: cashReturn must be { currency, at }');
+  }
+  const c = cash as Record<string, unknown>;
+  refCheckSameCurrency('cashReturn', c['currency'], currency);
+  if (typeof c['at'] !== 'function') throw new Error('reference: cashReturn.at is not a function');
+}
+
+/** Cash only: at least one excess return and each within DISPERSION_FLOOR of 0 (D5: M = 0). */
+export function refIsCashOnly(row: readonly number[]): boolean {
+  if (row.length === 0) return false;
+  for (const v of row) if (Math.abs(v) > REF_DISPERSION_FLOOR) return false;
+  return true;
+}
+
+/** No Sharpe: under 2 returns or sd <= DISPERSION_FLOOR, a cash-only row excepted. */
+function swingless(row: number[]): boolean {
+  if (refIsCashOnly(row)) return false;
+  return row.length < 2 || !(sampleSd(row) > REF_DISPERSION_FLOOR);
+}
+
 /**
  * The aligned excess returns of the trials with the no-value reasons in the contract's order:
  * fewer than `minTrials` (`tooFewTrials`), any equity <= 0, a trial's date strictly between two
@@ -268,16 +330,25 @@ export function refAlignedExcessReturns(
   input: RefTrialsInput,
   minTrials = 1,
 ): RefStatistic<RefAlignedRows> {
-  input.trials.forEach((t, j) => refCheckEquity(`trial ${j}`, t));
-  const M = input.trials.length;
+  refCheckCurrency(input.currency, 'trials');
+  for (let j = 0; j < input.trials.length; j++) {
+    const t = input.trials[j]!;
+    if (t === null || typeof t !== 'object')
+      throw new Error(`reference: trial ${j} has no currency`);
+    refCheckSameCurrency(`trial ${j}`, t.currency, input.currency);
+    refCheckEquity(`trial ${j}`, t.equity);
+  }
+  refCheckCash(input.cashReturn, input.currency);
+  const trials = input.trials.map((t) => t.equity);
+  const M = trials.length;
   if (M < minTrials) return not('tooFewTrials');
-  for (const trial of input.trials) {
+  for (const trial of trials) {
     for (const p of trial) if (p.equity <= 0) return not('equityNotPositive');
   }
   // Common dates, in order: trial 0's dates that every other trial has.
-  const others = input.trials.slice(1).map((t) => new Set(t.map((p) => p.date)));
+  const others = trials.slice(1).map((t) => new Set(t.map((p) => p.date)));
   const common: string[] = [];
-  for (const p of input.trials[0]!) {
+  for (const p of trials[0]!) {
     if (others.every((set) => set.has(p.date))) common.push(p.date);
   }
   // A date strictly between two consecutive common dates is one strictly between the first and
@@ -286,7 +357,7 @@ export function refAlignedExcessReturns(
     const isCommon = new Set(common);
     const first = common[0]!;
     const last = common[common.length - 1]!;
-    for (const trial of input.trials) {
+    for (const trial of trials) {
       for (const p of trial) {
         if (p.date > first && p.date < last && !isCommon.has(p.date)) return not('datesDiffer');
       }
@@ -296,12 +367,12 @@ export function refAlignedExcessReturns(
   if (T < REF_MIN_RETURNS) return not('tooShort');
   const cash: number[] = [];
   for (let i = 1; i <= T; i++) {
-    const c = input.cashReturn?.(common[i]!);
+    const c = input.cashReturn.at(common[i]!);
     if (typeof c !== 'number' || !Number.isFinite(c)) return not('cashRateMissing');
     cash.push(c);
   }
   const x: number[][] = [];
-  for (const trial of input.trials) {
+  for (const trial of trials) {
     const byDate = new Map<string, number>();
     for (const p of trial) byDate.set(p.date, p.equity);
     const row: number[] = [];
@@ -310,7 +381,7 @@ export function refAlignedExcessReturns(
     }
     x.push(row);
   }
-  for (const row of x) if (!(sampleSd(row) > REF_DISPERSION_FLOOR)) return not('noDispersion');
+  for (const row of x) if (swingless(row)) return not('noDispersion');
   return yes({ x, T, dates: common });
 }
 
@@ -327,12 +398,15 @@ function sampleSd(xs: number[]): number {
   return Math.sqrt(s / (xs.length - 1));
 }
 
-/** The daily Sharpe ratio mean / sample sd. */
+/** The daily Sharpe ratio mean / sample sd; a cash-only row's is 0. */
 function dailySharpe(xs: number[]): number {
+  if (refIsCashOnly(xs)) return 0;
   return average(xs) / sampleSd(xs);
 }
 
+/** Pearson correlation clamped to [-1, 1]; 0 when either row is cash only. */
 function pearson(a: number[], b: number[]): number {
+  if (refIsCashOnly(a) || refIsCashOnly(b)) return 0;
   const ma = average(a);
   const mb = average(b);
   let cov = 0;
@@ -349,11 +423,15 @@ export interface RefEffectiveTrials {
   trials: number;
   averageCorrelation: number | undefined;
   returns: number;
+  /** T < M (M - 1) / 2: the average correlation is not estimated well, so N = M. */
+  fewRows: boolean;
 }
 
 function effectiveOf(x: number[][], T: number): RefEffectiveTrials {
   const M = x.length;
-  if (M === 1) return { effective: 1, trials: 1, averageCorrelation: undefined, returns: T };
+  if (M === 1) {
+    return { effective: 1, trials: 1, averageCorrelation: undefined, returns: T, fewRows: false };
+  }
   let total = 0;
   let pairs = 0;
   for (let j = 0; j < M; j++) {
@@ -363,7 +441,16 @@ function effectiveOf(x: number[][], T: number): RefEffectiveTrials {
     }
   }
   const rho = Math.min(1, Math.max(0, total / pairs));
-  return { effective: rho + (1 - rho) * M, trials: M, averageCorrelation: rho, returns: T };
+  // Fewer rows than pairs: every trial counted independent (Bailey and Lopez de Prado 2014, A.3).
+  if (T < pairs)
+    return { effective: M, trials: M, averageCorrelation: rho, returns: T, fewRows: true };
+  return {
+    effective: rho + (1 - rho) * M,
+    trials: M,
+    averageCorrelation: rho,
+    returns: T,
+    fewRows: false,
+  };
 }
 
 /**
@@ -384,19 +471,24 @@ export function refEffectiveTrials(
   }
   if (x.length === 0) return not('tooFewTrials');
   const rows = x.map((row) => [...row]);
-  for (const row of rows) {
-    if (row.length < 2 || !(sampleSd(row) > REF_DISPERSION_FLOOR)) return not('noDispersion');
-  }
+  for (const row of rows) if (swingless(row)) return not('noDispersion');
   return yes(effectiveOf(rows, rows[0]!.length));
 }
 
-/** The effective number of trials of the trials' aligned excess returns. */
+const span = (dates: string[]): RefDates => ({
+  firstDate: dates[0]!,
+  lastDate: dates[dates.length - 1]!,
+});
+
+/** The effective number of trials of the trials' aligned excess returns, with their dates. */
 export function refEffectiveTrialsOfTrials(
   input: RefTrialsInput,
-): RefStatistic<RefEffectiveTrials> {
+): RefStatistic<RefEffectiveTrials & RefDates> {
   const rows = refAlignedExcessReturns(input, 1);
   if (!rows.ok) return not(rows.reason);
-  return refEffectiveTrials(rows.value.x);
+  const n = refEffectiveTrials(rows.value.x);
+  if (!n.ok) return not(n.reason);
+  return yes({ ...n.value, ...span(rows.value.dates) });
 }
 
 // ---- Deflated Sharpe ratio ----
@@ -454,7 +546,7 @@ export interface RefDeflatedSharpe {
 /** The deflated Sharpe ratio of trial `selected` among all trials tried. */
 export function refDeflatedSharpe(
   input: RefTrialsInput & { selected: number },
-): RefStatistic<RefDeflatedSharpe> {
+): RefStatistic<RefDeflatedSharpe & RefDates> {
   // A caller error, so before any data state (with no trial, no index is in range).
   const sel = input.selected;
   if (!Number.isInteger(sel) || sel < 0 || sel >= input.trials.length) {
@@ -465,6 +557,8 @@ export function refDeflatedSharpe(
   const { x, T } = rows.value;
   const M = x.length;
   const own = x[input.selected]!;
+  // A cash-only selection has no skewness or kurtosis (0 / 0).
+  if (refIsCashOnly(own)) return not('noDispersion');
   const SR = dailySharpe(own);
   // Population central moments m_k = sum((x - mean)^k) / T.
   const mu = average(own);
@@ -482,13 +576,19 @@ export function refDeflatedSharpe(
   m4 /= T;
   const g3 = m3 / m2 ** 1.5;
   const g4 = m4 / (m2 * m2);
+  const variance = (xs: number[]) => {
+    const ms = average(xs);
+    let s = 0;
+    for (const v of xs) s += (v - ms) * (v - ms);
+    return s / (xs.length - 1);
+  };
   let V: number | undefined;
   if (M > 1) {
     const sharpes = x.map(dailySharpe);
-    const ms = average(sharpes);
-    let s = 0;
-    for (const v of sharpes) s += (v - ms) * (v - ms);
-    V = s / (M - 1);
+    V = variance(sharpes);
+    // With cash-only trials (Sharpe 0): the larger of the variance with and without them.
+    const swinging = sharpes.filter((_, j) => !refIsCashOnly(x[j]!));
+    if (swinging.length >= 2) V = Math.max(V, variance(swinging));
   }
   const N = effectiveOf(x, T).effective;
   const d = refDeflatedSharpeFromMoments({
@@ -508,6 +608,7 @@ export function refDeflatedSharpe(
     kurtosis: g4,
     returns: T,
     effectiveTrials: N,
+    ...span(rows.value.dates),
   });
 }
 
@@ -541,7 +642,9 @@ function choose(n: number, k: number): number[][] {
 }
 
 /** PBO by combinatorially symmetric cross-validation, metric the daily Sharpe ratio. */
-export function refPbo(input: RefTrialsInput & { partitions?: number }): RefStatistic<RefPbo> {
+export function refPbo(
+  input: RefTrialsInput & { partitions?: number },
+): RefStatistic<RefPbo & RefDates> {
   const S = input.partitions ?? 16;
   if (!Number.isInteger(S) || S < 2 || S % 2 !== 0) {
     throw new Error('reference PBO: partitions is not an even integer >= 2');
@@ -573,6 +676,15 @@ export function refPbo(input: RefTrialsInput & { partitions?: number }): RefStat
   }
 
   const setSharpe = (j: number, blocks: number[]): number | undefined => {
+    // A cash-only trial (over its T rows) has Sharpe 0 in every set.
+    if (refIsCashOnly(x[j]!)) return 0;
+    // Cash only in this set (every return of its blocks within DISPERSION_FLOOR of 0): Sharpe 0
+    // in this set, before the variance floor (PBO step 2).
+    const inSet: number[] = [];
+    for (const k of blocks) {
+      for (let r = dropped + k * b; r < dropped + (k + 1) * b; r++) inSet.push(x[j]![r]!);
+    }
+    if (refIsCashOnly(inSet)) return 0;
     let A = 0;
     let Q = 0;
     for (const k of blocks) {
@@ -625,5 +737,8 @@ export function refPbo(input: RefTrialsInput & { partitions?: number }): RefStat
     partitions: S,
     rowsUsed: S * b,
     rowsDropped: dropped,
+    // The start of the first row used: a_(rowsDropped).
+    firstDate: rows.value.dates[dropped]!,
+    lastDate: rows.value.dates[rows.value.dates.length - 1]!,
   });
 }

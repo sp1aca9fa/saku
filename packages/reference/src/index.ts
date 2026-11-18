@@ -95,13 +95,34 @@ export function refPrice(bars: RefBar[]): number[] {
   return bars.map((b, i) => (b.closeIsSplitAdjusted ? b.close : (b.close * cumulative[i]!) / c));
 }
 
-/** SMA from prefix sums. */
+/** A usable price: finite and above 0 (docs/indicators.md, data errors). */
+const usablePrice = (v: number) => v > 0 && v < Infinity;
+
+/** The price indicator: the series value, none when it is not a usable price. */
+export function refPriceValue(values: number[]): (number | undefined)[] {
+  const out: (number | undefined)[] = [];
+  for (const v of values) out.push(usablePrice(v) ? v : undefined);
+  return out;
+}
+
+/**
+ * SMA from prefix sums, and a prefix count of unusable values: a window holding one gives no
+ * value (docs/indicators.md, data errors). An unusable value adds 0 to the sums, so it cannot
+ * spoil a later window that no longer holds it.
+ */
 export function refSma(values: number[], length: number): (number | undefined)[] {
   const prefix = [0];
-  for (const v of values) prefix.push(prefix.at(-1)! + v);
-  return values.map((_, i) =>
-    i + 1 < length ? undefined : (prefix[i + 1]! - prefix[i + 1 - length]!) / length,
-  );
+  const bad = [0];
+  for (const v of values) {
+    const ok = usablePrice(v);
+    prefix.push(prefix.at(-1)! + (ok ? v : 0));
+    bad.push(bad.at(-1)! + (ok ? 0 : 1));
+  }
+  return values.map((_, i) => {
+    if (i + 1 < length) return undefined;
+    if (bad[i + 1]! - bad[i + 1 - length]! > 0) return undefined;
+    return (prefix[i + 1]! - prefix[i + 1 - length]!) / length;
+  });
 }
 
 /** Annualized close-to-close volatility in percent, Welford's sample variance per window. */
@@ -115,6 +136,12 @@ export function refVolatility(values: number[], length: number): (number | undef
     let n = 0;
     let mean = 0;
     let m2 = 0;
+    let clean = true;
+    for (let j = i - length; j <= i; j++) if (!usablePrice(values[j]!)) clean = false;
+    if (!clean) {
+      out.push(undefined);
+      continue;
+    }
     for (let j = i - length + 1; j <= i; j++) {
       const r = values[j]! / values[j - 1]! - 1;
       n++;
@@ -329,6 +356,22 @@ export function refYangZhang(d: RefOhlc[], length: number): (number | undefined)
 type State = 'unset' | 'true' | 'false';
 
 /**
+ * N for an ensemble (docs/indicators.md "ensemble", requirements 05): testfol's "At least N"
+ * takes a count; Saku maps its threshold share to one. The product threshold x members (float64)
+ * counts as the whole number w nearest it when it is within 1e-9 of w, relative to w; otherwise N
+ * is the product rounded up. N is never below 1.
+ */
+export function refAtLeastN(threshold: number, members: number): number {
+  if (!(threshold > 0 && threshold <= 1) || !Number.isInteger(members) || members < 1) {
+    throw new Error(`reference: no N for threshold ${threshold} of ${members} members`);
+  }
+  const product = threshold * members;
+  const whole = Math.round(product);
+  const near = Math.abs(product - whole) <= whole * 1e-9;
+  return Math.max(1, near ? whole : Math.ceil(product));
+}
+
+/**
  * One comparison step as a state machine (tolerance band, near-ties, plain first day). The band
  * is right +- |right| x t/100 (docs/indicators.md "Signals", compare), so it stays symmetric and
  * ordered for a negative reference and has zero width at a reference of 0.
@@ -337,7 +380,10 @@ function refStep(value: number, ref: number, c: RefComparison, state: State): St
   const t = (c.tolerancePct ?? 0) / 100;
   const hi = ref + Math.abs(ref) * t;
   const lo = ref - Math.abs(ref) * t;
-  const tieWith = (bound: number) => Math.abs(value - bound) <= TIE * Math.abs(bound);
+  // Near-ties (docs/indicators.md, requirements 06, owner C27): relative to the bound, except a
+  // bound of exactly 0, where the room is TIE absolute.
+  const tieWith = (bound: number) =>
+    bound === 0 ? Math.abs(value) <= TIE : Math.abs(value - bound) <= TIE * Math.abs(bound);
   if (state === 'unset') {
     if (tieWith(ref)) return 'false';
     return (c.op === '>' ? value > ref : value < ref) ? 'true' : 'false';
@@ -375,7 +421,7 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
     const series = o.totalReturn ? refTotalReturn(list) : refPrice(list);
     switch (o.indicator) {
       case 'price':
-        return series;
+        return refPriceValue(series);
       case 'sma':
         return refSma(series, o.length!);
       case 'ema':
@@ -455,7 +501,7 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
         signals[sig.id] = on[sig.id] = trues === 1;
       } else {
         signals[sig.id] = trues / list.length;
-        on[sig.id] = trues / list.length >= sig.threshold!;
+        on[sig.id] = trues >= refAtLeastN(sig.threshold!, list.length);
       }
     }
     if (!ready) continue;
@@ -578,14 +624,49 @@ export function refBacktest(
   const steps = () => (stepper ??= refStepper(bars, mayHold));
   const rate = (day: string) => cashRate(day) / 100 / 252;
   /**
+   * A synthetic fund's value per 1 at the previous close, at this session's open and at its close
+   * (docs/indicators.md "Synthetic leverage": with next_open a daily-reset fund): 1 + L x the
+   * base's move from its previous close (with the ex-date dividend and split) - financing -
+   * expense, the move taken to the open or to the close.
+   */
+  const fundValues = (ticker: string, day: string): { atOpen: number; atClose: number } => {
+    const { base, L, E } = parse(ticker);
+    const b = steps().barOn(base, day)!;
+    const prev = steps().prevBar(base, day);
+    if (!prev) throw new Error(`reference: no bar for ${base} before ${day}`);
+    // A base open of 0, below 0 or not a number is bad data: it throws, never a fund worth 0.
+    const open = b.open;
+    if (open === undefined || !Number.isFinite(open) || !(open > 0)) {
+      throw new Error(`reference: ${base} has no usable open on ${day}`);
+    }
+    const k = b.closeIsSplitAdjusted ? 1 : b.splitFactor;
+    const carry = (L === 1 ? 0 : (L - 1) * rate(day)) + E / 100 / 252;
+    const at = (price: number) => 1 + L * (((price + b.divCash) * k) / prev.close - 1) - carry;
+    return { atOpen: at(open), atClose: at(b.close) };
+  };
+  /** A ticker with parameters, e.g. `X?L=3` (its text is not its base's). */
+  const synthetic = (ticker: string) =>
+    ticker !== 'CASH_USD' && ticker !== 'CASH_BASE' && parse(ticker).base !== ticker;
+  /**
    * A holding's return on one covered day. `kind` is 'whole' for a covered day before the session
    * and the part for the session itself. On a day without its bar a ticker's own return is 0
-   * (its move counts on its next bar); cash, financing and expense still accrue.
+   * (its move counts on its next bar); cash, financing and expense still accrue. A synthetic
+   * fund's day part is its close value over its open value, less 1 (`move` has already set a
+   * fund worth 0 or less at the open to 0, so it is never asked for one).
    */
   const dailyReturn = (ticker: string, day: string, kind: 'night' | 'day' | 'whole'): number => {
     if (ticker === 'CASH_USD') return kind === 'day' ? 0 : rate(day);
     // CASH_BASE (in base units): its deposit rate per covered day; FX only when valued.
     if (ticker === 'CASH_BASE') return kind === 'day' ? 0 : depositOf(day) / 100 / 252;
+    if (kind === 'day' && synthetic(ticker)) {
+      const v = fundValues(ticker, day);
+      if (!(v.atOpen > 0)) {
+        throw new Error(
+          `reference: ${ticker} is bought at an open worth ${v.atOpen} on ${day}; its day is undefined`,
+        );
+      }
+      return v.atClose / v.atOpen - 1;
+    }
     const { base, L, E } = parse(ticker);
     const b = steps().barOn(base, day);
     let r = 0;
@@ -622,10 +703,30 @@ export function refBacktest(
     return { usd };
   };
   const sum = (r: Record<string, number>) => Object.values(r).reduce((a, b) => a + b, 0);
+  // Set once every holding is worth 0: the curve ends at 0 (docs/indicators.md "Synthetic
+  // leverage"); nothing moves or trades after.
+  let wiped = false;
   const move = (prevDate: string, date: string, part: 'night' | 'day' | 'whole') => {
-    if (lost !== undefined) return; // the position is unknown: nothing to move
+    if (lost !== undefined || wiped) return; // the position is unknown or gone: nothing to move
     const covered = part === 'day' ? [date] : steps().covered(prevDate, date);
+    /**
+     * With next_open, a synthetic fund's value at this session's open (docs/indicators.md
+     * "Synthetic leverage"): at or below 0 it is worth 0 from that open, on every session, traded
+     * or not (the whole session without a trade, and a holding bought at that open; testfol's
+     * -100% floor semantics, the rest of the holdings go on). The night part reads the same value
+     * as its growth, below.
+     */
+    const zeroAtOpen = (t: string): boolean => {
+      if (execution !== 'next_open' || part === 'night' || !synthetic(t)) return false;
+      const atOpen = fundValues(t, date).atOpen;
+      if (!Number.isFinite(atOpen)) {
+        throw new Error(`reference: ${t} is worth ${atOpen} at the open of ${date}`);
+      }
+      return atOpen <= 0;
+    };
     for (const t of Object.keys(value)) {
+      // Worth 0 stays 0: no return of it is read again.
+      if (value[t] === 0) continue;
       if (t !== 'CASH_USD' && t !== 'CASH_BASE') {
         const base = parse(t).base;
         // A step starts at the held ticker's bar on the previous session (never credited before).
@@ -635,15 +736,33 @@ export function refBacktest(
         if (!steps().barOn(base, date)) throw new Error(`reference: no bar for ${base} on ${date}`);
       }
       for (const day of covered) {
+        if (day === date && zeroAtOpen(t)) {
+          value[t] = 0;
+          break;
+        }
         const growth = 1 + dailyReturn(t, day, day === date ? part : 'whole');
+        // The session's night of a synthetic fund: an open value at or below 0 is 0 from there.
+        if (
+          part === 'night' &&
+          day === date &&
+          synthetic(t) &&
+          Number.isFinite(growth) &&
+          growth <= 0
+        ) {
+          value[t] = 0;
+          break;
+        }
         if (!Number.isFinite(growth) || !(growth > 0)) {
           throw new Error(`reference: growth ${growth} for ${t} on ${day} (equity at or below 0)`);
         }
         value[t] = value[t]! * growth;
       }
     }
+    const held = Object.values(value);
+    if (held.length > 0 && held.every((v) => v === 0)) wiped = true;
   };
   const rebalance = (holdings: { ticker: string; weight: number }[], date: string) => {
+    if (wiped) return; // nothing left to trade
     const start = lost === undefined && Object.keys(value).length === 0;
     if (lost !== undefined) {
       switches++; // still counted; costs and conversions cannot be priced
@@ -804,6 +923,7 @@ export function refBacktest(
       queued = want === current ? undefined : d.holdings;
     }
     if (ws) ws.point(d.date);
+    else if (wiped) equity.push(0);
     else if (lost !== undefined) {
       equity.push(null);
       unknown.push({ date: d.date, reason: lost });
@@ -1207,3 +1327,4 @@ export * from './metrics';
 export * from './ticker';
 export * from './statistics';
 export * from './statistics-lab';
+export * from './seed';

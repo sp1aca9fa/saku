@@ -6,25 +6,38 @@
 
 /**
  * Simple moving average of the last `length` values (warm-up: length - 1 bars). Each value is
- * summed from its own window, so a longer history never changes it (incremental = full).
+ * summed from its own window, so a longer history never changes it (incremental = full). A
+ * non-positive or non-finite value in the window is a data error: no value (docs/indicators.md,
+ * data errors).
  */
 export function sma(values: number[], length: number): (number | undefined)[] {
-  return values.map((_, i) =>
-    i < length - 1
-      ? undefined
-      : values.slice(i - length + 1, i + 1).reduce((a, b) => a + b, 0) / length,
-  );
+  return values.map((_, i) => {
+    if (i < length - 1) return undefined;
+    const window = values.slice(i - length + 1, i + 1);
+    if (!window.every(positive)) return undefined;
+    return window.reduce((a, b) => a + b, 0) / length;
+  });
+}
+
+/**
+ * The price indicator: the series value itself, or no value when it is not positive or not
+ * finite (a data error, docs/indicators.md).
+ */
+export function price(values: number[]): (number | undefined)[] {
+  return values.map((v) => (positive(v) ? v : undefined));
 }
 
 /**
  * Close-to-close volatility in percent, annualized with 252 days: the sample standard deviation
  * (n - 1) of the last `length` simple daily returns, times sqrt(252), times 100. Warm-up: `length`
- * bars (it needs length + 1 values).
+ * bars (it needs length + 1 values). A non-positive or non-finite value among those length + 1
+ * values is a data error: no value (docs/indicators.md, data errors).
  */
 export function volatility(values: number[], length: number): (number | undefined)[] {
   const returns = values.map((v, i) => (i === 0 ? NaN : v / values[i - 1]! - 1));
   return values.map((_, i) => {
     if (i < length) return undefined;
+    if (!values.slice(i - length, i + 1).every(positive)) return undefined;
     const window = returns.slice(i - length + 1, i + 1);
     const mean = window.reduce((a, b) => a + b, 0) / length;
     const variance = window.reduce((a, r) => a + (r - mean) ** 2, 0) / (length - 1);

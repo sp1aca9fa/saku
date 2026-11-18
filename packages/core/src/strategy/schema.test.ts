@@ -284,3 +284,87 @@ describe('Strategy schema: not, and, or', () => {
     ]);
   });
 });
+
+// Ensemble members are distinct, as testfol (read: https://testfol.io/help "Counting modes require
+// distinct source signals"): a repeat is refused at parse with the member's path.
+describe('ensemble members are distinct', () => {
+  const vol = (level: number) => ({
+    left: { indicator: 'volatility', ticker: 'AAA', length: 20 },
+    op: '<',
+    right: { threshold: level },
+  });
+  const withMembers = (members: unknown[]) => {
+    const s = full();
+    s.signals[1] = { id: 'calm', type: 'ensemble', members, threshold: 0.5 } as never;
+    return Strategy.safeParse(s);
+  };
+
+  it('refuses a member repeated, in any field order, at the later one', () => {
+    const reordered = {
+      right: { threshold: 25 },
+      op: '<',
+      left: { length: 20, ticker: 'AAA', indicator: 'volatility' },
+    };
+    for (const members of [
+      [vol(25), vol(30), vol(25)],
+      [vol(25), vol(30), reordered],
+    ]) {
+      const r = withMembers(members);
+      expect(r.success).toBe(false);
+      expect(r.error!.issues.map((i) => [i.path.join('.'), i.message])).toEqual([
+        [
+          'signals.1.members.2',
+          'member 3 repeats member 1; each member must be a different comparison',
+        ],
+      ]);
+    }
+  });
+
+  it('accepts different members, including ones that differ only in a tolerance', () => {
+    expect(withMembers([vol(25), vol(30)]).success).toBe(true);
+    expect(withMembers([vol(25), { ...vol(25), tolerancePct: 1 }]).success).toBe(true);
+  });
+
+  it('refuses a member that only writes out a default the other omits', () => {
+    const ret = { indicator: 'return', ticker: 'AAA', length: 20 };
+    const cases: [unknown, unknown][] = [
+      // volatility method omitted vs 'close'
+      [vol(25), { ...vol(25), left: { ...vol(25).left, method: 'close' } }],
+      // tolerance omitted vs 0
+      [vol(25), { ...vol(25), tolerancePct: 0 }],
+      // totalReturn omitted vs false, on either side
+      [
+        { left: ret, op: '>', right: { threshold: 10 } },
+        { left: { ...ret, totalReturn: false }, op: '>', right: { threshold: 10 } },
+      ],
+      [
+        { left: { threshold: 10 }, op: '<', right: { ...ret, totalReturn: false } },
+        { left: { threshold: 10 }, op: '<', right: ret },
+      ],
+    ];
+    for (const [a, b] of cases) {
+      const r = withMembers([a, vol(40), b]);
+      expect(r.success, JSON.stringify(b)).toBe(false);
+      expect(r.error!.issues.map((i) => [i.path.join('.'), i.message])).toEqual([
+        [
+          'signals.1.members.2',
+          'member 3 repeats member 1; each member must be a different comparison',
+        ],
+      ]);
+    }
+  });
+
+  it('accepts members that read different values or compare them differently', () => {
+    const ret = { indicator: 'return', ticker: 'AAA', length: 20 };
+    const members = [
+      vol(25),
+      { ...vol(25), left: { ...vol(25).left, method: 'parkinson' } },
+      { ...vol(25), left: { ...vol(25).left, length: 21 } },
+      { ...vol(25), op: '>' },
+      { left: ret, op: '>', right: { threshold: 10 } },
+      { left: { ...ret, totalReturn: true }, op: '>', right: { threshold: 10 } },
+      { left: { threshold: 10 }, op: '<', right: ret },
+    ];
+    expect(withMembers(members).success).toBe(true);
+  });
+});

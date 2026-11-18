@@ -6,6 +6,7 @@
 import type { RawBar, TradingDate } from '../domain';
 import { isTradingDate } from '../time';
 import type { MetricsPoint } from './metrics';
+import { checkCurrency } from './overfitting';
 import { DEFAULT_MEAN_BLOCK, createRng, stationaryBootstrap } from './random';
 import { type Statistic, noValue, ok } from './statistic';
 
@@ -18,18 +19,61 @@ export interface ProjectionPoint extends MetricsPoint {
   decision?: Record<string, number>;
 }
 
+/** A rate the run reads, as known before a date (asOf); undefined when unknown. */
+export type ProjectionRate = (date: TradingDate) => number | undefined;
+
+/** One series of the projection's history: the currency it is priced in and its raw bars. */
+export interface ProjectionSeries {
+  /** ISO 4217 code (three capital letters). */
+  currency: string;
+  bars: readonly RawBar[];
+}
+
 export interface GoalProjectionInput {
-  /** Raw bars of every series the strategy reads or may hold, all ending on the same date (h). */
-  history: Record<string, readonly RawBar[]>;
+  /**
+   * By series name, every series the strategy reads or may hold, all ending on the same date
+   * (h). A series in a currency other than `currency` needs its FX series named in `fx`; the FX
+   * rate is a series here too (each session's rate as known before its open, read by asOf, in
+   * `currency`, with `divCash` 0, `splitFactor` 1 and `closeIsSplitAdjusted` true), so a day
+   * without its FX bar is not a sample day.
+   */
+  history: Record<string, ProjectionSeries>;
+  /**
+   * For each other currency a `history` series is in, the name of its FX series in `history`
+   * (base-currency units per one unit of that currency). Omitted when every series is in
+   * `currency`. The run converts each future session only with that session's synthesized FX
+   * bar, never with a rate read at h or elsewhere (a rule on the caller, docs/analytics.md).
+   */
+  fx?: Record<string, string>;
   /** The simulated sessions after h, strictly ascending; the last is the goal date. */
   future: readonly TradingDate[];
   /**
    * The caller's strategy run on history plus simulated bars: equity on h and every future
    * session. Return `decision` (and `weights`) too: without them the look-ahead guard sees only
-   * equity and misses a one-day look-ahead.
+   * equity and misses a one-day look-ahead. `sampled[t]` is the past sample day drawn for
+   * `future[t]`, and `rateValues[name][t]` the value `rates[name]` gives for `sampled[t]` (a
+   * finite number): the run reads every future rate (cash, a `CASH_BASE` deposit rate) only from
+   * there, never from a reader of its own, never the latest rate ("Future cash rate", C41).
+   * The equity is in `currency`.
    */
-  run: (bars: Record<string, RawBar[]>) => readonly ProjectionPoint[];
-  /** Amount at h's close (>= 0), monthly contribution (>= 0) and goal (> 0), all in `currency`. */
+  run: (
+    bars: Record<string, RawBar[]>,
+    sampled: readonly TradingDate[],
+    rateValues: Readonly<Record<string, readonly number[]>>,
+  ) => readonly ProjectionPoint[];
+  /**
+   * Required (`{}` when the run reads none): every interest rate the run reads, by name (the
+   * cash rate, a `CASH_BASE` deposit rate; never FX, which is a series), each as known before a
+   * date. Each is read on every sample day before any path is drawn; one unknown or not finite
+   * makes the projection no value (`cashRateMissing`), never 0 and never a throw.
+   */
+  rates: Record<string, ProjectionRate>;
+  /** Whether the run's equity is after tax; repeated in the result (labeled before tax if not). */
+  afterTax: boolean;
+  /**
+   * Amount at h's close (>= 0), monthly contribution (>= 0) and goal (> 0), all in `currency`
+   * (the base currency, an ISO 4217 code).
+   */
   initial: number;
   monthly: number;
   goal: number;
@@ -59,10 +103,16 @@ export interface GoalProjection {
   meanBlock: number;
   seed: number;
   currency: string;
+  /** From the input: whether the amounts are after tax (before tax until stage C's engine). */
+  afterTax: boolean;
 }
 
 export const PROJECTION_PATHS = 10_000;
-/** A sample shorter than a year of sessions says nothing about a year. */
+/**
+ * A sample shorter than a year of sessions says nothing about a year; one shorter than the
+ * horizon also holds fewer distinct stretches than the future needs, so the minimum is
+ * max(MIN_SAMPLE_DAYS, future sessions) ("Sample days", the conservative reading until C75).
+ */
 export const MIN_SAMPLE_DAYS = 252;
 /** PhiInv(0.975). */
 export const Z95 = 1.959963984540054;
@@ -97,11 +147,20 @@ const finiteOrMissing = (v: unknown) =>
   v === undefined || (typeof v === 'number' && Number.isFinite(v));
 
 function checkInput(input: GoalProjectionInput): void {
+  checkCurrency(input.currency, 'goalProjection');
+  if (typeof input.history !== 'object' || input.history === null) {
+    throw new Error('goalProjection: history is an object of series.');
+  }
   const names = Object.keys(input.history);
   if (names.length === 0) throw new Error('goalProjection: no series in the history.');
   let end: TradingDate | undefined;
   for (const name of names) {
-    const bars = input.history[name]!;
+    const series = input.history[name]!;
+    if (typeof series !== 'object' || series === null || !Array.isArray(series.bars)) {
+      throw new Error(`goalProjection: ${name} is not { currency, bars }.`);
+    }
+    checkCurrency(series.currency, `goalProjection: ${name}`);
+    const bars = series.bars;
     if (bars.length === 0) throw new Error(`goalProjection: ${name} has no bars.`);
     bars.forEach((b, i) => {
       if (typeof b.date !== 'string' || !isTradingDate(b.date)) {
@@ -147,9 +206,6 @@ function checkInput(input: GoalProjectionInput): void {
   amount(input.initial, 'initial', false);
   amount(input.monthly, 'monthly', false);
   amount(input.goal, 'goal', true);
-  if (typeof input.currency !== 'string' || input.currency === '') {
-    throw new Error('goalProjection: the currency is required.');
-  }
   const paths = input.paths ?? PROJECTION_PATHS;
   if (!Number.isInteger(paths) || paths < 1 || paths > 4_294_967_296) {
     throw new Error('goalProjection: paths is an integer in 1 .. 2^32.');
@@ -164,11 +220,95 @@ function checkInput(input: GoalProjectionInput): void {
   if (input.sampleFrom !== undefined && !isTradingDate(input.sampleFrom)) {
     throw new Error('goalProjection: sampleFrom is a YYYY-MM-DD date.');
   }
+  if (typeof input.afterTax !== 'boolean') {
+    throw new Error('goalProjection: afterTax is required (true or false).');
+  }
+  if (typeof input.rates !== 'object' || input.rates === null) {
+    throw new Error('goalProjection: rates is required (an object of rate readers, {} when none).');
+  }
+  for (const [name, rate] of Object.entries(input.rates)) {
+    if (typeof rate !== 'function') {
+      throw new Error(`goalProjection: the rate ${name} is not a reader.`);
+    }
+  }
+  checkFx(input);
+}
+
+/**
+ * The FX rules ("Monte Carlo goal projection", Input): every series is in `currency` or has an
+ * FX series in `fx`; an `fx` key is another well-formed currency; an `fx` series is in
+ * `history`, in `currency`, named for one currency only, and every bar of it has `divCash` 0,
+ * `splitFactor` 1 and `closeIsSplitAdjusted` true (a rate as known before the open, read by
+ * asOf). Anything else is a caller error.
+ */
+function checkFx(input: GoalProjectionInput): void {
+  // Only an omitted fx means none; null is a caller error (the check below), as in the reference.
+  const fx = input.fx === undefined ? {} : input.fx;
+  if (typeof fx !== 'object' || fx === null) {
+    throw new Error('goalProjection: fx is an object of FX series names by currency.');
+  }
+  const used = new Set<string>();
+  for (const [code, name] of Object.entries(fx)) {
+    checkCurrency(code, 'goalProjection: an fx key');
+    if (code === input.currency) {
+      throw new Error(`goalProjection: fx names a series for ${code}, the base currency.`);
+    }
+    if (typeof name !== 'string' || !Object.hasOwn(input.history, name)) {
+      throw new Error(
+        `goalProjection: the fx series ${String(name)} for ${code} is not in history.`,
+      );
+    }
+    if (used.has(name)) {
+      throw new Error(`goalProjection: the fx series ${name} is named for two currencies.`);
+    }
+    used.add(name);
+    const series = input.history[name]!;
+    if (series.currency !== input.currency) {
+      throw new Error(
+        `goalProjection: the fx series ${name} is in ${series.currency}, not ${input.currency}.`,
+      );
+    }
+    for (const b of series.bars) {
+      if (b.divCash !== 0 || b.splitFactor !== 1 || b.closeIsSplitAdjusted !== true) {
+        throw new Error(
+          `goalProjection: the fx series ${name} on ${b.date} has a dividend, a split or a close not split-adjusted.`,
+        );
+      }
+    }
+  }
+  for (const [name, series] of Object.entries(input.history)) {
+    if (series.currency !== input.currency && !Object.hasOwn(fx, series.currency)) {
+      throw new Error(
+        `goalProjection: ${name} is in ${series.currency}, not ${input.currency}, and fx names no series for it.`,
+      );
+    }
+  }
+}
+
+/**
+ * Every rate's value on every sample day ("Future cash rate"), or undefined when any is unknown
+ * or not finite (`cashRateMissing`: never 0, never a throw).
+ */
+function rateValuesByDay(
+  rates: GoalProjectionInput['rates'],
+  days: readonly TradingDate[],
+): Record<string, number[]> | undefined {
+  const out: Record<string, number[]> = {};
+  for (const [name, rate] of Object.entries(rates)) {
+    const values: number[] = [];
+    for (const d of days) {
+      const r = rate(d);
+      if (typeof r !== 'number' || !Number.isFinite(r)) return undefined;
+      values.push(r);
+    }
+    out[name] = values;
+  }
+  return out;
 }
 
 /** The sample days ("Sample days"): every series has them, and its own previous bar is the previous common date. */
 function sample(input: GoalProjectionInput, names: readonly string[]) {
-  const index = names.map((n) => new Map(input.history[n]!.map((b, i) => [b.date, i])));
+  const index = names.map((n) => new Map(input.history[n]!.bars.map((b, i) => [b.date, i])));
   const common = [...index[0]!.keys()].filter((d) => index.every((m) => m.has(d)));
   const days: TradingDate[] = [];
   const rows: Relative[][] = [];
@@ -178,7 +318,7 @@ function sample(input: GoalProjectionInput, names: readonly string[]) {
     const row: Relative[] = [];
     let usable = true;
     names.forEach((n, s) => {
-      const bars = input.history[n]!;
+      const bars = input.history[n]!.bars;
       const i = index[s]!.get(d)!;
       if (i === 0 || bars[i - 1]!.date !== common[j - 1]) {
         usable = false;
@@ -237,17 +377,23 @@ export function goalProjection(input: GoalProjectionInput): Statistic<GoalProjec
   const meanBlock = input.meanBlock ?? DEFAULT_MEAN_BLOCK;
   const names = Object.keys(input.history).sort();
   const { days, rows } = sample(input, names);
-  if (days.length < MIN_SAMPLE_DAYS) return noValue('tooShort');
-  const h = input.history[names[0]!]!.at(-1)!.date;
   const L = input.future.length;
+  if (days.length < Math.max(MIN_SAMPLE_DAYS, L)) return noValue('tooShort');
+  // Checked before any path is drawn, so the answer does not depend on the seed.
+  const byDay = rateValuesByDay(input.rates, days);
+  if (byDay === undefined) return noValue('cashRateMissing');
+  const h = input.history[names[0]!]!.bars.at(-1)!.date;
   const ends: number[] = [];
   let reached = 0;
   let firstPast: readonly ProjectionPoint[] = [];
+  // The equity at h is the same on every path (the look-ahead guard); its no-value reason is
+  // returned only after every path has run, so a caller error on a later path throws first.
+  let notPositiveAtH = false;
   for (let p = 0; p < paths; p++) {
     const draw = stationaryBootstrap(createRng(input.seed, p), days.length, L, meanBlock);
     const bars: Record<string, RawBar[]> = {};
     names.forEach((n, s) => {
-      const history = input.history[n]!;
+      const history = input.history[n]!.bars;
       const adjusted = history.at(-1)!.closeIsSplitAdjusted;
       let P = history.at(-1)!.close;
       const synthetic: RawBar[] = draw.map((i, t) => {
@@ -271,7 +417,14 @@ export function goalProjection(input: GoalProjectionInput): Statistic<GoalProjec
       });
       bars[n] = [...history, ...synthetic];
     });
-    const output = input.run(bars);
+    const rateValues: Record<string, number[]> = {};
+    for (const [name, values] of Object.entries(byDay))
+      rateValues[name] = draw.map((i) => values[i]!);
+    const output = input.run(
+      bars,
+      draw.map((i) => days[i]!),
+      rateValues,
+    );
     const equity = new Map(output.map((e) => [e.date, e.equity]));
     // Look-ahead guard: the run's past (dates up to h) must not change with the simulated future.
     const past = output.filter((e) => e.date <= h);
@@ -295,7 +448,10 @@ export function goalProjection(input: GoalProjectionInput): Statistic<GoalProjec
     // before the no-value reason of an equity at h <= 0.
     const future = input.future.map(at);
     let previous = at(h);
-    if (previous <= 0) return noValue('equityNotPositive');
+    if (previous <= 0) {
+      notPositiveAtH = true;
+      continue;
+    }
     let wealth = input.initial;
     let lost = false;
     let month = monthOf(h);
@@ -315,6 +471,7 @@ export function goalProjection(input: GoalProjectionInput): Statistic<GoalProjec
     ends.push(wealth);
     if (!lost && wealth >= input.goal) reached++;
   }
+  if (notPositiveAtH) return noValue('equityNotPositive');
   const sorted = [...ends].sort((a, b) => a - b);
   const { low, high } = wilson95(reached, paths);
   return ok({
@@ -336,5 +493,6 @@ export function goalProjection(input: GoalProjectionInput): Statistic<GoalProjec
     meanBlock,
     seed: input.seed,
     currency: input.currency,
+    afterTax: input.afterTax,
   });
 }

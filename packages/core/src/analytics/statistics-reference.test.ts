@@ -6,6 +6,7 @@
 // one into the other.
 import {
   RefRandom,
+  refAlignedExcessReturns,
   refCrisisReplays,
   refDeflatedSharpe,
   refDeflatedSharpeFromMoments,
@@ -31,8 +32,10 @@ import { Strategy } from '../strategy/schema';
 import type { EquitySample } from './metrics';
 import { normalCdf, normalQuantile } from './normal';
 import {
+  alignTrials,
   deflatedSharpeFromMoments,
   effectiveTrials,
+  isCashOnly,
   overfitting,
   type TrialsInput,
 } from './overfitting';
@@ -46,6 +49,17 @@ import {
 import { Rng, createRng, splitMix64, stationaryBootstrap } from './random';
 import { nearTie } from './statistic';
 import { type SweepParameter, neighbors, sweep } from './sweep';
+
+/** Every trial in XYZ (the made-up currency of these tests). */
+const tr = (ts: readonly (readonly EquitySample[])[], currency = 'XYZ') =>
+  ts.map((equity) => ({ currency, equity }));
+/** A series in XYZ. */
+const cs = (equity: readonly EquitySample[], currency = 'XYZ') => ({ currency, equity });
+/** The cash return in XYZ. */
+const cr = (at: (date: string) => number | undefined, currency = 'XYZ') => ({ currency, at });
+/** Every projection series in XYZ. */
+const xyz = (h: Record<string, readonly RawBar[]>, currency = 'XYZ') =>
+  Object.fromEntries(Object.entries(h).map(([k, bars]) => [k, { currency, bars }]));
 
 /** A small seeded generator (mulberry32) for the inputs, so failures reproduce. */
 function random(seed: number) {
@@ -418,7 +432,7 @@ function buildTrials(seed: number): TrialsCase {
     else if (fault === 'cashNaN') cashBy.set(dates.at(-1)!, Number.NaN);
   }
   return {
-    input: { trials, cashReturn: (d) => cashBy.get(d) },
+    input: { currency: 'XYZ', trials: tr(trials), cashReturn: cr((d) => cashBy.get(d)) },
     selected: M === 0 ? 0 : Math.floor(rnd() * M),
     partitions: pick(rnd, [2, 4, 4, 6, 8, 8, 10, 16]),
   };
@@ -464,6 +478,14 @@ describe('overfitting statistics: core vs reference', () => {
         const key = s.ok ? 'ok' : s.reason;
         reasons.set(key, (reasons.get(key) ?? 0) + 1);
       }
+      if (r.effectiveTrials.ok) {
+        const key = r.effectiveTrials.value.fewRows ? 'fewRows' : 'manyRows';
+        reasons.set(key, (reasons.get(key) ?? 0) + 1);
+        const a = alignTrials(c.input);
+        if (a.ok && a.value.excess.some(isCashOnly) && r.overfittingProbability.ok) {
+          reasons.set('cashOnlyValue', (reasons.get('cashOnlyValue') ?? 0) + 1);
+        }
+      }
     }
     // The random inputs reach every outcome the trials can have.
     for (const k of [
@@ -474,6 +496,9 @@ describe('overfitting statistics: core vs reference', () => {
       'tooShort',
       'cashRateMissing',
       'noDispersion',
+      'fewRows',
+      'manyRows',
+      'cashOnlyValue',
     ]) {
       expect(reasons.get(k) ?? 0, k).toBeGreaterThan(0);
     }
@@ -494,17 +519,26 @@ describe('overfitting statistics: core vs reference', () => {
       [a, a.map((p) => ({ date: p.date, equity: p.equity * 7 }))],
     ]) {
       for (const partitions of [2, 8, 16]) {
-        const c: TrialsCase = { input: { trials, cashReturn: cash }, selected: 1, partitions };
+        const c: TrialsCase = {
+          input: { currency: 'XYZ', trials: tr(trials), cashReturn: cr(cash) },
+          selected: 1,
+          partitions,
+        };
         expect(compareTrials(c, `${trials.length} copies, S ${partitions}`)).toBeUndefined();
       }
     }
-    const r = overfitting({ trials: [a, a], cashReturn: cash, selected: 0 });
+    const r = overfitting({
+      currency: 'XYZ',
+      trials: tr([a, a]),
+      cashReturn: cr(cash),
+      selected: 0,
+    });
     expect(r.effectiveTrials.ok && r.effectiveTrials.value.effective).toBe(1);
     // Every split ranks the tied copies at the median: lambda = 0 counts as overfit.
     expect(r.overfittingProbability.ok && r.overfittingProbability.value.pbo).toBe(1);
   });
 
-  it('flat trials and trials growing at the cash rate have no dispersion', () => {
+  it('flat trials have no dispersion; trials growing at the cash rate are cash only', () => {
     const dates = sessions(random(202), '2018-01-02', 120);
     const cash = () => 0.0001;
     const flat = dates.map((date) => ({ date, equity: 50 }));
@@ -519,13 +553,33 @@ describe('overfitting statistics: core vs reference', () => {
       if (i > 0) w *= 1 + 0.01 * gauss(rnd);
       return { date, equity: w };
     });
-    for (const trials of [[flat], [atCash], [walk, flat], [walk, atCash], [flat, walk]]) {
-      const c: TrialsCase = { input: { trials, cashReturn: cash }, selected: 0, partitions: 4 };
+    // Flat equity earns -cash a day (a constant, no swing): noDispersion wherever it is; a
+    // selected cash-only trial has no DSR either.
+    for (const trials of [[flat], [atCash], [walk, flat], [atCash, walk], [flat, walk]]) {
+      const c: TrialsCase = {
+        input: { currency: 'XYZ', trials: tr(trials), cashReturn: cr(cash) },
+        selected: 0,
+        partitions: 4,
+      };
       expect(compareTrials(c, 'no dispersion')).toBeUndefined();
       expect(overfitting({ ...c.input, selected: 0 }).deflatedSharpe).toEqual({
         ok: false,
         reason: 'noDispersion',
       });
+    }
+    // Earning the cash: kept with Sharpe 0 and correlation 0, so the walk's DSR, N = 2 and PBO
+    // have values, the same in core and reference.
+    for (const partitions of [2, 4, 8]) {
+      const c: TrialsCase = {
+        input: { currency: 'XYZ', trials: tr([walk, atCash, walk]), cashReturn: cr(cash) },
+        selected: 0,
+        partitions,
+      };
+      expect(compareTrials(c, `cash only, S ${partitions}`)).toBeUndefined();
+      const r = overfitting({ ...c.input, selected: 0, partitions });
+      // Pairs: (walk, walk) 1, the two with the cash-only trial 0: rho = 1/3, N = 7/3.
+      expect(r.effectiveTrials.ok && r.effectiveTrials.value.effective).toBeCloseTo(7 / 3, 12);
+      expect(r.deflatedSharpe.ok && r.overfittingProbability.ok).toBe(true);
     }
   });
 
@@ -552,14 +606,27 @@ describe('overfitting statistics: core vs reference', () => {
       [a, before, after],
     ]) {
       expect(
-        compareTrials({ input: { trials, cashReturn: cash }, selected: 0, partitions: 4 }, 'gaps'),
+        compareTrials(
+          {
+            input: { currency: 'XYZ', trials: tr(trials), cashReturn: cr(cash) },
+            selected: 0,
+            partitions: 4,
+          },
+          'gaps',
+        ),
       ).toBeUndefined();
     }
     expect(
-      overfitting({ trials: [a, inside], cashReturn: cash, selected: 0 }).deflatedSharpe,
+      overfitting({ currency: 'XYZ', trials: tr([a, inside]), cashReturn: cr(cash), selected: 0 })
+        .deflatedSharpe,
     ).toEqual({ ok: false, reason: 'datesDiffer' });
     expect(
-      overfitting({ trials: [a, before, after], cashReturn: cash, selected: 0 }).deflatedSharpe.ok,
+      overfitting({
+        currency: 'XYZ',
+        trials: tr([a, before, after]),
+        cashReturn: cr(cash),
+        selected: 0,
+      }).deflatedSharpe.ok,
     ).toBe(true);
   });
 
@@ -591,7 +658,11 @@ describe('overfitting statistics: core vs reference', () => {
             return { date, equity: w };
           }),
         );
-        const c: TrialsCase = { input: { trials, cashReturn: cash }, selected: 0, partitions: 16 };
+        const c: TrialsCase = {
+          input: { currency: 'XYZ', trials: tr(trials), cashReturn: cr(cash) },
+          selected: 0,
+          partitions: 16,
+        };
         expect(compareTrials(c, `floor ratio ${ratio}, seed ${seed}`)).toBeUndefined();
         expect(overfitting({ ...c.input, selected: 0 }).overfittingProbability.ok).toBe(expected);
       }
@@ -689,7 +760,11 @@ describe('overfitting statistics: core vs reference', () => {
         return { date, equity: v };
       });
     };
-    const trials: TrialsInput = { trials: [walk(), walk(), walk()], cashReturn: () => 0.0001 };
+    const trials: TrialsInput = {
+      currency: 'XYZ',
+      trials: tr([walk(), walk(), walk()]),
+      cashReturn: cr(() => 0.0001),
+    };
     const M = trials.trials.length;
     for (const selected of [-1, M, 0.5, Number.NaN]) {
       bothThrow(
@@ -714,7 +789,11 @@ describe('overfitting statistics: core vs reference', () => {
         { date: '2021-01-04', equity: 1 },
       ],
     ]) {
-      const input = { trials: [...trials.trials, bad], cashReturn: trials.cashReturn };
+      const input = {
+        currency: 'XYZ',
+        trials: [...trials.trials, ...tr([bad])],
+        cashReturn: trials.cashReturn,
+      };
       bothThrow(
         () => overfitting({ ...input, selected: 0 }),
         () => refDeflatedSharpe({ ...input, selected: 0 }),
@@ -792,13 +871,51 @@ describe('walk-forward folds: core vs reference', () => {
       },
     );
     const cut = benchmark.filter((p) => p.date <= dates.at(-1)!);
-    const input = { points, benchmark, cashReturn: () => 0.0001, folds: 4 };
+    const input = {
+      currency: 'XYZ',
+      points: cs(points),
+      benchmark: cs(benchmark),
+      cashReturn: cr(() => 0.0001),
+      folds: 4,
+    };
     agree(
       () => walkForward(input),
       () => refWalkForward(input),
       'benchmark past the end',
     );
-    expect(walkForward(input)).toEqual(walkForward({ ...input, benchmark: cut }));
+    expect(walkForward(input)).toEqual(walkForward({ ...input, benchmark: cs(cut) }));
+  });
+
+  it('a class-based cash reader keeps its `this` on both', () => {
+    class Cash {
+      readonly currency = 'XYZ';
+      private readonly perDay = 0.00008;
+      at(_d: string): number | undefined {
+        return this.perDay;
+      }
+    }
+    const rnd = random(1310);
+    const dates = sessions(rnd, '2010-01-04', 1500);
+    let a = 10;
+    let b = 10;
+    const points = dates.map((date, i) => {
+      if (i > 0) a *= 1 + 0.0004 + 0.01 * gauss(rnd);
+      return { date, equity: a };
+    });
+    const benchmark = dates.map((date, i) => {
+      if (i > 0) b *= 1 + 0.0003 + 0.01 * gauss(rnd);
+      return { date, equity: b };
+    });
+    const input = { currency: 'XYZ', points: cs(points), benchmark: cs(benchmark), folds: 4 };
+    agree(
+      () => walkForward({ ...input, cashReturn: new Cash() }),
+      () => refWalkForward({ ...input, cashReturn: new Cash() }),
+      'class-based cash',
+    );
+    expect(walkForward({ ...input, cashReturn: new Cash() }).ok).toBe(true);
+    expect(walkForward({ ...input, cashReturn: new Cash() })).toEqual(
+      walkForward({ ...input, cashReturn: cr(() => 0.00008) }),
+    );
   });
 
   it('agree on random series (folds, reasons, Sharpe ratios within 1e-9)', () => {
@@ -806,9 +923,10 @@ describe('walk-forward folds: core vs reference', () => {
     for (let seed = 1; seed <= 300; seed++) {
       const c = buildPeriods(1000 + seed);
       const input = {
-        points: c.points,
-        benchmark: c.benchmark,
-        cashReturn: c.cashReturn,
+        currency: 'XYZ',
+        points: cs(c.points),
+        benchmark: cs(c.benchmark),
+        cashReturn: cr(c.cashReturn),
         folds: c.folds,
       };
       const d = compare(
@@ -825,7 +943,12 @@ describe('walk-forward folds: core vs reference', () => {
 
   it('refuses the same malformed series and fold counts', () => {
     const c = buildPeriods(1200);
-    const ok = { points: c.points, benchmark: c.benchmark, cashReturn: c.cashReturn };
+    const ok = {
+      currency: 'XYZ',
+      points: cs(c.points),
+      benchmark: cs(c.benchmark),
+      cashReturn: cr(c.cashReturn),
+    };
     for (const folds of [0, 1.5, -2, Number.NaN]) {
       bothThrow(
         () => walkForward({ ...ok, folds }),
@@ -835,10 +958,18 @@ describe('walk-forward folds: core vs reference', () => {
     }
     const bad = [{ date: '2020-13-01', equity: 1 }];
     bothThrow(
-      () => walkForward({ ...ok, benchmark: bad }),
-      () => refWalkForward({ ...ok, benchmark: bad }),
+      () => walkForward({ ...ok, benchmark: cs(bad) }),
+      () => refWalkForward({ ...ok, benchmark: cs(bad) }),
       'bad benchmark',
     );
+    for (const currency of [undefined, '', 'xyz', 'XY', 'XYZW']) {
+      const input = { ...ok, currency } as never;
+      bothThrow(
+        () => walkForward(input),
+        () => refWalkForward(input),
+        `currency ${String(currency)}`,
+      );
+    }
   });
 });
 
@@ -1125,25 +1256,52 @@ describe('goal projection: core vs reference', () => {
     const h = dates.at(-1)!;
     const future = sessions(rnd, addDays(h, 1 + Math.floor(rnd() * 3)), pick(rnd, [1, 2, 25, 70]));
     const input: GoalProjectionInput = {
-      history,
+      history: xyz(history),
       future,
+      rates: {},
       run: trendRun(pick(rnd, [1, 1, 2, 40]), dates.at(-pick(rnd, [1, 5, 30]))!),
       initial: pick(rnd, [0, 1000, 25000.5]),
       monthly: pick(rnd, [0, 0, 100, 750.25]),
       goal: pick(rnd, [1, 1000, 1100, 30000, 1e9]),
+      afterTax: seed % 2 === 0,
       currency: 'XYZ',
       seed: rnd() < 0.2 ? pick(rnd, [0, 4294967295]) : word(rnd),
       paths: pick(rnd, [1, 2, 7, 20, 40]),
       meanBlock: pick(rnd, [1, 1.5, 5, 20, 300]),
     };
     if (rnd() < 0.3) input.sampleFrom = dates[Math.floor(rnd() * 120)]!;
+    if (rnd() < 0.5) {
+      // A cash rate the run earns on each future session: the rate of the sampled day.
+      const hole = rnd() < 0.3 ? dates[Math.floor(rnd() * dates.length)]! : undefined;
+      const cash = (d: string) => (d === hole ? undefined : 0.00002 * (Number(d.slice(8)) % 7));
+      input.rates = { cash };
+      input.run = cashOnTop(input.run, future.length);
+    }
     return input;
+  }
+
+  /**
+   * The run's future equity grown by the cash rate of each session's sampled day, read only from
+   * the rate values it is given (`rateValues.cash[t]`).
+   */
+  function cashOnTop(run: GoalProjectionInput['run'], horizon: number): GoalProjectionInput['run'] {
+    return (bars, sampled, rateValues) => {
+      const out = run(bars, sampled, rateValues);
+      const first = out.length - horizon;
+      let k = 1;
+      return out.map((p, i) => {
+        if (i >= first) k *= 1 + rateValues.cash![i - first]!;
+        return { ...p, equity: p.equity * k };
+      });
+    };
   }
 
   it('agree on random histories, futures and runs (draws, money, interval, percentiles)', () => {
     let measured = 0;
     let reached = 0;
     let missed = 0;
+    let withRates = 0;
+    let rateMissing = 0;
     for (let seed = 1; seed <= 120; seed++) {
       const input = buildProjection(4000 + seed);
       const d = compare(
@@ -1153,7 +1311,9 @@ describe('goal projection: core vs reference', () => {
       );
       if (d) throw new Error(d);
       const r = goalProjection(input);
+      if (!r.ok && r.reason === 'cashRateMissing') rateMissing++;
       if (r.ok) {
+        if (Object.keys(input.rates).length > 0) withRates++;
         measured++;
         reached += r.value.reached;
         missed += r.value.paths - r.value.reached;
@@ -1162,25 +1322,29 @@ describe('goal projection: core vs reference', () => {
     expect(measured).toBeGreaterThan(40);
     expect(reached).toBeGreaterThan(0);
     expect(missed).toBeGreaterThan(0);
+    expect(withRates).toBeGreaterThan(0);
+    expect(rateMissing).toBeGreaterThan(0);
   }, 60_000);
 
   it('the same no-value reasons: a short sample, an equity at the start <= 0', () => {
     const rnd = random(4500);
     const { history, dates } = buildHistory(rnd, 2, 300);
     const base: GoalProjectionInput = {
-      history,
+      history: xyz(history),
+      rates: {},
       future: sessions(rnd, addDays(dates.at(-1)!, 1), 30),
       run: trendRun(1, dates.at(-10)!),
       initial: 1000,
       monthly: 10,
       goal: 1000,
+      afterTax: false,
       currency: 'XYZ',
       seed: 9,
       paths: 5,
     };
     const cases: GoalProjectionInput[] = [
       { ...base, sampleFrom: dates[100]! },
-      { ...base, history: { A: history.A!.slice(-200) } },
+      { ...base, history: xyz({ A: history.A!.slice(-200) }) },
       {
         ...base,
         run: (b) => trendRun(1, dates.at(-10)!)(b).map((p) => ({ ...p, equity: p.equity - 1 })),
@@ -1201,16 +1365,97 @@ describe('goal projection: core vs reference', () => {
     }
   });
 
+  it('a moving FX rate converted by the run: core and reference agree, and with the pre-converted input', () => {
+    const rnd = random(4700);
+    const dates = sessions(rnd, '2015-02-02', 320);
+    let x = 40;
+    let f = 0.9;
+    const xd: RawBar[] = [];
+    const fxBars: RawBar[] = [];
+    dates.forEach((date, i) => {
+      if (i > 0) {
+        x *= 1 + 0.0004 + 0.012 * gauss(rnd);
+        f *= 1 + 0.006 * gauss(rnd);
+      }
+      const divCash = i > 0 && i % 40 === 0 ? 0.25 : 0;
+      xd.push({
+        date,
+        close: x,
+        high: x * 1.01,
+        divCash,
+        splitFactor: 1,
+        closeIsSplitAdjusted: true,
+      });
+      fxBars.push({ date, close: f, divCash: 0, splitFactor: 1, closeIsSplitAdjusted: true });
+    });
+    const conv = xd.map((b, i) => {
+      const r = fxBars[i]!.close;
+      return { ...b, close: b.close * r, high: b.high! * r, divCash: b.divCash * r };
+    });
+    // e_t = e_(t-1) (X_t close + X_t dividend) / X_(t-1) close x F_t / F_(t-1).
+    const holdIn =
+      (fxName?: string) =>
+      (bars: Record<string, RawBar[]>): ProjectionPoint[] => {
+        const b = bars.X!;
+        const F = fxName === undefined ? undefined : bars[fxName]!;
+        const rate = (i: number) => (F === undefined ? 1 : F[i]!.close);
+        let e = 1;
+        return b.map((p, i) => {
+          if (i > 0) e *= ((p.close + p.divCash) / b[i - 1]!.close) * (rate(i) / rate(i - 1));
+          return { date: p.date, equity: e };
+        });
+      };
+    const common = {
+      future: sessions(rnd, addDays(dates.at(-1)!, 1), 45),
+      rates: {},
+      initial: 5000,
+      monthly: 200,
+      goal: 5600,
+      afterTax: false,
+      currency: 'XYZ',
+      seed: 99,
+      paths: 60,
+      meanBlock: 6,
+    };
+    const converting: GoalProjectionInput = {
+      ...common,
+      history: { X: { currency: 'USD', bars: xd }, FX: { currency: 'XYZ', bars: fxBars } },
+      fx: { USD: 'FX' },
+      run: holdIn('FX'),
+    };
+    const pre: GoalProjectionInput = { ...common, history: xyz({ X: conv }), run: holdIn() };
+    agree(
+      () => goalProjection(converting),
+      () => refGoalProjection(asRef(converting)),
+      'converting with FX bars',
+    );
+    // The same values as the pre-converted input, within the 1e-9 of compare().
+    agree(
+      () => goalProjection(converting),
+      () => refGoalProjection(asRef(pre)),
+      'converting vs pre-converted',
+    );
+    expect(goalProjection(converting).ok).toBe(true);
+    // fx: null is refused by both, even when every series is in the base.
+    bothThrow(
+      () => goalProjection({ ...pre, fx: null as never }),
+      () => refGoalProjection(asRef({ ...pre, fx: null as never })),
+      'fx null',
+    );
+  });
+
   it('a wiped-out path is lost, on both', () => {
     const rnd = random(4600);
     const { history, dates } = buildHistory(rnd, 1, 300);
     const input: GoalProjectionInput = {
-      history,
+      history: xyz(history),
+      rates: {},
       future: sessions(rnd, addDays(dates.at(-1)!, 1), 120),
       run: trendRun(80, dates.at(-3)!),
       initial: 1000,
       monthly: 500,
       goal: 1,
+      afterTax: false,
       currency: 'XYZ',
       seed: 12,
       paths: 30,
@@ -1229,12 +1474,14 @@ describe('goal projection: core vs reference', () => {
     const rnd = random(4700);
     const { history, dates } = buildHistory(rnd, 2, 300);
     const base: GoalProjectionInput = {
-      history,
+      history: xyz(history),
+      rates: {},
       future: sessions(rnd, addDays(dates.at(-1)!, 1), 20),
       run: trendRun(1, dates.at(-10)!),
       initial: 1000,
       monthly: 0,
       goal: 1000,
+      afterTax: false,
       currency: 'XYZ',
       seed: 3,
       paths: 6,
@@ -1254,20 +1501,22 @@ describe('goal projection: core vs reference', () => {
     const { history, dates } = buildHistory(rnd, 2, 300);
     const h = dates.at(-1)!;
     const base = (): GoalProjectionInput => ({
-      history: structuredClone(history),
+      history: xyz(structuredClone(history)),
+      rates: {},
       future: sessions(random(4801), addDays(h, 1), 20),
       run: trendRun(1, dates.at(-10)!),
       initial: 1000,
       monthly: 0,
       goal: 1000,
+      afterTax: false,
       currency: 'XYZ',
       seed: 3,
       paths: 4,
     });
-    const bar = (x: GoalProjectionInput, i: number) => x.history.A![i] as RawBar;
+    const bar = (x: GoalProjectionInput, i: number) => x.history.A!.bars[i] as RawBar;
     const faults: ((x: GoalProjectionInput) => void)[] = [
       (x) => (x.history = {}),
-      (x) => (x.history.A = []),
+      (x) => (x.history.A = { currency: 'XYZ', bars: [] }),
       (x) => (bar(x, 5).date = '2021-02-30'),
       (x) => (bar(x, 5).date = bar(x, 4).date),
       (x) => (bar(x, 5).close = 0),
@@ -1276,7 +1525,7 @@ describe('goal projection: core vs reference', () => {
       (x) => (bar(x, 5).divCash = Number.NaN),
       (x) => (bar(x, 5).open = Infinity),
       (x) => (bar(x, 5).low = Number.NaN),
-      (x) => (x.history.A = x.history.A!.slice(0, -1)),
+      (x) => (x.history.A = { currency: 'XYZ', bars: x.history.A!.bars.slice(0, -1) }),
       (x) => (x.future = []),
       (x) => (x.future = [h, ...x.future]),
       (x) => (x.future = [x.future[1]!, x.future[0]!, ...x.future.slice(2)]),
@@ -1294,6 +1543,10 @@ describe('goal projection: core vs reference', () => {
       (x) => (x.meanBlock = 0.5),
       (x) => (x.meanBlock = Number.NaN),
       (x) => (x.sampleFrom = '2021-13-01'),
+      (x) => ((x as { afterTax: unknown }).afterTax = undefined),
+      (x) => ((x as { afterTax: unknown }).afterTax = 'true'),
+      (x) => (x.rates = { cash: 0.01 as never }),
+      (x) => (x.rates = null as never),
       (x) => (x.run = (b) => trendRun(1, dates.at(-10)!)(b).slice(0, -1)),
       (x) =>
         (x.run = (b) =>
@@ -1374,7 +1627,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
     wiped[5]!.equity = 0;
     const flat = dates.map((date) => ({ date, equity: 7 }));
     for (const trial of [wiped, flat, walk().slice(0, 10), walk()]) {
-      const input = { trials: [trial], cashReturn: cash };
+      const input = { currency: 'XYZ', trials: tr([trial]), cashReturn: cr(cash) };
       expect(overfitting({ ...input, selected: 0 }).overfittingProbability).toEqual({
         ok: false,
         reason: 'tooFewTrials',
@@ -1389,17 +1642,117 @@ describe('caller errors and the order of reasons: core vs reference', () => {
 
   it('2. the DSR of no trial throws (no index is in range)', () => {
     bothThrow(
-      () => overfitting({ trials: [], cashReturn: cash, selected: 0 }),
-      () => refDeflatedSharpe({ trials: [], cashReturn: cash, selected: 0 }),
+      () => overfitting({ currency: 'XYZ', trials: tr([]), cashReturn: cr(cash), selected: 0 }),
+      () =>
+        refDeflatedSharpe({ currency: 'XYZ', trials: tr([]), cashReturn: cr(cash), selected: 0 }),
       'no trial',
     );
+  });
+
+  it('2b. trials without one ISO 4217 currency throw in every statistic', () => {
+    const rnd = random(2027);
+    const dates = sessions(rnd, '2019-01-02', 60);
+    let e = 10;
+    const t = dates.map((date, i) => {
+      if (i > 0) e *= 1 + 0.01 * gauss(rnd);
+      return { date, equity: e };
+    });
+    for (const currency of [undefined, '', 'xyz', 'XY', 'XYZW', 7]) {
+      const input = { currency, trials: tr([t, t]), cashReturn: cr(cash) } as never as TrialsInput;
+      const label = `currency ${String(currency)}`;
+      bothThrow(
+        () => overfitting({ ...input, selected: 0 }),
+        () => refDeflatedSharpe({ ...input, selected: 0 }),
+        label,
+      );
+      bothThrow(
+        () => overfitting({ ...input, selected: 0 }),
+        () => refEffectiveTrialsOfTrials(input),
+        label,
+      );
+      bothThrow(
+        () => overfitting({ ...input, selected: 0 }),
+        () => refPbo(input),
+        label,
+      );
+    }
+  });
+
+  it('2c. a trial, benchmark or cash return in another or a malformed currency throws in both', () => {
+    const t = walk();
+    const short = walk().slice(0, 3);
+    const trialCases: [string, unknown, unknown][] = [
+      ['trial in ABC', [cs(t), cs(t, 'ABC')], cr(cash)],
+      ['malformed trial currency', [cs(t), cs(t, 'xyz')], cr(cash)],
+      ['trial without a currency', [cs(t), t], cr(cash)],
+      ['cash in ABC', tr([t, t]), cr(cash, 'ABC')],
+      ['malformed cash currency', tr([t, t]), cr(cash, 'XY')],
+      ['no cash return', tr([t, t]), undefined],
+      ['bare cash function', tr([t, t]), cash],
+      ['cash reader not a function', tr([t, t]), { currency: 'XYZ', at: 1 }],
+      ['short trial in ABC', [cs(short), cs(short, 'ABC')], cr(cash)],
+    ];
+    for (const [label, trials, cashReturn] of trialCases) {
+      const input = { currency: 'XYZ', trials, cashReturn } as never as TrialsInput;
+      bothThrow(
+        () => alignTrials(input),
+        () => refAlignedExcessReturns(input),
+        `${label} align`,
+      );
+      bothThrow(
+        () => overfitting({ ...input, selected: 0 }),
+        () => refDeflatedSharpe({ ...input, selected: 0 }),
+        `${label} DSR`,
+      );
+      bothThrow(
+        () => overfitting({ ...input, selected: 0 }),
+        () => refEffectiveTrialsOfTrials(input),
+        `${label} N`,
+      );
+      bothThrow(
+        () => overfitting({ ...input, selected: 0 }),
+        () => refPbo(input),
+        `${label} PBO`,
+      );
+    }
+    const wfCases: [string, unknown, unknown, unknown][] = [
+      ['strategy in ABC', cs(t, 'ABC'), cs(t), cr(cash)],
+      ['benchmark in ABC', cs(t), cs(t, 'ABC'), cr(cash)],
+      ['malformed benchmark currency', cs(t), cs(t, 'abc'), cr(cash)],
+      ['benchmark without a currency', cs(t), t, cr(cash)],
+      ['cash in ABC', cs(t), cs(t), cr(cash, 'ABC')],
+      ['malformed cash currency', cs(t), cs(t), cr(cash, '')],
+      ['no cash return', cs(t), cs(t), undefined],
+    ];
+    for (const [label, points, benchmark, cashReturn] of wfCases) {
+      const input = { currency: 'XYZ', points, benchmark, cashReturn } as never;
+      bothThrow(
+        () => walkForward(input),
+        () => refWalkForward(input),
+        `walk-forward ${label}`,
+      );
+    }
   });
 
   it('3. walk-forward with folds = 1 throws', () => {
     const points = walk();
     bothThrow(
-      () => walkForward({ points, benchmark: points, cashReturn: cash, folds: 1 }),
-      () => refWalkForward({ points, benchmark: points, cashReturn: cash, folds: 1 }),
+      () =>
+        walkForward({
+          currency: 'XYZ',
+          points: cs(points),
+          benchmark: cs(points),
+          cashReturn: cr(cash),
+          folds: 1,
+        }),
+      () =>
+        refWalkForward({
+          currency: 'XYZ',
+          points: cs(points),
+          benchmark: cs(points),
+          cashReturn: cr(cash),
+          folds: 1,
+        }),
       'folds 1',
     );
   });
@@ -1411,7 +1764,13 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       date: i < 300 ? d : addDays(d, 900),
       equity: 1 + 0.01 * Math.sin(i) + i * 0.001,
     }));
-    const input = { points, benchmark: points, cashReturn: cash, folds: 4 };
+    const input = {
+      currency: 'XYZ',
+      points: cs(points),
+      benchmark: cs(points),
+      cashReturn: cr(cash),
+      folds: 4,
+    };
     const r = walkForward(input);
     const empty = r.ok ? r.value.folds.filter((f) => f.end === undefined) : [];
     expect(empty.length).toBeGreaterThan(0);
@@ -1434,12 +1793,14 @@ describe('caller errors and the order of reasons: core vs reference', () => {
   describe('6. projection refusals come before its no-value reasons', () => {
     const { history, dates: hd } = buildHistory(random(6002), 1, 300);
     const base: GoalProjectionInput = {
-      history,
+      history: xyz(history),
+      rates: {},
       future: sessions(random(6003), addDays(hd.at(-1)!, 1), 20),
       run: trendRun(1, hd.at(-10)!),
       initial: 1000,
       monthly: 0,
       goal: 1000,
+      afterTax: false,
       currency: 'XYZ',
       seed: 5,
       paths: 3,
@@ -1448,7 +1809,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
     const withBar = (change: (b: RawBar) => void): GoalProjectionInput => {
       const h = structuredClone(history);
       change(h.B![100]!);
-      return { ...base, history: h };
+      return { ...base, history: xyz(h) };
     };
 
     it('a negative divCash throws', () => {
@@ -1474,13 +1835,17 @@ describe('caller errors and the order of reasons: core vs reference', () => {
     });
 
     it('fewer than 252 sample days is tooShort before any path runs', () => {
-      const short = { ...base, history: { B: history.B!.slice(-252) } };
+      const short = { ...base, history: xyz({ B: history.B!.slice(-252) }) };
       let runs = 0;
       const counted = {
         ...short,
-        run: (b: Record<string, RawBar[]>) => {
+        run: (
+          b: Record<string, RawBar[]>,
+          d: readonly string[],
+          rv: Readonly<Record<string, readonly number[]>>,
+        ) => {
           runs++;
-          return base.run(b);
+          return base.run(b, d, rv);
         },
       };
       expect(goalProjection(counted)).toEqual({ ok: false, reason: 'tooShort' });
@@ -1505,9 +1870,195 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       );
     });
 
+    it('a horizon longer than the sample is tooShort; rates are checked before any path', () => {
+      const long = { ...base, future: sessions(random(6004), addDays(hd.at(-1)!, 1), 300) };
+      expect(goalProjection(long)).toEqual({ ok: false, reason: 'tooShort' });
+      agree(
+        () => goalProjection(long),
+        () => refGoalProjection(asRef(long)),
+        'horizon over the sample',
+      );
+      const hole = hd[150]!;
+      const rates = { cash: (d: string) => (d === hole ? undefined : 0) };
+      const dead = (b: Record<string, readonly RawBar[]>) =>
+        base.run(b as Record<string, RawBar[]>, [], {}).map((p) => ({ ...p, equity: -1 }));
+      const cases: [string, GoalProjectionInput][] = [
+        ['short and a hole', { ...base, history: xyz({ B: history.B!.slice(-252) }), rates }],
+        ['dead and a hole', { ...base, run: dead, rates }],
+        ['a hole', { ...base, rates, seed: 4294967295 }],
+        ['a NaN rate', { ...base, rates: { cash: () => Number.NaN } }],
+        ['all known', { ...base, rates: { cash: () => 0.0001 }, afterTax: true }],
+      ];
+      for (const [name, input] of cases) {
+        agree(
+          () => goalProjection(input),
+          () => refGoalProjection(asRef(input)),
+          name,
+        );
+      }
+      expect(
+        cases.map(([, x]) => {
+          const r = goalProjection(x);
+          return r.ok ? 'value' : r.reason;
+        }),
+      ).toEqual(['tooShort', 'cashRateMissing', 'cashRateMissing', 'cashRateMissing', 'value']);
+    });
+
+    it('rates is required; the currency is one ISO 4217 code; paths at most 2^32', () => {
+      const cases: [string, GoalProjectionInput][] = [
+        ['no rates', { ...base, rates: undefined as never }],
+        ['null rates', { ...base, rates: null as never }],
+        ['paths over 2^32', { ...base, paths: 4_294_967_297 }],
+      ];
+      for (const currency of [undefined, '', 'abc', 'AB', 'ABCD']) {
+        cases.push([`currency ${String(currency)}`, { ...base, currency: currency as never }]);
+      }
+      for (const [name, input] of cases) {
+        bothThrow(
+          () => goalProjection(input),
+          () => refGoalProjection(asRef(input)),
+          name,
+        );
+      }
+    });
+
+    it('the run gets the same rate values on both, read for each drawn day', () => {
+      const cash = (d: string) => Date.parse(d) / 1e15;
+      const deposit = (d: string) => (Number(d.slice(8)) % 5) / 1e4;
+      const record = (into: unknown[]) => ({
+        ...base,
+        rates: { cash, deposit },
+        run: (
+          b: Record<string, RawBar[]>,
+          d: readonly string[],
+          rv: Readonly<Record<string, readonly number[]>>,
+        ) => {
+          into.push({ d, rv });
+          return base.run(b, d, rv);
+        },
+      });
+      const c: { d: readonly string[]; rv: Record<string, number[]> }[] = [];
+      const r: typeof c = [];
+      agree(
+        () => goalProjection(record(c)),
+        () => refGoalProjection(asRef(record(r))),
+        'rate values',
+      );
+      expect(c).toEqual(r);
+      expect(c.length).toBeGreaterThan(0);
+      for (const { d, rv } of c) expect(rv).toEqual({ cash: d.map(cash), deposit: d.map(deposit) });
+      // {} gives {} on both.
+      const none = (into: unknown[]) => ({ ...record(into), rates: {} });
+      const n1: { rv: object }[] = [];
+      const n2: { rv: object }[] = [];
+      agree(
+        () => goalProjection(none(n1)),
+        () => refGoalProjection(asRef(none(n2))),
+        'no rates',
+      );
+      expect(n1.map((x) => x.rv)).toEqual([{}, {}, {}]);
+      expect(n2).toEqual(n1);
+    });
+
+    it('FX: a series in another currency with its FX series agrees; the same FX refusals', () => {
+      const fxBars: RawBar[] = hd.map((date, i) => ({
+        date,
+        close: 1.2 + 0.001 * (i % 9),
+        closeIsSplitAdjusted: true,
+        divCash: 0,
+        splitFactor: 1,
+      }));
+      const usd = {
+        B: { currency: 'USD', bars: history.B! },
+        FX: { currency: 'XYZ', bars: fxBars },
+      };
+      const ok: GoalProjectionInput = { ...base, history: usd, fx: { USD: 'FX' } };
+      agree(
+        () => goalProjection(ok),
+        () => refGoalProjection(asRef(ok)),
+        'USD with FX',
+      );
+      const plain = { ...base, history: xyz({ B: history.B!, FX: fxBars }) };
+      expect(goalProjection(ok)).toEqual(goalProjection(plain));
+      const at = (f: (b: RawBar) => RawBar) => ({
+        ...usd,
+        FX: { currency: 'XYZ', bars: fxBars.map((b, i) => (i === 9 ? f(b) : b)) },
+      });
+      const cases: [string, GoalProjectionInput][] = [
+        [
+          'malformed series currency',
+          { ...base, history: { B: { currency: 'usd', bars: history.B! } } },
+        ],
+        ['no fx entry', { ...base, history: usd }],
+        ['malformed fx key', { ...base, history: usd, fx: { USD: 'FX', usd: 'FX' } }],
+        ['fx key is the base', { ...base, history: usd, fx: { USD: 'FX', XYZ: 'B' } }],
+        ['fx series not in history', { ...base, history: usd, fx: { USD: 'NONE' } }],
+        [
+          'fx series not in the base',
+          {
+            ...base,
+            history: { ...usd, FX: { currency: 'USD', bars: fxBars } },
+            fx: { USD: 'FX' },
+          },
+        ],
+        [
+          'fx series for two currencies',
+          {
+            ...base,
+            history: { ...usd, C: { currency: 'ABC', bars: history.B! } },
+            fx: { USD: 'FX', ABC: 'FX' },
+          },
+        ],
+        [
+          'fx dividend',
+          { ...base, history: at((b) => ({ ...b, divCash: 0.01 })), fx: { USD: 'FX' } },
+        ],
+        [
+          'fx split',
+          { ...base, history: at((b) => ({ ...b, splitFactor: 2 })), fx: { USD: 'FX' } },
+        ],
+        [
+          'fx close not split-adjusted',
+          {
+            ...base,
+            history: at((b) => ({ ...b, closeIsSplitAdjusted: false })),
+            fx: { USD: 'FX' },
+          },
+        ],
+      ];
+      for (const [name, input] of cases) {
+        bothThrow(
+          () => goalProjection(input),
+          () => refGoalProjection(asRef(input)),
+          name,
+        );
+      }
+    });
+
+    it('equity <= 0 at h is no value only after every path: a later look-ahead throws in both', () => {
+      const dead = (b: Record<string, RawBar[]>) =>
+        base.run(b, [], {}).map((p) => ({ ...p, equity: -1 }));
+      const breaking = () => {
+        let calls = 0;
+        return {
+          ...base,
+          run: (b: Record<string, RawBar[]>) => {
+            calls++;
+            const out = dead(b);
+            return calls === 2 ? out.map((p, i) => (i === 0 ? { ...p, equity: -2 } : p)) : out;
+          },
+        };
+      };
+      bothThrow(
+        () => goalProjection(breaking()),
+        () => refGoalProjection(asRef(breaking())),
+        'dead, then a look-ahead',
+      );
+    });
+
     it('a session missing from the run throws before an equity at h <= 0 is no value', () => {
       const dead = (b: Record<string, readonly RawBar[]>) =>
-        base.run(b as Record<string, RawBar[]>).map((p) => ({ ...p, equity: -1 }));
+        base.run(b as Record<string, RawBar[]>, [], {}).map((p) => ({ ...p, equity: -1 }));
       const missing = { ...base, run: (b: Record<string, RawBar[]>) => dead(b).slice(0, -1) };
       bothThrow(
         () => goalProjection(missing),
@@ -1540,11 +2091,116 @@ describe('caller errors and the order of reasons: core vs reference', () => {
     for (const trials of [[wiped, walk()], [walk()], [walk(), walk().slice(0, 5)]]) {
       for (const partitions of [3, 0, 2.5]) {
         bothThrow(
-          () => overfitting({ trials, cashReturn: cash, selected: 0, partitions }),
-          () => refPbo({ trials, cashReturn: cash, partitions }),
+          () =>
+            overfitting({
+              currency: 'XYZ',
+              trials: tr(trials),
+              cashReturn: cr(cash),
+              selected: 0,
+              partitions,
+            }),
+          () => refPbo({ currency: 'XYZ', trials: tr(trials), cashReturn: cr(cash), partitions }),
           `partitions ${partitions}`,
         );
       }
+    }
+  });
+
+  it('7b. PBO: a trial cash only in one set has Sharpe 0 there; the first date is a_(rowsDropped)', () => {
+    // 41 rows: S = 2 drops one; S = 4 drops one too (b = 10).
+    const days = sessions(random(6100), '2020-01-02', 42);
+    const make = (f: (i: number) => number) => {
+      let e = 50;
+      return days.map((date, i) => {
+        if (i > 0) e *= 1 + f(i);
+        return { date, equity: e };
+      });
+    };
+    const swing = (m: number, s: number) => (i: number) => m + s * (i % 2 === 0 ? 1 : -1);
+    const active = make(swing(0.002, 0.01));
+    const cashThenActive = make((i) => (i <= 21 ? 0.0001 : swing(0.004, 0.01)(i)));
+    const constantThenActive = make((i) => (i <= 21 ? 0.0004 : swing(0.004, 0.01)(i)));
+    const wholeCash = make(() => 0.0001);
+    let values = 0;
+    for (const trials of [
+      [active, cashThenActive],
+      [active, constantThenActive],
+      [active, wholeCash, cashThenActive],
+      [active, make(swing(0.001, 0.02))],
+    ]) {
+      for (const partitions of [2, 4]) {
+        const input: TrialsInput = {
+          currency: 'XYZ',
+          trials: tr(trials),
+          cashReturn: cr(() => 0.0001),
+        };
+        const label = `${trials.length} trials, S ${partitions}`;
+        agree(
+          () => overfitting({ ...input, selected: 0, partitions }).overfittingProbability,
+          () => refPbo({ ...input, partitions }),
+          label,
+        );
+        const r = overfitting({ ...input, selected: 0, partitions }).overfittingProbability;
+        if (r.ok) {
+          values++;
+          expect(r.value.rowsDropped).toBe(1);
+          expect(r.value.firstDate).toBe(days[1]);
+        }
+      }
+    }
+    const cashSet = overfitting({
+      currency: 'XYZ',
+      trials: tr([active, cashThenActive]),
+      cashReturn: cr(() => 0.0001),
+      selected: 0,
+      partitions: 2,
+    }).overfittingProbability;
+    expect(cashSet.ok).toBe(true);
+    const constant = overfitting({
+      currency: 'XYZ',
+      trials: tr([active, constantThenActive]),
+      cashReturn: cr(() => 0.0001),
+      selected: 0,
+      partitions: 2,
+    }).overfittingProbability;
+    expect(constant).toEqual({ ok: false, reason: 'noDispersion' });
+    expect(values).toBeGreaterThan(3);
+  });
+
+  it('7c. walk-forward: a cash-only fold has Sharpe 0 in both', () => {
+    const days: string[] = [];
+    for (let d = '2020-01-01'; d <= '2023-01-01'; d = addDays(d, 1)) days.push(d);
+    const make = (f: (d: string, i: number) => number) => {
+      let e = 1;
+      return days.map((date, i) => {
+        if (i > 0) e *= 1 + f(date, i);
+        return { date, equity: e };
+      });
+    };
+    const swing = (m: number) => (_: string, i: number) => m + 0.01 * (i % 2 === 0 ? 1 : -1);
+    const c = (d: string) => (d < '2021-06-01' ? 0.0001 : 0.00005);
+    const points = make((d, i) => (d < '2020-12-31' ? c(d) : swing(0.001)(d, i)));
+    const falling = make(swing(-0.001));
+    const atCash = make((d) => c(d));
+    for (const [label, benchmark, beat] of [
+      ['falling benchmark', falling, true],
+      ['cash benchmark', atCash, false],
+    ] as const) {
+      const input = {
+        currency: 'XYZ',
+        points: cs(points),
+        benchmark: cs(benchmark),
+        cashReturn: cr(c),
+      };
+      agree(
+        () => walkForward(input),
+        () => refWalkForward(input),
+        label,
+      );
+      const w = walkForward(input);
+      expect(w.ok && w.value.folds[0]!.strategy).toEqual({ ok: true, value: 0 });
+      expect(w.ok && w.value.folds[0]!.beat).toBe(beat);
+      expect(w.ok && w.value.measured).toBe(3);
     }
   });
 

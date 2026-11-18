@@ -14,6 +14,10 @@ const v = <T>(s: Statistic<T>): T => {
   return s.value;
 };
 const reason = (s: { ok: boolean; reason?: string }) => (s.ok ? 'value' : s.reason);
+/** A series in XYZ (the made-up currency of these tests). */
+const cs = (equity: readonly EquitySample[], currency = 'XYZ') => ({ currency, equity });
+/** The cash return in XYZ. */
+const cr = (at: (date: string) => number | undefined, currency = 'XYZ') => ({ currency, at });
 const DAY = 86_400_000;
 const addDays = (date: string, n: number) =>
   new Date(Date.parse(`${date}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
@@ -37,7 +41,14 @@ describe('walk-forward folds', () => {
     const strategyMean = (d: string) => (d >= '2020-12-31' && d < '2021-12-31' ? 0.0001 : 0.001);
     const points = daily('2020-01-01', '2023-01-01', (d, i) => wiggle(strategyMean(d), 0.01)(d, i));
     const benchmark = daily('2020-01-01', '2023-01-01', wiggle(0.0005, 0.01));
-    const w = v(walkForward({ points, benchmark, cashReturn: () => 0 }));
+    const w = v(
+      walkForward({
+        currency: 'XYZ',
+        points: cs(points),
+        benchmark: cs(benchmark),
+        cashReturn: cr(() => 0),
+      }),
+    );
     expect(w.folds.map((f) => f.start)).toEqual(['2020-01-01', '2020-12-31', '2021-12-31']);
     expect(w.folds.map((f) => f.end)).toEqual(['2020-12-30', '2021-12-30', '2023-01-01']);
     expect(w.folds.map((f) => f.beat)).toEqual([true, false, true]);
@@ -52,48 +63,236 @@ describe('walk-forward folds', () => {
   it('at most `folds` folds; fewer than two is no value', () => {
     const long = daily('2000-01-01', '2015-01-01', wiggle(0.0003, 0.01));
     expect(
-      v(walkForward({ points: long, benchmark: long, cashReturn: () => 0 })).folds,
+      v(
+        walkForward({
+          currency: 'XYZ',
+          points: cs(long),
+          benchmark: cs(long),
+          cashReturn: cr(() => 0),
+        }),
+      ).folds,
     ).toHaveLength(10);
     expect(
-      v(walkForward({ points: long, benchmark: long, cashReturn: () => 0, folds: 4 })).folds,
+      v(
+        walkForward({
+          currency: 'XYZ',
+          points: cs(long),
+          benchmark: cs(long),
+          cashReturn: cr(() => 0),
+          folds: 4,
+        }),
+      ).folds,
     ).toHaveLength(4);
     // Identical series: tied, so never beaten.
-    expect(v(walkForward({ points: long, benchmark: long, cashReturn: () => 0 })).won).toBe(0);
+    expect(
+      v(
+        walkForward({
+          currency: 'XYZ',
+          points: cs(long),
+          benchmark: cs(long),
+          cashReturn: cr(() => 0),
+        }),
+      ).won,
+    ).toBe(0);
     const short = daily('2020-01-01', '2021-12-30', wiggle(0.0003, 0.01)); // 729 days: K = 1
-    expect(reason(walkForward({ points: short, benchmark: short, cashReturn: () => 0 }))).toBe(
-      'tooShort',
-    );
-    expect(reason(walkForward({ points: [], benchmark: short, cashReturn: () => 0 }))).toBe(
-      'tooShort',
-    );
+    expect(
+      reason(
+        walkForward({
+          currency: 'XYZ',
+          points: cs(short),
+          benchmark: cs(short),
+          cashReturn: cr(() => 0),
+        }),
+      ),
+    ).toBe('tooShort');
+    expect(
+      reason(
+        walkForward({
+          currency: 'XYZ',
+          points: cs([]),
+          benchmark: cs(short),
+          cashReturn: cr(() => 0),
+        }),
+      ),
+    ).toBe('tooShort');
     expect(() =>
-      walkForward({ points: long, benchmark: long, cashReturn: () => 0, folds: 1 }),
+      walkForward({
+        currency: 'XYZ',
+        points: cs(long),
+        benchmark: cs(long),
+        cashReturn: cr(() => 0),
+        folds: 1,
+      }),
     ).toThrow('folds');
+  });
+
+  it('one currency: missing or malformed throws, even when nothing could be measured', () => {
+    const long = daily('2020-01-01', '2023-01-01', wiggle(0.001, 0.01));
+    for (const currency of [undefined, '', 'xyz', 'XY', 'XYZW']) {
+      const input = { currency, points: long, benchmark: long, cashReturn: () => 0 } as never;
+      expect(() => walkForward(input)).toThrow('currency');
+    }
+    expect(() =>
+      walkForward({ points: cs([]), benchmark: cs([]), cashReturn: cr(() => 0) } as never),
+    ).toThrow('currency');
+  });
+
+  it('each series and the cash in the input currency, else it throws', () => {
+    const long = daily('2020-01-01', '2023-01-01', wiggle(0.001, 0.01));
+    const cases: [string, unknown, unknown, unknown][] = [
+      ['strategy in another currency', cs(long, 'ABC'), cs(long), cr(() => 0)],
+      ['malformed strategy currency', cs(long, 'xyz'), cs(long), cr(() => 0)],
+      ['benchmark in another currency', cs(long), cs(long, 'ABC'), cr(() => 0)],
+      ['benchmark without a currency', cs(long), long, cr(() => 0)],
+      ['cash in another currency', cs(long), cs(long), cr(() => 0, 'ABC')],
+      ['malformed cash currency', cs(long), cs(long), cr(() => 0, 'X1Z')],
+      ['no cash return', cs(long), cs(long), undefined],
+      ['a bare cash function', cs(long), cs(long), () => 0],
+      ['an empty benchmark in another currency', cs(long), cs([], 'ABC'), cr(() => 0)],
+    ];
+    for (const [label, points, benchmark, cashReturn] of cases) {
+      const input = { currency: 'XYZ', points, benchmark, cashReturn } as never;
+      expect(() => walkForward(input), label).toThrow();
+    }
+    expect(() =>
+      walkForward({
+        currency: 'XYZ',
+        points: cs(long),
+        benchmark: cs(long, 'ABC'),
+        cashReturn: cr(() => 0),
+      }),
+    ).toThrow('benchmark is in ABC, not XYZ');
+  });
+
+  it('a cash-only fold has Sharpe 0 (as PBO step 2), so it is compared', () => {
+    // Folds start 2020-01-01, 2020-12-31, 2021-12-31. The strategy is in cash (return 0, cash 0)
+    // in fold 0 only.
+    const points = daily('2020-01-01', '2023-01-01', (d, i) =>
+      d < '2020-12-31' ? 0 : wiggle(0.001, 0.01)(d, i),
+    );
+    const falling = daily('2020-01-01', '2023-01-01', wiggle(-0.001, 0.01));
+    const w = v(
+      walkForward({
+        currency: 'XYZ',
+        points: cs(points),
+        benchmark: cs(falling),
+        cashReturn: cr(() => 0),
+      }),
+    );
+    expect(w.folds[0]!.strategy).toEqual({ ok: true, value: 0 });
+    expect(w.folds[0]!.beat).toBe(true);
+    expect(w).toMatchObject({ won: 3, measured: 3 });
+    // Against a benchmark in cash there too, fold 0 is a tie: not a win, still measured.
+    const flat = daily('2020-01-01', '2023-01-01', () => 0);
+    const t = v(
+      walkForward({
+        currency: 'XYZ',
+        points: cs(points),
+        benchmark: cs(flat),
+        cashReturn: cr(() => 0),
+      }),
+    );
+    expect(t.folds[0]!.benchmark).toEqual({ ok: true, value: 0 });
+    expect(t.folds[0]!.beat).toBe(false);
+    expect(t.measured).toBe(3);
+    // Earning exactly the cash rate is cash only too; a constant return above it is not (no
+    // dispersion stays, so the fold is not measured).
+    const atCash = daily('2020-01-01', '2023-01-01', () => 0.0001);
+    const c = v(
+      walkForward({
+        currency: 'XYZ',
+        points: cs(atCash),
+        benchmark: cs(falling),
+        cashReturn: cr(() => 0.0001),
+      }),
+    );
+    expect(c.folds.map((f) => f.strategy)).toEqual([0, 0, 0].map((value) => ({ ok: true, value })));
+    const constant = daily('2020-01-01', '2023-01-01', () => 0.0003);
+    const k = walkForward({
+      currency: 'XYZ',
+      points: cs(constant),
+      benchmark: cs(falling),
+      cashReturn: cr(() => 0.0001),
+    });
+    expect(reason(k)).toBe('noDispersion');
   });
 
   it('a fold without a value is not measured, never a win or a loss', () => {
     const points = daily('2020-01-01', '2023-01-01', wiggle(0.001, 0.01));
     // The benchmark starts in 2022: folds 0 and 1 have no benchmark Sharpe.
     const benchmark = daily('2022-01-01', '2023-01-01', wiggle(0.0001, 0.01));
-    const w = v(walkForward({ points, benchmark, cashReturn: () => 0 }));
+    const w = v(
+      walkForward({
+        currency: 'XYZ',
+        points: cs(points),
+        benchmark: cs(benchmark),
+        cashReturn: cr(() => 0),
+      }),
+    );
     expect(w.folds.map((f) => f.beat)).toEqual([undefined, undefined, true]);
     expect(reason(w.folds[0]!.benchmark)).toBe('tooShort');
     expect(w).toMatchObject({ won: 1, measured: 1 });
     // An unknown cash rate is no value, not 0.
     const cash = (d: string) => (d === '2021-06-01' ? undefined : 0);
-    const c = v(walkForward({ points, benchmark: points, cashReturn: cash }));
+    const c = v(
+      walkForward({
+        currency: 'XYZ',
+        points: cs(points),
+        benchmark: cs(points),
+        cashReturn: cr(cash),
+      }),
+    );
     expect(reason(c.folds[1]!.strategy)).toBe('cashRateMissing');
     expect(c.measured).toBe(2);
   });
 
+  it('a class-based cash reader keeps its `this` (called as a method, never unbound)', () => {
+    class Cash {
+      readonly currency = 'XYZ';
+      private readonly early = 0.0001;
+      private readonly late = 0.00005;
+      at(d: string): number | undefined {
+        return d < '2021-06-01' ? this.early : this.late;
+      }
+    }
+    const points = daily('2020-01-01', '2023-01-01', wiggle(0.0006, 0.01));
+    const benchmark = daily('2020-01-01', '2023-01-01', wiggle(0.0004, 0.012));
+    const input = { currency: 'XYZ', points: cs(points), benchmark: cs(benchmark) };
+    const byClass = v(walkForward({ ...input, cashReturn: new Cash() }));
+    const byFunction = v(
+      walkForward({
+        ...input,
+        cashReturn: cr((d) => (d < '2021-06-01' ? 0.0001 : 0.00005)),
+      }),
+    );
+    expect(byClass).toEqual(byFunction);
+    expect(byClass.measured).toBe(3);
+  });
+
   it("no fold measured is no value, with the first fold's reason", () => {
     const points = daily('2020-01-01', '2023-01-01', wiggle(0.001, 0.01));
-    expect(reason(walkForward({ points, benchmark: points, cashReturn: () => undefined }))).toBe(
-      'cashRateMissing',
-    );
+    expect(
+      reason(
+        walkForward({
+          currency: 'XYZ',
+          points: cs(points),
+          benchmark: cs(points),
+          cashReturn: cr(() => undefined),
+        }),
+      ),
+    ).toBe('cashRateMissing');
     // The benchmark has a single point: every fold's benchmark is too short.
     const benchmark = points.slice(0, 1);
-    expect(reason(walkForward({ points, benchmark, cashReturn: () => 0 }))).toBe('tooShort');
+    expect(
+      reason(
+        walkForward({
+          currency: 'XYZ',
+          points: cs(points),
+          benchmark: cs(benchmark),
+          cashReturn: cr(() => 0),
+        }),
+      ),
+    ).toBe('tooShort');
   });
 });
 

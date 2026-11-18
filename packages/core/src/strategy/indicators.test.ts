@@ -622,12 +622,12 @@ describe('B1 indicators: incremental equals full (<= 1e-9 relative)', () => {
     });
     fc.assert(
       fc.property(walk, params, (list, p) => {
-        // On plain prices, levels away from 0 only: a percentage that is exactly 0 on one basis
-        // (a flat window) can be +-1e-14 on the other after a split's rescaling, and the
-        // near-tie rule (requirements 06, 1e-9 relative to the level) has no width at a level
-        // of 0, so that one comparison can differ. Reported to the owner (spec 2026-11-01
-        // b1-indicators). On total return nothing is rescaled: levels of 0 included.
-        fc.pre(p.totalReturn || p.levels.every((l) => Math.abs(l) > 1e-6));
+        // On plain prices, a level of exactly 0 or one away from 0: a percentage that is exactly
+        // 0 on one basis (a flat window) can be +-1e-14 on the other after a split's rescaling.
+        // At a level of exactly 0 both are ties (1e-9 absolute, C27, requirements 06); at a tiny
+        // level other than 0 the relative rule has almost no width, so that one comparison can
+        // differ. On total return nothing is rescaled: every level included.
+        fc.pre(p.totalReturn || p.levels.every((l) => l === 0 || Math.abs(l) > 1e-6));
         // An operand on the ticker; `length: undefined` leaves the key out (strict schema).
         const x = (o: Record<string, unknown>) =>
           Object.fromEntries(

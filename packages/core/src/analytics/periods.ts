@@ -4,6 +4,7 @@
 import type { TradingDate } from '../domain';
 import { isTradingDate } from '../time';
 import {
+  DISPERSION_FLOOR,
   type EquitySample,
   MIN_SPAN_DAYS,
   type Metric,
@@ -11,9 +12,14 @@ import {
   checkSeries,
   metrics,
 } from './metrics';
+import {
+  type CashReturn,
+  type CurrencySeries,
+  checkCashReturn,
+  checkCurrency,
+  checkSameCurrency,
+} from './overfitting';
 import { type Statistic, nearTie, noValue, ok } from './statistic';
-
-type CashReturn = (date: TradingDate) => number | undefined;
 
 const DAY_MS = 86_400_000;
 const addDays = (date: TradingDate, days: number): TradingDate =>
@@ -64,17 +70,53 @@ function foldSeries(
 }
 
 /**
+ * The fold's yearly Sharpe ratio ("Metrics"), except a fold series whose excess returns are all
+ * within DISPERSION_FLOOR of 0 (cash only there): Sharpe 0, as PBO step 2 (D5's M = 0; a
+ * choice), so `beat` compares it. Only the `noDispersion` of "Metrics" (or a value from rounding
+ * just above the floor) is replaced; any other no-value reason stands.
+ */
+function foldSharpe(series: readonly EquitySample[], at: CashReturn['at']): Metric<number> {
+  const sharpe = metrics({ points: series, cashReturn: at }).sharpe;
+  if (!sharpe.ok && sharpe.reason !== 'noDispersion') return sharpe;
+  for (let i = 1; i < series.length; i++) {
+    // Excess return as "Metrics": r_i - c_i (known here: an unknown one is cashRateMissing).
+    const x = series[i]!.equity / series[i - 1]!.equity - 1 - at(series[i]!.date)!;
+    if (!(Math.abs(x) <= DISPERSION_FLOOR)) return sharpe;
+  }
+  return { ok: true, value: 0 };
+}
+
+/**
  * Walk-forward folds of a fixed strategy: K equal calendar spans of at least a year (at most
  * `folds`), the strategy's and the benchmark's Sharpe ratio per fold.
  */
 export function walkForward(input: {
-  points: readonly EquitySample[];
-  benchmark: readonly EquitySample[];
+  /** The strategy's equity, in `currency`. */
+  points: CurrencySeries;
+  /** The benchmark's equity, in `currency`. */
+  benchmark: CurrencySeries;
+  /**
+   * ISO 4217 code of the strategy, the benchmark and the cash return; missing, malformed or
+   * another currency throws (docs/analytics.md "Walk-forward folds"; pillar 1).
+   */
+  currency: string;
   /** Required: the Sharpe ratio is over the cash return (unknown stays unknown). */
   cashReturn: CashReturn;
   folds?: number;
 }): Statistic<WalkForward> {
-  const { points, benchmark } = input;
+  checkCurrency(input.currency, 'walkForward');
+  for (const [what, s] of [
+    ['points', input.points],
+    ['benchmark', input.benchmark],
+  ] as const) {
+    if (typeof s !== 'object' || s === null) {
+      throw new Error(`walkForward: ${what} is { currency, equity }.`);
+    }
+    checkSameCurrency(s.currency, input.currency, what, 'walkForward');
+  }
+  checkCashReturn(input.cashReturn, input.currency, 'walkForward');
+  const points = input.points.equity;
+  const benchmark = input.benchmark.equity;
   checkSeries(points, 'points');
   checkSeries(benchmark, 'benchmark');
   const wanted = input.folds ?? WALK_FORWARD_FOLDS;
@@ -92,8 +134,9 @@ export function walkForward(input: {
     const last = q === K - 1;
     const s = foldSeries(points, bounds[q]!, bounds[q + 1]!, q === 0, last);
     const b = foldSeries(benchmark, bounds[q]!, bounds[q + 1]!, q === 0, last);
-    const strategy = metrics({ points: s.series, cashReturn: input.cashReturn }).sharpe;
-    const bench = metrics({ points: b.series, cashReturn: input.cashReturn }).sharpe;
+    // Called as a method, so a reader that uses `this` (a class instance) keeps it.
+    const strategy = foldSharpe(s.series, (d) => input.cashReturn.at(d));
+    const bench = foldSharpe(b.series, (d) => input.cashReturn.at(d));
     folds.push({
       start: bounds[q]!,
       end: s.own.at(-1)?.date,

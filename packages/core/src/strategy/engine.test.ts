@@ -254,12 +254,33 @@ describe('tolerance band on a negative reference', () => {
     expect(compareStep(100, 100, lt, undefined)).toEqual({ state: false, tie: true });
   });
 
-  it('a reference of 0 gives a band of no width (only exactly 0 is a tie)', () => {
+  it('a reference of 0 gives a band of no width; within 1e-9 absolute of 0 is a tie (C27)', () => {
     const c = { op: '>' as const, tolerancePct: 10 };
-    expect(compareStep(1e-12, 0, c, false)).toEqual({ state: true, tie: false });
-    expect(compareStep(-1e-12, 0, c, true)).toEqual({ state: false, tie: false });
+    // Within 1e-9 of the bound 0 (absolute): a tie, the previous state is kept.
+    expect(compareStep(1e-12, 0, c, false)).toEqual({ state: false, tie: true });
+    expect(compareStep(-1e-12, 0, c, true)).toEqual({ state: true, tie: true });
+    expect(compareStep(1e-9, 0, c, false)).toEqual({ state: false, tie: true });
+    expect(compareStep(-1e-9, 0, c, true)).toEqual({ state: true, tie: true });
     expect(compareStep(0, 0, c, true)).toEqual({ state: true, tie: true });
     expect(compareStep(0, 0, c, false)).toEqual({ state: false, tie: true });
+    expect(compareStep(-0, 0, c, true)).toEqual({ state: true, tie: true });
+    expect(compareStep(1e-9, -0, c, false)).toEqual({ state: false, tie: true });
+    // Beyond it: the state changes.
+    expect(compareStep(1.1e-9, 0, c, false)).toEqual({ state: true, tie: false });
+    expect(compareStep(-1.1e-9, 0, c, true)).toEqual({ state: false, tie: false });
+    // `<` mirrors it.
+    const lt = { op: '<' as const, tolerancePct: 0 };
+    expect(compareStep(-5e-10, 0, lt, false)).toEqual({ state: false, tie: true });
+    expect(compareStep(-2e-9, 0, lt, false)).toEqual({ state: true, tie: false });
+    // The first valid day: a tie with the reference 0 is false.
+    expect(compareStep(5e-10, 0, c, undefined)).toEqual({ state: false, tie: true });
+    expect(compareStep(-5e-10, 0, lt, undefined)).toEqual({ state: false, tie: true });
+    expect(compareStep(2e-9, 0, c, undefined)).toEqual({ state: true, tie: false });
+    // A bound other than 0 keeps the relative rule: 1e-12 from 1e-6 is no tie.
+    expect(compareStep(1e-6 + 1e-12, 1e-6, { op: '>', tolerancePct: 0 }, false)).toEqual({
+      state: true,
+      tie: false,
+    });
     // Through a strategy: one-day returns +1, -0.99, 0, -1, +0.5 against 0 with t = 10.
     const s = withSignals([
       {

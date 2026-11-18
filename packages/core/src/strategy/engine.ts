@@ -11,6 +11,7 @@ import {
   parkinson,
   periodReturn,
   positive,
+  price,
   rangeProblem,
   rollingHigh,
   rollingLow,
@@ -159,7 +160,7 @@ const operandKey = (o: IndicatorOperand) =>
 function indicatorValues(o: IndicatorOperand, bars: RawBar[], s: number[]): (number | undefined)[] {
   switch (o.indicator) {
     case 'price':
-      return s;
+      return price(s);
     case 'sma':
       return sma(s, o.length);
     case 'ema':
@@ -196,7 +197,11 @@ function indicatorValues(o: IndicatorOperand, bars: RawBar[], s: number[]): (num
  * would be the lower bound and the band would be inverted. Computed as the two products
  * reference x (1 +- t/100), the larger the upper bound: equal to reference +- |reference| x t/100
  * (up to rounding, well inside the near-tie rule), and bit for bit what it was for a positive
- * reference. A reference of exactly 0 gives a band of no width (owner question C27).
+ * reference. A reference of exactly 0 gives a band of no width, both bounds exactly 0.
+ *
+ * Near-ties (docs/indicators.md "Near-ties", requirements 06, owner C27): a value within NEAR_TIE
+ * relative of the bound it would cross is a tie; against a bound of exactly 0 (where the relative
+ * rule gives no room) a value within NEAR_TIE absolute of 0 is a tie.
  */
 export function compareStep(
   value: number,
@@ -209,7 +214,8 @@ export function compareStep(
   const b = ref * (1 - t);
   const upper = ref < 0 ? b : a;
   const lower = ref < 0 ? a : b;
-  const near = (a: number, b: number) => Math.abs(a - b) <= NEAR_TIE * Math.abs(b);
+  const near = (a: number, b: number) =>
+    Math.abs(a - b) <= (b === 0 ? NEAR_TIE : NEAR_TIE * Math.abs(b));
   if (prev === undefined) {
     // The first valid day: a plain comparison against the reference itself, so the tie is the
     // one with the reference, not with the band's bounds (docs/indicators.md "Near-ties": on the
@@ -324,7 +330,16 @@ export function whyUndecided(
           o.indicator === 'return'
             ? [from, i]
             : Array.from({ length: i - from + 1 }, (_, k) => from + k);
-        const usable = o.indicator === 'return' || o.indicator === 'drawdown' ? positive : isFinite;
+        // Positive for every indicator that divides by or averages prices (docs/indicators.md,
+        // data errors); finite for the rolling high and low and the EMA.
+        const usable =
+          o.indicator === 'return' ||
+          o.indicator === 'drawdown' ||
+          o.indicator === 'price' ||
+          o.indicator === 'sma' ||
+          o.indicator === 'volatility'
+            ? positive
+            : isFinite;
         for (const j of read) {
           if (!usable(s[j]!)) fault(`${t}value_invalid(${name})@${list![j]!.date}`);
         }
@@ -336,6 +351,34 @@ export function whyUndecided(
 }
 
 const isFinite = (v: number) => Number.isFinite(v);
+
+/**
+ * An ensemble's state (docs/indicators.md "ensemble"; requirements 05, testfol's "At least N",
+ * which takes N as a count; Saku's `threshold` share is mapped to N, a labeled Saku rule): with
+ * x = threshold x members in float64 and k the whole number nearest x, N = k when |x - k| <=
+ * 1e-9 x k (x is k up to rounding: 5/6 x 6 is 5), else the smallest whole number above x; N is
+ * at least 1. True when `count` >= N, compared as integers (never the float share).
+ */
+export function atLeast(count: number, members: number, threshold: number): boolean {
+  if (
+    !Number.isInteger(count) ||
+    !Number.isInteger(members) ||
+    members < 1 ||
+    count < 0 ||
+    count > members ||
+    !Number.isFinite(threshold) ||
+    !(threshold > 0) ||
+    threshold > 1
+  ) {
+    throw new Error(
+      `Ensemble count ${count} of ${members} at threshold ${threshold}: not a valid input.`,
+    );
+  }
+  const x = threshold * members;
+  const k = Math.round(x);
+  const n = Math.abs(x - k) <= 1e-9 * k ? k : Math.ceil(x);
+  return count >= Math.max(1, n);
+}
 
 /**
  * The first of its ticker's bars an operand's value at bar `i` reads (docs/indicators.md, the
@@ -413,13 +456,13 @@ export function evaluate(strategy: Strategy, bars: Record<string, RawBar[]>): St
       if (s.type === 'compare') {
         signals[s.id] = truth[s.id] = results[0]!;
       } else {
-        const share = results.filter(Boolean).length / results.length;
-        signals[s.id] = share;
-        truth[s.id] = share >= s.threshold;
+        const count = results.filter(Boolean).length;
+        signals[s.id] = count / results.length;
+        truth[s.id] = atLeast(count, results.length, s.threshold);
       }
     }
     // Derived signals (docs/indicators.md "Signals"), after every signal they read: true/false
-    // from the inputs' states that date (an ensemble's state: its share against its threshold),
+    // from the inputs' states that date (an ensemble's state: its count against N),
     // no state or near-tie of their own. Defined when every input is.
     for (const s of order) {
       const inputs = (s.type === 'not' ? [s.of] : s.of).map((id) => truth[id]);

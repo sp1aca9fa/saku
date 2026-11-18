@@ -7,7 +7,7 @@ import { Sessions } from '@saku/data';
 import { type Db, addChannel, createUser, schema, setSetting, upsertSymbols } from '@saku/db';
 import { testDb } from '@saku/db/testing';
 import { and, between, eq } from 'drizzle-orm';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { emptyPlugins } from '../registry';
 import type { BarSource } from '../types';
 import {
@@ -20,6 +20,25 @@ import {
 } from './parity';
 import { type RunOptions, runJob } from './run';
 import { cashRates, fakeNotifier, quiet, testInfo } from './testkit';
+
+// A wiped-out curve (equity 0 from the second point on), which no same_close case can reach
+// until the -100% floor is built: to see the summary's refusal reach the case's result.
+const wipe = vi.hoisted(() => ({ on: false }));
+vi.mock('@saku/core', async (load) => {
+  const actual = await load<typeof import('@saku/core')>();
+  return {
+    ...actual,
+    backtest: (...args: Parameters<typeof actual.backtest>) => {
+      const r = actual.backtest(...args);
+      if (!wipe.on) return r;
+      return {
+        ...r,
+        points: r.points.map((p, i) => (i === 0 ? p : { ...p, equity: 0, weights: {} })),
+      };
+    },
+  };
+});
+afterEach(() => void (wipe.on = false));
 
 const sessions = new Sessions({
   id: 't',
@@ -384,6 +403,15 @@ describe('parity on stored bars', () => {
     expect(message('f_weekend')).toMatch(/no decision on 2026-01-17 \(the last is 2026-01-16\)/);
     expect(message('g_warm_up')).toMatch(
       new RegExp(`first decision ${FROM} is after from ${DATES[10]}; warm-up not covered`),
+    );
+  });
+
+  it('a wiped-out curve gives no CAGR or drawdown: red, cannot run', async () => {
+    wipe.on = true;
+    const [r] = await run(casesDir({ wiped: validCase(expected()) }));
+    expect(r!.status).toBe('red');
+    expect(r!.message).toBe(
+      `wiped: cannot run: no CAGR or drawdown from ${FROM} to ${TARGET} (fewer than two priced points, or the curve is wiped out)`,
     );
   });
 

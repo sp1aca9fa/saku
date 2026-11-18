@@ -3,10 +3,21 @@
 // that text alone with plain loops. It never imports @saku/core.
 
 import type { RefBar } from './index';
-import { refDays, refMetrics, type RefEquitySample, type RefMetric } from './metrics';
+import {
+  REF_DISPERSION_FLOOR,
+  refDays,
+  refMetrics,
+  type RefEquitySample,
+  type RefMetric,
+} from './metrics';
 import {
   REF_DEFAULT_MEAN_BLOCK,
   RefRandom,
+  type RefCashReturn,
+  type RefCurrencySeries,
+  refCheckCash,
+  refCheckCurrency,
+  refCheckSameCurrency,
   refCheckEquity,
   refIsRealDate,
   refNearTie,
@@ -66,24 +77,56 @@ function cutFold(
   return { series, own };
 }
 
+/**
+ * A fold's yearly Sharpe ratio from "Metrics"; a fold whose excess returns r_i - c_i are all
+ * within DISPERSION_FLOOR of 0 (cash only there) has Sharpe 0 instead of no dispersion, as PBO
+ * step 2. Any other reason of "Metrics" (too short, unknown cash, equity <= 0) stays.
+ */
+function foldSharpe(
+  series: RefEquitySample[],
+  cash: (date: string) => number | undefined,
+): RefMetric<number> {
+  const m = refMetrics({ points: series, cashReturn: cash }).sharpe;
+  if (!m.ok && m.reason !== 'noDispersion') return m;
+  let still = true;
+  for (let i = 1; i < series.length && still; i++) {
+    const r = series[i]!.equity / series[i - 1]!.equity - 1;
+    const x = r - (cash(series[i]!.date) as number);
+    if (!(Math.abs(x) <= REF_DISPERSION_FLOOR)) still = false;
+  }
+  return still ? { ok: true, value: 0 } : m;
+}
+
 /** Fixed-parameter walk-forward: the yearly Sharpe ratio per fold, strategy against benchmark. */
 export function refWalkForward(input: {
-  points: readonly RefEquitySample[];
-  benchmark: readonly RefEquitySample[];
+  /** The strategy, in `currency`. */
+  points: RefCurrencySeries;
+  /** The benchmark, in `currency`. */
+  benchmark: RefCurrencySeries;
+  /** The one currency of both series and of the cash (ISO 4217); required. */
+  currency: string;
   /** Required: the Sharpe ratio is excess over the cash return. */
-  cashReturn: (date: string) => number | undefined;
+  cashReturn: RefCashReturn;
   folds?: number;
 }): RefStatistic<RefWalkForward> {
-  if (typeof input.cashReturn !== 'function') {
-    throw new Error('reference walk-forward: cashReturn is required');
+  refCheckCurrency(input.currency, 'walk-forward');
+  for (const [what, s] of [
+    ['points', input.points],
+    ['benchmark', input.benchmark],
+  ] as const) {
+    if (s === null || typeof s !== 'object') {
+      throw new Error(`reference walk-forward: ${what} must be { currency, equity }`);
+    }
+    refCheckSameCurrency(what, s.currency, input.currency);
   }
-  refCheckEquity('points', input.points);
-  refCheckEquity('benchmark', input.benchmark);
+  refCheckCash(input.cashReturn, input.currency);
+  refCheckEquity('points', input.points.equity);
+  refCheckEquity('benchmark', input.benchmark.equity);
   const wanted = input.folds ?? 10;
   if (!Number.isInteger(wanted) || wanted < 2) {
     throw new Error('reference walk-forward: folds is not an integer >= 2');
   }
-  const pts = input.points;
+  const pts = input.points.equity;
   if (pts.length === 0) return not('tooShort');
   const t0 = pts[0]!.date;
   const D = refDays(t0, pts[pts.length - 1]!.date);
@@ -99,9 +142,10 @@ export function refWalkForward(input: {
     const first = q === 0;
     const last = q === K - 1;
     const mine = cutFold(pts, B[q]!, B[q + 1]!, first, last);
-    const theirs = cutFold(input.benchmark, B[q]!, B[q + 1]!, first, last);
-    const strategy = refMetrics({ points: mine.series, cashReturn: input.cashReturn }).sharpe;
-    const benchmark = refMetrics({ points: theirs.series, cashReturn: input.cashReturn }).sharpe;
+    const theirs = cutFold(input.benchmark.equity, B[q]!, B[q + 1]!, first, last);
+    // The reader is called on its object: a class-based reader keeps its `this`.
+    const strategy = foldSharpe(mine.series, (d) => input.cashReturn.at(d));
+    const benchmark = foldSharpe(theirs.series, (d) => input.cashReturn.at(d));
     let beat: boolean | undefined;
     if (strategy.ok && benchmark.ok) {
       measured++;
@@ -394,12 +438,29 @@ function sameShares(
 }
 
 export interface RefProjectionInput {
-  /** Raw bars of every series, all ending on the same date h. */
-  history: Record<string, readonly RefBar[]>;
+  /** Every series by name: its ISO 4217 currency and raw bars, all ending on the same date h. */
+  history: Record<string, { currency: string; bars: readonly RefBar[] }>;
+  /**
+   * For each other currency a series is in, the name of its FX series in `history` (itself in
+   * `currency`; bars with divCash 0, splitFactor 1, closeIsSplitAdjusted true).
+   */
+  fx?: Record<string, string>;
   /** The simulated sessions after h, strictly ascending; the last is the goal date. */
   future: readonly string[];
-  /** The caller's run: equity on h and every future session, optionally weights and decisions. */
-  run: (bars: Record<string, RefBar[]>) => readonly RefProjectionSample[];
+  /**
+   * The caller's run: equity on h and every future session, optionally weights and decisions.
+   * `sampled[i]` is the past day drawn for future session i; `rateValues[name][i]` is
+   * `rates[name]` read for `sampled[i]`, the only place the run takes a future rate from.
+   */
+  run: (
+    bars: Record<string, RefBar[]>,
+    sampled: readonly string[],
+    rateValues: Readonly<Record<string, readonly number[]>>,
+  ) => readonly RefProjectionSample[];
+  /** Required ({} when none): each interest rate the run reads, as known before a date. */
+  rates: Record<string, (date: string) => number | undefined>;
+  /** From the caller: is the run after tax? Repeated in the result. */
+  afterTax: boolean;
   initial: number;
   monthly: number;
   goal: number;
@@ -425,6 +486,7 @@ export interface RefProjection {
   meanBlock: number;
   seed: number;
   currency: string;
+  afterTax: boolean;
 }
 
 export const REF_WILSON_Z = 1.959963984540054;
@@ -453,11 +515,20 @@ interface Relative {
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 function checkProjection(input: RefProjectionInput): string {
+  refCheckCurrency(input.currency, 'projection');
+  if (input.history === null || typeof input.history !== 'object') {
+    throw new Error('reference projection: history');
+  }
   const ids = Object.keys(input.history);
   if (ids.length === 0) throw new Error('reference projection: no history series');
   let h: string | undefined;
   for (const id of ids) {
-    const bars = input.history[id]!;
+    const series = input.history[id];
+    if (series === null || typeof series !== 'object' || !Array.isArray(series.bars)) {
+      throw new Error(`reference projection: ${id} must be { currency, bars }`);
+    }
+    refCheckCurrency(series.currency, `projection series ${id}`);
+    const bars = series.bars;
     if (bars.length === 0) throw new Error(`reference projection: ${id} has no bar`);
     bars.forEach((bar, i) => {
       if (!refIsRealDate(bar.date)) throw new Error(`reference projection: ${id}[${i}] date`);
@@ -499,7 +570,9 @@ function checkProjection(input: RefProjectionInput): string {
   if (!finite(input.monthly) || input.monthly < 0) throw new Error('reference projection: monthly');
   if (!finite(input.goal) || input.goal <= 0) throw new Error('reference projection: goal');
   const paths = input.paths ?? 10000;
-  if (!Number.isInteger(paths) || paths < 1) throw new Error('reference projection: paths');
+  if (!Number.isInteger(paths) || paths < 1 || paths > 4294967296) {
+    throw new Error('reference projection: paths');
+  }
   const meanBlock = input.meanBlock ?? REF_DEFAULT_MEAN_BLOCK;
   if (!finite(meanBlock) || meanBlock < 1) throw new Error('reference projection: meanBlock');
   if (!Number.isInteger(input.seed) || input.seed < 0 || input.seed > 4294967295) {
@@ -508,8 +581,46 @@ function checkProjection(input: RefProjectionInput): string {
   if (input.sampleFrom !== undefined && !refIsRealDate(input.sampleFrom)) {
     throw new Error('reference projection: sampleFrom is not a real date');
   }
-  if (typeof input.currency !== 'string' || input.currency === '') {
-    throw new Error('reference projection: currency');
+  if (input.afterTax !== true && input.afterTax !== false) {
+    throw new Error('reference projection: afterTax must be given');
+  }
+  if (input.rates === undefined || input.rates === null || typeof input.rates !== 'object') {
+    throw new Error('reference projection: rates');
+  }
+  for (const k of Object.keys(input.rates)) {
+    if (typeof input.rates[k] !== 'function') throw new Error(`reference projection: rate ${k}`);
+  }
+  // FX: every series in the base currency or with an FX series named for its currency; each
+  // named FX series in history, in the base currency, for one currency only, and every bar a
+  // rate (no dividend, no split, close split-adjusted).
+  const fx = input.fx === undefined ? {} : input.fx;
+  if (fx === null || typeof fx !== 'object') throw new Error('reference projection: fx');
+  const named: string[] = [];
+  for (const code of Object.keys(fx)) {
+    refCheckCurrency(code, 'projection fx key');
+    if (code === input.currency) throw new Error('reference projection: fx key is the base');
+    const id = fx[code];
+    if (typeof id !== 'string' || !ids.includes(id)) {
+      throw new Error(`reference projection: fx series for ${code} is not in history`);
+    }
+    if (named.includes(id)) throw new Error(`reference projection: fx series ${id} named twice`);
+    named.push(id);
+    if (input.history[id]!.currency !== input.currency) {
+      throw new Error(`reference projection: fx series ${id} is not in the base currency`);
+    }
+    for (const bar of input.history[id]!.bars) {
+      if (bar.divCash !== 0) throw new Error(`reference projection: fx ${id} dividend`);
+      if (bar.splitFactor !== 1) throw new Error(`reference projection: fx ${id} split`);
+      if (bar.closeIsSplitAdjusted !== true) {
+        throw new Error(`reference projection: fx ${id} close not split-adjusted`);
+      }
+    }
+  }
+  for (const id of ids) {
+    const c = input.history[id]!.currency;
+    if (c !== input.currency && !Object.keys(fx).includes(c)) {
+      throw new Error(`reference projection: ${id} is in ${c} with no fx series`);
+    }
   }
   return h!;
 }
@@ -523,8 +634,8 @@ export function refGoalProjection(input: RefProjectionInput): RefStatistic<RefPr
 
   // Sample days: common dates d >= sampleFrom whose every series' previous bar is dated the
   // previous common date.
-  const sets = ids.map((id) => new Set(input.history[id]!.map((b) => b.date)));
-  const common = input.history[ids[0]!]!.map((b) => b.date).filter((d) =>
+  const sets = ids.map((id) => new Set(input.history[id]!.bars.map((b) => b.date)));
+  const common = input.history[ids[0]!]!.bars.map((b) => b.date).filter((d) =>
     sets.every((s) => s.has(d)),
   );
   const sampleDates: string[] = [];
@@ -535,7 +646,7 @@ export function refGoalProjection(input: RefProjectionInput): RefStatistic<RefPr
     const day: Record<string, Relative> = {};
     let whole = true;
     for (const id of ids) {
-      const bars = input.history[id]!;
+      const bars = input.history[id]!.bars;
       const at = bars.findIndex((b) => b.date === d);
       if (at < 1 || bars[at - 1]!.date !== common[k - 1]) {
         whole = false;
@@ -556,9 +667,20 @@ export function refGoalProjection(input: RefProjectionInput): RefStatistic<RefPr
     sampleDates.push(d);
     relatives.push(day);
   }
-  if (sampleDates.length < 252) return not('tooShort');
-
   const L = input.future.length;
+  // At least a year and at least the horizon.
+  if (sampleDates.length < Math.max(252, L)) return not('tooShort');
+  // Every rate the run reads must be known on every sample day, whatever the seed draws.
+  const known: Record<string, number[]> = {};
+  for (const k of Object.keys(input.rates)) {
+    known[k] = [];
+    for (const d of sampleDates) {
+      const r = input.rates[k]!(d);
+      if (!finite(r)) return not('cashRateMissing');
+      known[k]!.push(r);
+    }
+  }
+
   const ends: number[] = [];
   let reached = 0;
   let pastOfPath0: RefProjectionSample[] = [];
@@ -568,7 +690,7 @@ export function refGoalProjection(input: RefProjectionInput): RefStatistic<RefPr
     const draws = refStationaryBootstrap(rng, sampleDates.length, L, meanBlock);
     const bars: Record<string, RefBar[]> = {};
     for (const id of ids) {
-      const real = input.history[id]!;
+      const real = input.history[id]!.bars;
       const list: RefBar[] = real.map((b) => ({ ...b }));
       const adjusted = real[real.length - 1]!.closeIsSplitAdjusted;
       let P = real[real.length - 1]!.close;
@@ -590,7 +712,16 @@ export function refGoalProjection(input: RefProjectionInput): RefStatistic<RefPr
       bars[id] = list;
     }
 
-    const out = input.run(bars);
+    const rateValues: Record<string, number[]> = {};
+    for (const k of Object.keys(known)) {
+      rateValues[k] = [];
+      for (let i = 0; i < L; i++) rateValues[k]!.push(known[k]![draws[i]!]!);
+    }
+    const out = input.run(
+      bars,
+      draws.map((i) => sampleDates[i]!),
+      rateValues,
+    );
     // Look-ahead guard: the output up to h (the real history), its dates, equities, weights and
     // decisions, is path 0's on every path.
     const past = out.filter((x) => x.date <= h);
@@ -670,5 +801,6 @@ export function refGoalProjection(input: RefProjectionInput): RefStatistic<RefPr
     meanBlock,
     seed: input.seed,
     currency: input.currency,
+    afterTax: input.afterTax,
   });
 }

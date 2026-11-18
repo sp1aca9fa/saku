@@ -2,16 +2,40 @@
 // "Statistics": "Trials", "Effective number of independent trials", "Deflated Sharpe ratio",
 // "Probability of backtest overfitting"). float64 analytics. A doubtful input gives no value
 // with a reason; a trial is never dropped (dropping a tried variant understates the selection).
+// A cash-only trial (every excess return within DISPERSION_FLOOR of 0) is kept with Sharpe 0 and
+// correlation 0 with every other trial (docs/analytics.md "Trials"; robustness score D5 gives it
+// M = 0); counting it independent raises N, the conservative side.
 import type { TradingDate } from '../domain';
 import { DISPERSION_FLOOR, type EquitySample, MIN_RETURNS, checkSeries } from './metrics';
 import { normalCdf, normalUpperQuantile } from './normal';
 import { type Statistic, nearTie, noValue, ok } from './statistic';
 
+/** A series of equity in one currency (ISO 4217, three capital letters). */
+export interface CurrencySeries {
+  currency: string;
+  /** Equity per session, dates strictly ascending, finite. */
+  equity: readonly EquitySample[];
+}
+
+/** The cash's simple return in one currency over the session ending at the date's close. */
+export interface CashReturn {
+  currency: string;
+  /** Undefined when unknown (never 0, never a guess). */
+  at: (date: TradingDate) => number | undefined;
+}
+
 export interface TrialsInput {
-  /** Every variant tried, each its equity per session. */
-  trials: readonly (readonly EquitySample[])[];
-  /** The cash's simple return over the session ending at the date's close; undefined when unknown. */
-  cashReturn: (date: TradingDate) => number | undefined;
+  /**
+   * ISO 4217 code (three capital letters) of the inputs and the result. Every trial and the cash
+   * return must be in it: missing, malformed or another currency throws (docs/analytics.md
+   * "Trials"; pillar 1: amounts in different currencies are never compared). The caller converts
+   * each trial first, each session with the FX known before its open (asOf, C48).
+   */
+  currency: string;
+  /** Every variant tried, each its equity per session in its currency. */
+  trials: readonly CurrencySeries[];
+  /** The cash's simple return in `currency` over each session ("Metrics"). */
+  cashReturn: CashReturn;
 }
 
 export interface AlignedTrials {
@@ -19,6 +43,61 @@ export interface AlignedTrials {
   dates: TradingDate[];
   /** Per trial, its daily excess returns on the common dates (`T` each). */
   excess: number[][];
+  /** The first and the last common date (`a_0`, `a_k`). */
+  firstDate: TradingDate;
+  lastDate: TradingDate;
+}
+
+/** The common dates a result covers, shown with it ("Trials": a shorter trial shortens them). */
+export interface DateSpan {
+  firstDate: TradingDate;
+  lastDate: TradingDate;
+}
+
+/** An ISO 4217 code as the inputs give it: three capital letters. */
+const CURRENCY_CODE = /^[A-Z]{3}$/;
+
+/** Refuses a missing or malformed currency (a caller error, not a data state). */
+export function checkCurrency(currency: unknown, name: string): void {
+  if (typeof currency !== 'string' || !CURRENCY_CODE.test(currency)) {
+    throw new Error(
+      `${name}: the currency ${JSON.stringify(currency)} is not an ISO 4217 code (three capital letters).`,
+    );
+  }
+}
+
+/**
+ * Refuses a series or a cash return whose currency is malformed or not `expected` (a caller
+ * error: the caller converts to one currency first; docs/analytics.md "Trials").
+ */
+export function checkSameCurrency(currency: unknown, expected: string, what: string, name: string) {
+  checkCurrency(currency, `${name}: ${what}`);
+  if (currency !== expected) {
+    throw new Error(`${name}: ${what} is in ${String(currency)}, not ${expected}.`);
+  }
+}
+
+/** Refuses a cash return that is not `{ currency, at }` in `expected` (a caller error). */
+export function checkCashReturn(cash: unknown, expected: string, name: string): void {
+  if (typeof cash !== 'object' || cash === null) {
+    throw new Error(`${name}: cashReturn is required ({ currency, at }).`);
+  }
+  const c = cash as { currency?: unknown; at?: unknown };
+  checkSameCurrency(c.currency, expected, 'cashReturn', name);
+  if (typeof c.at !== 'function') throw new Error(`${name}: cashReturn.at is not a function.`);
+}
+
+/** Every caller error of a trials input, before any no-value reason ("Caller errors"). */
+function checkTrials(input: TrialsInput): void {
+  checkCurrency(input.currency, 'Trials');
+  if (!Array.isArray(input.trials)) throw new Error('Trials: trials is a list.');
+  input.trials.forEach((t, j) => {
+    if (typeof t !== 'object' || t === null)
+      throw new Error(`Trials: trial ${j} is not { currency, equity }.`);
+    checkSameCurrency(t.currency, input.currency, `trial ${j}`, 'Trials');
+    checkSeries(t.equity, `trial ${j}`);
+  });
+  checkCashReturn(input.cashReturn, input.currency, 'Trials');
 }
 
 const mean = (x: readonly number[]) => {
@@ -33,10 +112,25 @@ const sampleSd = (x: readonly number[]) => {
   return Math.sqrt(s / (x.length - 1));
 };
 
+/**
+ * Cash only: every excess return within DISPERSION_FLOOR of 0 (and at least one return: a trial
+ * with none is not known to be cash only).
+ */
+export function isCashOnly(x: readonly number[]): boolean {
+  return x.length > 0 && x.every((v) => Math.abs(v) <= DISPERSION_FLOOR);
+}
+
+/**
+ * No spread to divide by: fewer than 2 returns or a sample sd at or below DISPERSION_FLOOR, unless
+ * cash only (robustness score D5: otherwise a spread at or below the floor is insufficient data).
+ */
+const noSpread = (x: readonly number[]) =>
+  !isCashOnly(x) && !(x.length >= 2 && sampleSd(x) > DISPERSION_FLOOR);
+
 /** Every trial's daily excess returns over the dates all trials have ("Trials"). */
 export function alignTrials(input: TrialsInput): Statistic<AlignedTrials> {
-  const { trials } = input;
-  trials.forEach((t, j) => checkSeries(t, `trial ${j}`));
+  checkTrials(input);
+  const trials = input.trials.map((t) => t.equity);
   if (trials.length === 0) return noValue('tooFewTrials');
   if (trials.some((t) => t.some((p) => p.equity <= 0))) return noValue('equityNotPositive');
   const count = new Map<TradingDate, number>();
@@ -60,7 +154,7 @@ export function alignTrials(input: TrialsInput): Statistic<AlignedTrials> {
   if (common.length - 1 < MIN_RETURNS) return noValue('tooShort');
   const cash: number[] = [];
   for (const d of common.slice(1)) {
-    const c = input.cashReturn(d);
+    const c = input.cashReturn.at(d);
     if (typeof c !== 'number' || !Number.isFinite(c)) return noValue('cashRateMissing');
     cash.push(c);
   }
@@ -72,8 +166,8 @@ export function alignTrials(input: TrialsInput): Statistic<AlignedTrials> {
     }
     return x;
   });
-  if (excess.some((x) => !(sampleSd(x) > DISPERSION_FLOOR))) return noValue('noDispersion');
-  return ok({ dates: common.slice(1), excess });
+  if (excess.some(noSpread)) return noValue('noDispersion');
+  return ok({ dates: common.slice(1), excess, firstDate: common[0]!, lastDate: common.at(-1)! });
 }
 
 /** Refuses a malformed returns matrix (a caller error, not a data state). */
@@ -87,9 +181,9 @@ function checkMatrix(excess: readonly (readonly number[])[]): void {
   }
 }
 
-/** Daily Sharpe ratio (not annualized): mean / sample sd. */
+/** Daily Sharpe ratio (not annualized): mean / sample sd; 0 for a cash-only trial. */
 export function dailySharpe(x: readonly number[]): number {
-  return mean(x) / sampleSd(x);
+  return isCashOnly(x) ? 0 : mean(x) / sampleSd(x);
 }
 
 export interface EffectiveTrials {
@@ -100,6 +194,8 @@ export interface EffectiveTrials {
   /** The average pairwise correlation clamped to [0, 1]; undefined for one trial. */
   averageCorrelation: number | undefined;
   returns: number;
+  /** Fewer rows than pairs (T < M (M - 1) / 2): N = M, shown with the result. */
+  fewRows: boolean;
 }
 
 /**
@@ -107,7 +203,10 @@ export interface EffectiveTrials {
  * Pearson correlation of the trials' returns, clamped to [0, 1]. A common approximation under a
  * constant average correlation (Bailey and López de Prado 2014, "The Deflated Sharpe Ratio",
  * Appendix A.3, Eq. (9); C42; docs/analytics.md "Effective number of independent trials"). No
- * trial: `tooFewTrials`; a trial without swings (its correlation undefined): `noDispersion`.
+ * trial: `tooFewTrials`; a trial without swings (its correlation undefined): `noDispersion`,
+ * except a cash-only trial (correlation 0 with every other trial). With fewer rows than pairs
+ * (T < M (M - 1) / 2) the average correlation is poorly estimated (the paper: "Estimating an
+ * average correlation is then pointless"), so N = M there, with `fewRows`.
  */
 export function effectiveTrials(
   excess: readonly (readonly number[])[],
@@ -115,9 +214,18 @@ export function effectiveTrials(
   checkMatrix(excess);
   const M = excess.length;
   if (M === 0) return noValue('tooFewTrials');
-  if (excess.some((x) => !(sampleSd(x) > DISPERSION_FLOOR))) return noValue('noDispersion');
+  if (excess.some(noSpread)) return noValue('noDispersion');
   const T = excess[0]!.length;
-  if (M === 1) return ok({ effective: 1, trials: 1, averageCorrelation: undefined, returns: T });
+  if (M === 1) {
+    return ok({
+      effective: 1,
+      trials: 1,
+      averageCorrelation: undefined,
+      returns: T,
+      fewRows: false,
+    });
+  }
+  const cash = excess.map(isCashOnly);
   const centered = excess.map((x) => {
     const m = mean(x);
     return x.map((v) => v - m);
@@ -127,16 +235,25 @@ export function effectiveTrials(
   let pairs = 0;
   for (let j = 0; j < M; j++) {
     for (let l = j + 1; l < M; l++) {
+      pairs++;
+      // A pair with a cash-only trial counts 0 ("Trials").
+      if (cash[j] || cash[l]) continue;
       let cov = 0;
       const a = centered[j]!;
       const b = centered[l]!;
       for (let i = 0; i < T; i++) cov += a[i]! * b[i]!;
       sum += Math.min(1, Math.max(-1, cov / (norms[j]! * norms[l]!)));
-      pairs++;
     }
   }
   const rho = Math.min(1, Math.max(0, sum / pairs));
-  return ok({ effective: rho + (1 - rho) * M, trials: M, averageCorrelation: rho, returns: T });
+  const fewRows = T < (M * (M - 1)) / 2;
+  return ok({
+    effective: fewRows ? M : rho + (1 - rho) * M,
+    trials: M,
+    averageCorrelation: rho,
+    returns: T,
+    fewRows,
+  });
 }
 
 /** Euler-Mascheroni constant. */
@@ -240,6 +357,9 @@ const sampleVariance = (x: readonly number[]) => {
 /**
  * The deflated Sharpe ratio of trial `selected` among the aligned trials (Bailey and Lopez de
  * Prado 2014), with N their effective number and V the sample variance of their daily Sharpes.
+ * With cash-only trials (Sharpe 0), V is the larger of the variance with and without their zeros
+ * (a larger V raises SR0, the conservative side; without them it needs 2 trials). A selected
+ * cash-only trial has no DSR (`noDispersion`: its skewness and kurtosis are 0 / 0).
  */
 export function deflatedSharpe(
   excess: readonly (readonly number[])[],
@@ -251,18 +371,24 @@ export function deflatedSharpe(
   }
   const x = excess[selected]!;
   if (x.length < MIN_RETURNS) return noValue('tooShort');
-  if (excess.some((t) => !(sampleSd(t) > DISPERSION_FLOOR))) return noValue('noDispersion');
+  if (excess.some(noSpread) || isCashOnly(x)) return noValue('noDispersion');
   const sharpes = excess.map(dailySharpe);
   const n = effectiveTrials(excess);
   if (!n.ok) return n;
   const effective = n.value.effective;
   const { skewness, kurtosis } = moments(x);
+  let variance = 0;
+  if (sharpes.length > 1) {
+    variance = sampleVariance(sharpes);
+    const others = sharpes.filter((_, j) => !isCashOnly(excess[j]!));
+    if (others.length > 1) variance = Math.max(variance, sampleVariance(others));
+  }
   return deflatedSharpeFromMoments({
     sharpe: sharpes[selected]!,
     returns: x.length,
     skewness,
     kurtosis,
-    trialSharpeVariance: sharpes.length > 1 ? sampleVariance(sharpes) : 0,
+    trialSharpeVariance: variance,
     effectiveTrials: effective,
   });
 }
@@ -297,7 +423,8 @@ function* combinations(n: number, k: number): Generator<number[]> {
 /**
  * Probability of backtest overfitting by combinatorially symmetric cross-validation (Bailey,
  * Borwein, Lopez de Prado and Zhu 2017), metric the daily Sharpe from block sums, mid-ranks and
- * the near-tie rule for ties.
+ * the near-tie rule for ties. A cash-only trial (over all its rows) has Sharpe 0 in every set,
+ * and a trial whose returns are all within DISPERSION_FLOOR of 0 in one set has Sharpe 0 there.
  */
 export function backtestOverfitting(
   excess: readonly (readonly number[])[],
@@ -314,24 +441,32 @@ export function backtestOverfitting(
   const b = Math.floor(T / S);
   if ((S / 2) * b < MIN_RETURNS) return noValue('tooShort');
   const dropped = T - S * b;
-  // s1[j][k], s2[j][k]: sums of trial j's returns and squares over block k, in row order.
+  const cash = excess.map(isCashOnly);
+  // s1[j][k], s2[j][k]: sums of trial j's returns and squares over block k, in row order;
+  // still[j][k]: every return of the block within DISPERSION_FLOOR of 0 (cash only there).
   const s1: number[][] = [];
   const s2: number[][] = [];
+  const still: boolean[][] = [];
   for (const x of excess) {
     const a: number[] = [];
     const q: number[] = [];
+    const z: boolean[] = [];
     for (let k = 0; k < S; k++) {
       let sum = 0;
       let squares = 0;
+      let flat = true;
       for (let i = dropped + k * b; i < dropped + (k + 1) * b; i++) {
         sum += x[i]!;
         squares += x[i]! * x[i]!;
+        if (Math.abs(x[i]!) > DISPERSION_FLOOR) flat = false;
       }
       a.push(sum);
       q.push(squares);
+      z.push(flat);
     }
     s1.push(a);
     s2.push(q);
+    still.push(z);
   }
   // The floor scales with the returns' size: for a constant return the subtraction leaves only
   // rounding, growing with the rows (about m x 1e-16 of S2 / m: 4e-13 at m = 4,000), which a
@@ -343,6 +478,13 @@ export function backtestOverfitting(
     const m = blocks.length * b;
     const out: number[] = [];
     for (let j = 0; j < M; j++) {
+      // Cash only over all rows, or over every block of this set (cash only there): Sharpe 0,
+      // before the variance floor (docs/analytics.md PBO step 2; D5 gives cash only M = 0, a
+      // choice: no value would drop the PBO of every strategy in cash through half the blocks).
+      if (cash[j] || blocks.every((k) => still[j]![k])) {
+        out.push(0);
+        continue;
+      }
       let S1 = 0;
       let S2 = 0;
       for (const k of blocks) {
@@ -390,10 +532,11 @@ export function backtestOverfitting(
   });
 }
 
+/** Each value carries the common dates it covers (`firstDate`, `lastDate`). */
 export interface Overfitting {
-  effectiveTrials: Statistic<EffectiveTrials>;
-  deflatedSharpe: Statistic<DeflatedSharpe>;
-  overfittingProbability: Statistic<BacktestOverfitting>;
+  effectiveTrials: Statistic<EffectiveTrials & DateSpan>;
+  deflatedSharpe: Statistic<DeflatedSharpe & DateSpan>;
+  overfittingProbability: Statistic<BacktestOverfitting & DateSpan>;
 }
 
 /** The overfitting statistics of trial `selected` among every trial tried. */
@@ -402,8 +545,9 @@ export function overfitting(
 ): Overfitting {
   // Caller errors throw before any no-value reason (docs/analytics.md "Caller errors and the
   // order of reasons"): a malformed series, `selected` outside 0..M-1 (so no trial throws), and
-  // partitions odd or below 2.
-  input.trials.forEach((t, j) => checkSeries(t, `trial ${j}`));
+  // partitions odd or below 2; a missing or malformed currency, or a trial or the cash return in
+  // another currency.
+  checkTrials(input);
   if (
     !Number.isInteger(input.selected) ||
     input.selected < 0 ||
@@ -416,20 +560,32 @@ export function overfitting(
     throw new Error('backtestOverfitting: the partitions are an even integer >= 2.');
   }
   // PBO compares at least 2 trials: fewer is `tooFewTrials` before any per-trial reason.
-  const pboTooFew =
-    input.trials.length < 2 ? noValue<BacktestOverfitting>('tooFewTrials') : undefined;
+  const pboTooFew = input.trials.length < 2 ? noValue<never>('tooFewTrials') : undefined;
   const aligned = alignTrials(input);
   if (!aligned.ok) {
+    const reason = noValue<never>(aligned.reason);
     return {
-      effectiveTrials: aligned,
-      deflatedSharpe: aligned,
-      overfittingProbability: pboTooFew ?? aligned,
+      effectiveTrials: reason,
+      deflatedSharpe: reason,
+      overfittingProbability: pboTooFew ?? reason,
     };
   }
-  const { excess } = aligned.value;
+  const { excess, dates, firstDate, lastDate } = aligned.value;
+  const dated = <T>(s: Statistic<T>): Statistic<T & DateSpan> =>
+    s.ok ? ok({ ...s.value, firstDate, lastDate }) : noValue(s.reason);
+  const pbo = backtestOverfitting(excess, partitions);
+  // PBO's rows start after the dropped oldest rows: its first date is a_(rowsDropped), the start
+  // of the first row used (row i runs from a_i to a_(i+1); dates[i] is a_(i+1)).
+  const pboDated: Statistic<BacktestOverfitting & DateSpan> = pbo.ok
+    ? ok({
+        ...pbo.value,
+        firstDate: pbo.value.rowsDropped === 0 ? firstDate : dates[pbo.value.rowsDropped - 1]!,
+        lastDate,
+      })
+    : noValue(pbo.reason);
   return {
-    effectiveTrials: effectiveTrials(excess),
-    deflatedSharpe: deflatedSharpe(excess, input.selected),
-    overfittingProbability: pboTooFew ?? backtestOverfitting(excess, partitions),
+    effectiveTrials: dated(effectiveTrials(excess)),
+    deflatedSharpe: dated(deflatedSharpe(excess, input.selected)),
+    overfittingProbability: pboTooFew ?? pboDated,
   };
 }

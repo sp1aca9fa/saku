@@ -56,22 +56,27 @@ const hold =
       return { date: x.date, equity: e };
     });
   };
+/** Every series in XYZ (the made-up base currency of these tests). */
+const xyz = (h: Record<string, readonly RawBar[]>, currency = 'XYZ') =>
+  Object.fromEntries(Object.entries(h).map(([k, bars]) => [k, { currency, bars }]));
 const varied = (count: number) =>
   Array.from({ length: count }, (_, i) => 1 + 0.001 * (((i * 7) % 11) - 5));
 
 const base = (over: Partial<GoalProjectionInput> = {}): GoalProjectionInput => ({
-  history: {
+  history: xyz({
     X: series(
       '2024-01-31',
       Array.from({ length: 300 }, () => 1.001),
     ),
-  },
+  }),
   future: days('2024-02-01', 30),
   run: hold('X'),
   initial: 1000,
   monthly: 0,
   goal: 1000,
+  afterTax: false,
   currency: 'XYZ',
+  rates: {},
   seed: 1,
   paths: 50,
   ...over,
@@ -122,10 +127,10 @@ describe('goal projection', () => {
 
   it('resamples the same days for every series, in the specified draw order', () => {
     const r = varied(400);
-    const history = {
+    const history = xyz({
       X: series('2024-01-31', r),
       Y: series('2024-01-31', r, 200),
-    };
+    });
     const seen: Record<string, RawBar[]>[] = [];
     const run = (bars: Record<string, RawBar[]>) => {
       seen.push(bars);
@@ -164,7 +169,12 @@ describe('goal projection', () => {
       return hold('X')(bars);
     };
     goalProjection(
-      base({ history: { X: history }, future: days(addDays(ds.at(-1)!, 1), 400), run, paths: 2 }),
+      base({
+        history: xyz({ X: history }),
+        future: days(addDays(ds.at(-1)!, 1), 400),
+        run,
+        paths: 2,
+      }),
     );
     for (const bars of seen) {
       const synthetic = bars.X!.slice(300);
@@ -186,12 +196,12 @@ describe('goal projection', () => {
     const y = series('2024-01-31', varied(300)).filter((_, i) => i !== 100);
     // Common dates: 300 (x's 301 less day 100); day 101's previous x bar is day 100, not the
     // previous common date, so it is left out: 299 - 1 = 298 sample days.
-    const p = v(goalProjection(base({ history: { X: x, Y: y } })));
+    const p = v(goalProjection(base({ history: xyz({ X: x, Y: y }) })));
     expect(p.sampleDays).toBe(298);
   });
 
   it('needs a year of sample days', () => {
-    const short = (n: number) => base({ history: { X: series('2024-01-31', varied(n)) } });
+    const short = (n: number) => base({ history: xyz({ X: series('2024-01-31', varied(n)) }) });
     expect(reason(goalProjection(short(251)))).toBe('tooShort');
     expect(reason(goalProjection(short(252)))).toBe('value');
     expect(reason(goalProjection({ ...short(400), sampleFrom: addDays('2024-01-31', -250) }))).toBe(
@@ -226,7 +236,7 @@ describe('goal projection', () => {
   });
 
   it('the same seed gives the same result; another seed other paths', () => {
-    const history = { X: series('2024-01-31', varied(400)) };
+    const history = xyz({ X: series('2024-01-31', varied(400)) });
     const a = v(goalProjection(base({ history, seed: 3, goal: 1010 })));
     const b = v(goalProjection(base({ history, seed: 3, goal: 1010 })));
     const c = v(goalProjection(base({ history, seed: 4, goal: 1010 })));
@@ -242,7 +252,7 @@ describe('goal projection', () => {
         e.date <= '2024-01-31' ? { ...e, equity: e.equity * (1 + last * 1e-9) } : e,
       );
     };
-    const history = { X: series('2024-01-31', varied(400)) };
+    const history = xyz({ X: series('2024-01-31', varied(400)) });
     expect(() => goalProjection(base({ history, run: peeking }))).toThrow('reads simulated bars');
     // A run whose history dates differ between paths is refused too.
     let calls = 0;
@@ -259,7 +269,7 @@ describe('goal projection', () => {
     // A next-open strategy whose decision at each date's close reads the NEXT bar: in X when
     // tomorrow's close is up. With next-day execution, the decision at h changes equity only
     // from h + 1, so the equity up to h is the same on every path.
-    const history = { X: series('2024-01-31', varied(400)) };
+    const history = xyz({ X: series('2024-01-31', varied(400)) });
     const leaky =
       (withDecision: boolean) =>
       (bars: Record<string, RawBar[]>): ProjectionPoint[] => {
@@ -298,12 +308,132 @@ describe('goal projection', () => {
     expect(() => goalProjection(base({ history, run: weights }))).toThrow('reads simulated bars');
   });
 
+  it('needs at least as many sample days as future sessions', () => {
+    // 300 sample days: a 300-session horizon is enough, 301 is not.
+    expect(reason(goalProjection(base({ future: days('2024-02-01', 300), paths: 2 })))).toBe(
+      'value',
+    );
+    expect(reason(goalProjection(base({ future: days('2024-02-01', 301), paths: 2 })))).toBe(
+      'tooShort',
+    );
+  });
+
+  it('every rate is checked on every sample day before any path; unknown is no value', () => {
+    let runs = 0;
+    const counted = (bars: Record<string, RawBar[]>) => {
+      runs++;
+      return hold('X')(bars);
+    };
+    const gap = addDays('2024-01-31', -200);
+    const rates = {
+      cash: (d: string) => (d === gap ? undefined : 0.0001),
+      deposit: () => 0.00005,
+    };
+    for (const seed of [1, 2, 3, 4294967295]) {
+      expect(reason(goalProjection(base({ run: counted, rates, seed })))).toBe('cashRateMissing');
+    }
+    expect(runs).toBe(0);
+    for (const bad of [Number.NaN, Infinity, '0.01']) {
+      const r = goalProjection(base({ rates: { cash: () => bad as never } }));
+      expect(reason(r)).toBe('cashRateMissing');
+    }
+    // A gap on a day that is not a sample day (before sampleFrom) is not read.
+    const old = addDays('2024-01-31', -400);
+    const history = xyz({ X: series('2024-01-31', varied(500)) });
+    const oldGap = { cash: (d: string) => (d === old ? undefined : 0.0001) };
+    expect(reason(goalProjection(base({ history, rates: oldGap })))).toBe('cashRateMissing');
+    expect(
+      reason(goalProjection(base({ history, rates: oldGap, sampleFrom: addDays(old, 1) }))),
+    ).toBe('value');
+    // A short sample is tooShort first; a dead start comes after the rate check, whatever the seed.
+    const short = xyz({ X: series('2024-01-31', varied(251)) });
+    expect(reason(goalProjection(base({ history: short, rates })))).toBe('tooShort');
+    const dead = (bars: Record<string, RawBar[]>) =>
+      hold('X')(bars).map((e) => ({ ...e, equity: 0 }));
+    expect(reason(goalProjection(base({ run: dead, rates })))).toBe('cashRateMissing');
+    expect(reason(goalProjection(base({ run: dead, rates: { cash: () => 0 } })))).toBe(
+      'equityNotPositive',
+    );
+  });
+
+  it('the run is told which past day each future session was drawn from', () => {
+    const history = xyz({ X: series('2024-01-31', varied(400)) });
+    const seen: (readonly string[])[] = [];
+    const run = (bars: Record<string, RawBar[]>, sampled: readonly string[]) => {
+      seen.push(sampled);
+      return hold('X')(bars);
+    };
+    goalProjection(base({ history, run, paths: 3, seed: 21, meanBlock: 4 }));
+    // Sample day i is history day i + 1 (the first bar has no previous bar).
+    const sampleDays = days(addDays('2024-01-31', -399), 400);
+    seen.forEach((sampled, p) => {
+      const draw = stationaryBootstrap(createRng(21, p), 400, 30, 4);
+      expect(sampled).toEqual(draw.map((i) => sampleDays[i]));
+    });
+  });
+
+  it("a run reading the sampled day's cash rate earns that rate, never the latest", () => {
+    // History flat; the cash rate is 0.001 on even days of the month, 0 on odd ones.
+    const history = xyz({
+      X: series(
+        '2024-01-31',
+        Array.from({ length: 300 }, () => 1),
+      ),
+    });
+    const cash = (d: string) => (Number(d.slice(8)) % 2 === 0 ? 0.001 : 0);
+    const run = (bars: Record<string, RawBar[]>, sampled: readonly string[]) => {
+      let e = 1;
+      return bars.X!.map((b) => {
+        const t = days('2024-02-01', 30).indexOf(b.date);
+        if (t >= 0) e *= 1 + cash(sampled[t]!);
+        return { date: b.date, equity: e };
+      });
+    };
+    const p = v(goalProjection(base({ history, run, rates: { cash }, paths: 5, seed: 8 })));
+    expect(p.endValues.p95).toBeGreaterThan(1000);
+    // The latest day (2024-01-31, odd) has rate 0: a run using it would end at exactly 1000.
+    expect(p.endValues.p95).not.toBe(1000);
+  });
+
+  it('FX-shaped series: a missing FX bar is not a sample day; synthetic bars keep the shape', () => {
+    // An FX rate as a series: divCash 0, splitFactor 1, closeIsSplitAdjusted true.
+    const fx = series('2024-01-31', varied(300)).map((b) => ({ ...b, closeIsSplitAdjusted: true }));
+    const gapped = fx.filter((_, i) => i !== 50);
+    const x = series('2024-01-31', varied(300));
+    const seen: Record<string, RawBar[]>[] = [];
+    const run = (bars: Record<string, RawBar[]>) => {
+      seen.push(bars);
+      return hold('X')(bars);
+    };
+    expect(
+      v(goalProjection(base({ history: xyz({ X: x, FX: gapped }), run, paths: 2 }))).sampleDays,
+    ).toBe(298);
+    for (const bars of seen) {
+      for (const b of bars.FX!.slice(-30)) {
+        expect(b).toMatchObject({ divCash: 0, splitFactor: 1, closeIsSplitAdjusted: true });
+      }
+    }
+  });
+
+  it('carries the afterTax label; it is required', () => {
+    expect(v(goalProjection(base({ afterTax: false }))).afterTax).toBe(false);
+    expect(v(goalProjection(base({ afterTax: true }))).afterTax).toBe(true);
+    for (const afterTax of [undefined, 0, 'false']) {
+      expect(() => goalProjection(base({ afterTax: afterTax as never }))).toThrow('afterTax');
+    }
+  });
+
   it('refuses malformed input', () => {
     const throws = (over: Partial<GoalProjectionInput>, message: string) =>
       expect(() => goalProjection(base(over))).toThrow(message);
-    throws({ history: {} }, 'no series');
+    throws({ history: xyz({}) }, 'no series');
     throws(
-      { history: { X: series('2024-01-31', varied(300)), Y: series('2024-01-30', varied(300)) } },
+      {
+        history: xyz({
+          X: series('2024-01-31', varied(300)),
+          Y: series('2024-01-30', varied(300)),
+        }),
+      },
       'same date',
     );
     throws({ future: [] }, 'no future');
@@ -317,9 +447,215 @@ describe('goal projection', () => {
     throws({ paths: 0 }, 'paths');
     throws({ meanBlock: 0.5 }, 'meanBlock');
     throws({ sampleFrom: '2024-13-01' }, 'sampleFrom');
+    throws({ rates: { cash: 0.01 as never } }, 'rate');
+    throws({ rates: null as never }, 'rates');
     const bad = series('2024-01-31', varied(300));
     bad[5] = { ...bad[5]!, close: 0 };
-    throws({ history: { X: bad } }, 'not positive');
+    throws({ history: xyz({ X: bad }) }, 'not positive');
     throws({ run: (bars) => hold('X')(bars).slice(0, -1) }, 'no finite equity');
+    throws({ paths: 4_294_967_297 }, 'paths');
+  });
+});
+
+describe('goal projection: rates, currency, FX', () => {
+  const throws = (over: Partial<GoalProjectionInput>, message: string) =>
+    expect(() => goalProjection(base(over))).toThrow(message);
+
+  it('rates is required; {} gives a value and an empty rateValues', () => {
+    throws({ rates: undefined as never }, 'rates is required');
+    throws({ rates: null as never }, 'rates is required');
+    throws({ rates: 'cash' as never }, 'rates is required');
+    const seen: unknown[] = [];
+    const run = (bars: Record<string, RawBar[]>, _: readonly string[], rv: object) => {
+      seen.push(rv);
+      return hold('X')(bars);
+    };
+    expect(goalProjection(base({ run, rates: {}, paths: 3 })).ok).toBe(true);
+    expect(seen).toEqual([{}, {}, {}]);
+  });
+
+  it("the run receives each rate's value for each drawn sample day, and nothing else", () => {
+    const history = xyz({ X: series('2024-01-31', varied(400)) });
+    // Distinct values per day, so a wrong day or a wrong rate shows.
+    const cash = (d: string) => Date.parse(d) / 1e15;
+    const deposit = (d: string) => -Date.parse(d) / 1e16;
+    const calls: { sampled: readonly string[]; rv: Readonly<Record<string, readonly number[]>> }[] =
+      [];
+    const run = (
+      bars: Record<string, RawBar[]>,
+      sampled: readonly string[],
+      rv: Readonly<Record<string, readonly number[]>>,
+    ) => {
+      calls.push({ sampled, rv });
+      return hold('X')(bars);
+    };
+    v(goalProjection(base({ history, run, rates: { cash, deposit }, paths: 4, seed: 12 })));
+    expect(calls).toHaveLength(4);
+    for (const { sampled, rv } of calls) {
+      expect(Object.keys(rv).sort()).toEqual(['cash', 'deposit']);
+      expect(rv.cash).toEqual(sampled.map(cash));
+      expect(rv.deposit).toEqual(sampled.map(deposit));
+      expect(rv.cash).toHaveLength(30);
+    }
+  });
+
+  it('the currency is one ISO 4217 code', () => {
+    for (const currency of [undefined, '', 'abc', 'AB', 'ABCD', 'AB1']) {
+      throws({ currency: currency as never }, 'currency');
+    }
+  });
+
+  it('equity <= 0 at h is no value only after every path ran: a later caller error throws', () => {
+    let calls = 0;
+    const dead = (bars: Record<string, RawBar[]>) =>
+      hold('X')(bars).map((e) => ({ ...e, equity: 0 }));
+    // Path 1 changes a past point: the look-ahead guard throws.
+    const breaking = (bars: Record<string, RawBar[]>) => {
+      calls++;
+      const out = dead(bars);
+      return calls === 2 ? out.map((e, i) => (i === 3 ? { ...e, equity: 0.5 } : e)) : out;
+    };
+    expect(() => goalProjection(base({ run: breaking, paths: 3 }))).toThrow('reads simulated bars');
+    // A session missing on a later path throws too.
+    calls = 0;
+    const missing = (bars: Record<string, RawBar[]>) => {
+      calls++;
+      return calls === 3 ? dead(bars).slice(0, -1) : dead(bars);
+    };
+    expect(() => goalProjection(base({ run: missing, paths: 3 }))).toThrow('no finite equity');
+    expect(reason(goalProjection(base({ run: dead, paths: 3 })))).toBe('equityNotPositive');
+  });
+
+  describe('FX', () => {
+    const x = series('2024-01-31', varied(300));
+    const rate = (b: RawBar): RawBar => ({ ...b, closeIsSplitAdjusted: true });
+    const fxBars = series('2024-01-31', varied(300), 150).map(rate);
+    const usd = { X: { currency: 'USD', bars: x }, FX: { currency: 'XYZ', bars: fxBars } };
+
+    it('a series in another currency with its FX series gives the same result as in the base', () => {
+      const run = hold('X');
+      const converted = v(goalProjection(base({ history: usd, fx: { USD: 'FX' }, run })));
+      const plain = v(goalProjection(base({ history: xyz({ X: x, FX: fxBars }), run })));
+      expect(converted).toEqual(plain);
+      // Every series in the base: no fx is needed.
+      expect(goalProjection(base({ history: xyz({ X: x }) })).ok).toBe(true);
+    });
+
+    it('a moving FX rate: converting each future session with its own FX bar equals a pre-converted series', () => {
+      // X in USD, close split-adjusted, a dividend every 40th bar; the FX rate (XYZ per USD)
+      // moves on its own pattern, on the same dates.
+      const xd = series('2024-01-31', varied(300)).map((b, i) => ({
+        ...b,
+        closeIsSplitAdjusted: true,
+        divCash: i > 0 && i % 40 === 0 ? 0.35 : 0,
+      }));
+      const moving = series(
+        '2024-01-31',
+        Array.from({ length: 300 }, (_, i) => 1 + 0.003 * (((i * 5) % 13) - 6)),
+        1.3,
+      ).map(rate);
+      // The same series priced in XYZ: every amount times that date's FX close.
+      const conv = xd.map((b, i) => {
+        const f = moving[i]!.close;
+        return {
+          ...b,
+          close: b.close * f,
+          open: b.open! * f,
+          high: b.high! * f,
+          low: b.low! * f,
+          divCash: b.divCash * f,
+        };
+      });
+      const atH = moving.at(-1)!;
+      /**
+       * Hold X's total return, in XYZ when `fxName` is given: e_t = e_(t-1) x (X_t close +
+       * X_t dividend) / X_(t-1) close x F_t / F_(t-1). `stale` converts every future session
+       * with the FX close at h instead (the error the FX rule forbids).
+       */
+      const holdIn =
+        (fxName?: string, stale = false) =>
+        (bars: Record<string, RawBar[]>): EquitySample[] => {
+          const b = bars.X!;
+          const F = fxName === undefined ? undefined : bars[fxName]!;
+          if (F !== undefined) expect(F.map((x) => x.date)).toEqual(b.map((x) => x.date));
+          const f = (i: number) =>
+            F === undefined ? 1 : stale && F[i]!.date > atH.date ? atH.close : F[i]!.close;
+          let e = 1;
+          return b.map((x, i) => {
+            if (i > 0) e *= ((x.close + x.divCash) / b[i - 1]!.close) * (f(i) / f(i - 1));
+            return { date: x.date, equity: e };
+          });
+        };
+      const history = {
+        X: { currency: 'USD', bars: xd },
+        FX: { currency: 'XYZ', bars: moving },
+      };
+      const common = { paths: 200, seed: 7, monthly: 50 };
+      const converting = v(
+        goalProjection(base({ ...common, history, fx: { USD: 'FX' }, run: holdIn('FX') })),
+      );
+      const pre = v(goalProjection(base({ ...common, history: xyz({ X: conv }), run: holdIn() })));
+      expect(converting.sampleDays).toBe(pre.sampleDays);
+      for (const q of ['p5', 'p25', 'p50', 'p75', 'p95'] as const) {
+        const a = converting.endValues[q];
+        const b = pre.endValues[q];
+        expect(Math.abs(a - b)).toBeLessThanOrEqual(1e-9 * Math.abs(b));
+      }
+      // Control: the FX close at h for every future session gives another answer.
+      const stale = v(
+        goalProjection(base({ ...common, history, fx: { USD: 'FX' }, run: holdIn('FX', true) })),
+      );
+      expect(Math.abs(stale.endValues.p50 - pre.endValues.p50)).toBeGreaterThan(
+        1e-6 * pre.endValues.p50,
+      );
+    });
+
+    it('refuses what the FX rules do not allow', () => {
+      const cases: [Partial<GoalProjectionInput>, string][] = [
+        [{ history: { X: { currency: 'usd', bars: x } } }, 'currency'],
+        [{ history: { X: x as never } }, 'currency, bars'],
+        [{ history: usd }, 'fx names no series'],
+        // Only an omitted fx means none: null is refused, even when every series is in the base.
+        [{ fx: null as never }, 'fx is an object'],
+        [{ history: usd, fx: null as never }, 'fx is an object'],
+        [{ history: usd, fx: { USD: 'FX', usd: 'FX' } }, 'currency'],
+        [{ history: usd, fx: { USD: 'FX', XYZ: 'X' } }, 'base currency'],
+        [{ history: usd, fx: { USD: 'NOPE' } }, 'not in history'],
+        [
+          {
+            history: { ...usd, FX: { currency: 'USD', bars: fxBars } },
+            fx: { USD: 'FX' },
+          },
+          'is in USD, not XYZ',
+        ],
+        [
+          {
+            history: { ...usd, Y: { currency: 'ABC', bars: x } },
+            fx: { USD: 'FX', ABC: 'FX' },
+          },
+          'two currencies',
+        ],
+      ];
+      for (const [over, message] of cases) throws(over, message);
+      const broken = (f: (b: RawBar) => RawBar) => ({
+        history: {
+          ...usd,
+          FX: { currency: 'XYZ', bars: fxBars.map((b, i) => (i === 7 ? f(b) : b)) },
+        },
+        fx: { USD: 'FX' },
+      });
+      throws(
+        broken((b) => ({ ...b, divCash: 0.1 })),
+        'dividend, a split',
+      );
+      throws(
+        broken((b) => ({ ...b, splitFactor: 2 })),
+        'dividend, a split',
+      );
+      throws(
+        broken((b) => ({ ...b, closeIsSplitAdjusted: false })),
+        'dividend, a split',
+      );
+    });
   });
 });

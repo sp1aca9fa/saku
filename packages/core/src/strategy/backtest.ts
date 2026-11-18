@@ -283,6 +283,11 @@ interface Book {
   switches(): number;
   /** Trades that converted between USD and CASH_BASE (fractional book only). */
   conversions?(): Conversions | undefined;
+  /**
+   * True once the equity reached 0 (fractional book only; docs/indicators.md "Synthetic
+   * leverage": a curve whose equity reaches 0 ends at 0 there): no later growth or trade.
+   */
+  ended?(): boolean;
 }
 
 /** A session's FX as a trade or a valuation reads it: a usable rate, or why there is none. */
@@ -301,7 +306,13 @@ type FxRead = { fx: number } | { reason: string };
  */
 function fractionalBook(
   costRate: number,
-  holdingReturn: (ticker: string, prev: TradingDate, date: TradingDate, segment: Segment) => number,
+  /** A holding's return over part of a session; null when the holding is worthless from that open. */
+  holdingReturn: (
+    ticker: string,
+    prev: TradingDate,
+    date: TradingDate,
+    segment: Segment,
+  ) => number | null,
   spreadRate?: number,
   base?: {
     /** The session's FX, or why it is not usable. */
@@ -320,6 +331,23 @@ function fractionalBook(
   let units: { usd: Record<string, number>; base: number } | undefined;
   /** A trade with CASH_BASE could not be priced: every later point is unknown. */
   let lost: { date: TradingDate; reason: string } | undefined;
+  /** The equity reached 0: the curve ends at 0 there (docs/indicators.md "Synthetic leverage"). */
+  let ended = false;
+  /**
+   * A holding's value after part of a session: a holding at 0 stays 0 (it is not grown, so no
+   * later return is read for it); a holding worthless from that open is 0.
+   */
+  const grown = (
+    amount: number,
+    ticker: string,
+    prev: TradingDate,
+    date: TradingDate,
+    segment: Segment,
+  ) => {
+    if (amount === 0) return 0;
+    const r = holdingReturn(ticker, prev, date, segment);
+    return r === null ? 0 : amount * growthOf(ticker, date, r);
+  };
 
   /** Pays the trade's costs on value `value` from `current` weights; the value after them. */
   const pay = (current: Record<string, number>, target: Record<string, number>, value: number) => {
@@ -344,12 +372,18 @@ function fractionalBook(
 
   return {
     grow(prev, date, segment) {
-      if (lost) return;
+      if (lost || ended) return;
       if (units) {
         for (const t of Object.keys(units.usd)) {
-          units.usd[t] = units.usd[t]! * growthOf(t, date, holdingReturn(t, prev, date, segment));
+          units.usd[t] = grown(units.usd[t]!, t, prev, date, segment);
         }
         units.base *= base!.growth(prev, date, segment);
+        if (units.base === 0 && Object.values(units.usd).every((v) => v === 0)) {
+          units = undefined;
+          equity = 0;
+          weights = {};
+          ended = true;
+        }
         return;
       }
       const entries = Object.entries(weights);
@@ -357,13 +391,21 @@ function fractionalBook(
       let total = 0;
       const next: Record<string, number> = {};
       for (const [ticker, w] of entries) {
-        next[ticker] = w * growthOf(ticker, date, holdingReturn(ticker, prev, date, segment));
+        next[ticker] = grown(w, ticker, prev, date, segment);
         total += next[ticker];
+      }
+      if (total === 0) {
+        // Every holding is worthless: the curve ends at 0 here.
+        equity = 0;
+        weights = {};
+        ended = true;
+        return;
       }
       equity *= total;
       weights = Object.fromEntries(Object.entries(next).map(([t, v]) => [t, v / total]));
     },
     trade(to, date) {
+      if (ended) return;
       const entered = units !== undefined || Object.keys(weights).length > 0;
       const target = targetWeights(to);
       if (lost) {
@@ -433,6 +475,7 @@ function fractionalBook(
     },
     costs: () => costs,
     switches: () => switches,
+    ended: () => ended,
     conversions: () =>
       converted > 0
         ? { count: converted, fxSpreadCosts: spreadCosts, tax: 'not_applied' as const }
@@ -819,9 +862,9 @@ export function backtest(input: BacktestInput): BacktestResult {
     return growth;
   };
   // One covered day of a holding (requirements 05: synthetic leverage is daily): L x the base's
-  // return that day, minus (L - 1) x that day's cash rate / 100 / 252 and E / 100 / 252. Today's
-  // behavior: no -100% floor (a growth at or below 0 fails the run) and the intraday part applies
-  // L to its own base return; the planned rules are in docs/indicators.md "Synthetic leverage".
+  // return that day, minus (L - 1) x that day's cash rate / 100 / 252 and E / 100 / 252. Not built
+  // yet: the -100% floor (a day whose growth is at or below 0 fails the run, except the open value
+  // under `next_open`, which is 0; docs/indicators.md "Synthetic leverage").
   const dayReturn = (
     ticker: string,
     t: ReturnType<typeof parseTicker>,
@@ -833,21 +876,72 @@ export function backtest(input: BacktestInput): BacktestResult {
     return lr - financing - t.expensePct / 100 / 252;
   };
   /**
+   * A synthetic ticker's value at the open of `date` per 1 at the close before, and at the close
+   * (docs/indicators.md "Synthetic leverage", with `next_open` a daily-reset fund): 1 + the daily
+   * formula on the night's base return (the base's previous bar's close to this open, with the
+   * ex-date dividend and split), and on the session's close-to-close base return. The previous
+   * bar is the base's last stored bar before `date`, whatever session it is on (a ticker bought
+   * at this open need not have a bar on the session before; a held one is checked by `span`).
+   */
+  const syntheticSession = (
+    ticker: string,
+    t: ReturnType<typeof parseTicker>,
+    date: TradingDate,
+  ) => {
+    const [list, i] = positionOf(t.base, date);
+    if (i === undefined) throw new Error(`${t.base} has no bar on ${date}.`);
+    if (i === 0) {
+      throw new Error(`${t.base} has no bar before ${date}: ${ticker}'s night move is unknown.`);
+    }
+    const last = list[i - 1]!;
+    const bar = list[i]!;
+    // An open of 0, below 0 or not a number is bad data, never a fund worth 0 (fault, not floor).
+    if (bar.open === undefined || !Number.isFinite(bar.open) || !(bar.open > 0)) {
+      throw new Error(`${t.base} has no usable open on ${date}.`);
+    }
+    return {
+      open: 1 + dayReturn(ticker, t, assetReturn(last, bar, 'overnight', t.base), date),
+      close: 1 + dayReturn(ticker, t, assetReturn(last, bar, 'day', t.base), date),
+    };
+  };
+  /** An open value at or below 0 (`next_open`): the holding is 0 from that open. */
+  const deadAtOpen = (ticker: string, t: ReturnType<typeof parseTicker>, date: TradingDate) =>
+    syntheticSession(ticker, t, date).open <= 0;
+  /** A ticker with parameters (`X?L=3`): synthetic, built from its base's returns. */
+  const isSynthetic = (ticker: string, t: ReturnType<typeof parseTicker>) => ticker !== t.base;
+  /**
    * A holding's return over part of the session `date`, `prev` the session before. Without a
    * gap, one day as before (to the bit); over a gap, the covered days compound in date order,
    * each with its own rate; a ticker without a bar on a covered day has a 0 return there.
+   *
+   * Split at the open (`next_open`, docs/indicators.md "Synthetic leverage"): a synthetic
+   * ticker's night is its value at the open (Vo) less 1, its day (close value) / Vo - 1, so the
+   * session compounds exactly to the daily formula. A Vo at or below 0 is 0 (null: the book
+   * holds it at 0 from then on), on every `next_open` session, traded or not: from the overnight
+   * part, from a whole session without a trade (its open is checked first), and for a holding
+   * bought at that open (testfol's -100% floor semantics: no failure, the rest continues). A
+   * plain ticker keeps open-to-close for the day part.
    */
   const holdingReturn = (
     ticker: string,
     prev: TradingDate,
     date: TradingDate,
     segment: Segment,
-  ): number => {
+  ): number | null => {
     if (segment === 'intraday') {
       if (isCash(ticker)) return 0;
       const t = parseTicker(ticker);
-      const bar = barOn(t.base, date);
-      return t.leverage * assetReturn(bar, bar, 'intraday', t.base);
+      if (!isSynthetic(ticker, t)) {
+        const bar = barOn(t.base, date);
+        return assetReturn(bar, bar, 'intraday', t.base);
+      }
+      const v = syntheticSession(ticker, t, date);
+      if (!Number.isFinite(v.open)) {
+        throw new Error(`${ticker} is worth ${v.open} at the open of ${date}: not a number.`);
+      }
+      // Bought at an open where it is worth 0 or less: 0 from that open.
+      if (v.open <= 0) return null;
+      return v.close / v.open - 1;
     }
     const days = covered(prev, date);
     if (ticker === CASH_USD) {
@@ -866,10 +960,21 @@ export function backtest(input: BacktestInput): BacktestResult {
     }
     const t = parseTicker(ticker);
     const s = span(t.base, prev, date);
+    // The session's open (synthetic, `next_open`): an open value at or below 0 is 0. In the
+    // overnight part the night's return is that open value less 1; a whole session without a
+    // trade checks its open value first, after the covered days before it.
+    const openCheck = segment === 'day' && strategy.execution === 'next_open';
+    const worthless = (d: TradingDate, r: number) =>
+      d === date &&
+      isSynthetic(ticker, t) &&
+      (segment === 'overnight'
+        ? Number.isFinite(r) && 1 + r <= 0
+        : openCheck && deadAtOpen(ticker, t, date));
     if (days.length === 1) {
       if (s.gap.length > 0)
         throw new Error(`${t.base} has a bar on no covered day before ${date}.`);
-      return dayReturn(ticker, t, assetReturn(s.base, s.bar, segment, t.base), date);
+      const r = dayReturn(ticker, t, assetReturn(s.base, s.bar, segment, t.base), date);
+      return worthless(date, r) ? null : r;
     }
     let growth = 1;
     let last = s.base;
@@ -881,7 +986,9 @@ export function backtest(input: BacktestInput): BacktestResult {
         r = totalReturn(last, s.gap[g]!);
         last = s.gap[g++]!;
       }
-      growth *= growthOf(ticker, d, dayReturn(ticker, t, r, d));
+      const dr = dayReturn(ticker, t, r, d);
+      if (worthless(d, dr)) return null;
+      growth *= growthOf(ticker, d, dr);
     }
     if (g !== s.gap.length)
       throw new Error(`${t.base} has a bar on no covered day before ${date}.`);
@@ -961,18 +1068,26 @@ export function backtest(input: BacktestInput): BacktestResult {
   let held: Holding[] | undefined;
   days.forEach((day, i) => {
     let traded = false;
+    // A curve whose equity reached 0 ends at 0 there: one point per session, no trade.
+    if (book.ended?.()) {
+      pushPoint(day.date, day.decided, false);
+      return;
+    }
     if (i > 0) {
       const prev = days[i - 1]!.date;
       if (strategy.execution === 'next_open' && pending) {
         book.grow(prev, day.date, 'overnight');
-        book.trade(pending, day.date, 'open');
-        held = pending;
-        pending = undefined;
-        traded = true;
-        book.grow(prev, day.date, 'intraday');
+        // Worthless at the open: nothing is left to trade.
+        if (!book.ended?.()) {
+          book.trade(pending, day.date, 'open');
+          held = pending;
+          pending = undefined;
+          traded = true;
+          book.grow(prev, day.date, 'intraday');
+        }
       } else {
         book.grow(prev, day.date, 'day');
-        if (strategy.execution === 'next_close' && pending) {
+        if (strategy.execution === 'next_close' && pending && !book.ended?.()) {
           book.trade(pending, day.date, 'close');
           held = pending;
           pending = undefined;
@@ -1060,10 +1175,20 @@ export function pricedPoints(points: readonly EquityPoint[]): PricedPoint[] {
   return points as PricedPoint[];
 }
 
-/** Compound annual growth over calendar time, and the deepest fall from a previous peak. */
-export function summary(points: EquityPoint[]): { cagr: number; maxDrawdown: number } {
+/**
+ * Compound annual growth over calendar time, and the deepest fall from a previous peak. With
+ * fewer than 2 priced points, or on a wiped-out curve (a point's equity at or below 0), neither
+ * is known: undefined, never 0 and never -100% (docs/analytics.md: no number for input too short
+ * to give one; item 13: a wiped-out curve gives no metric).
+ */
+export function summary(points: EquityPoint[]): {
+  cagr: number | undefined;
+  maxDrawdown: number | undefined;
+} {
   const known = pricedPoints(points);
-  if (known.length < 2) return { cagr: 0, maxDrawdown: 0 };
+  if (known.length < 2 || known.some((p) => !(p.equity > 0))) {
+    return { cagr: undefined, maxDrawdown: undefined };
+  }
   const first = known[0]!;
   const last = known.at(-1)!;
   const years = (Date.parse(last.date) - Date.parse(first.date)) / (365.25 * 86_400_000);

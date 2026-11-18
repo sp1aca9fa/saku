@@ -9,6 +9,6 @@ All computed locally from verified data, each with documented formula, parameter
 
 ## Numeric rules
 - float64 for prices, returns and indicators; decimal.js for money, tax and quotas.
-- **Near-ties:** when a compared value is within 1e-9 (relative) of the bound it would cross (the reference, or a tolerance band's edge), the comparison is a tie and the previous state is kept. Against a bound of exactly 0 (a reference of 0, or a points band ending at 0) a relative rule cannot apply (1e-9 of 0 is 0), so there a value within 1e-9 percentage points of 0 (absolute: |value| <= 1e-9 in the percent indicators' unit) is a tie and keeps the previous state (owner, C27; not built yet: today only the relative rule is applied). Core and reference implementations apply the same rule; tie days are logged and are not treated as mismatches.
+- **Near-ties:** when a compared value is within 1e-9 (relative) of the bound it would cross (the reference, or a tolerance band's edge), the comparison is a tie and the previous state is kept. Against a bound of exactly 0 (a reference of 0, or a points band ending at 0) a relative rule cannot apply (1e-9 of 0 is 0), so there a value within 1e-9 percentage points of 0 (absolute: |value| <= 1e-9 in the percent indicators' unit) is a tie and keeps the previous state (owner, C27). Core and reference implementations apply the same rule; tie days are logged and are not treated as mismatches.
 - Annualization uses 252 trading days.
 

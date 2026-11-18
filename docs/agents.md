@@ -44,7 +44,7 @@ Paths (a changed file here makes the change Tier 2):
 - Stored data never overwritten without the revision log; forward records append-only and
   hash-chained; checks never loosened, tolerances never tuned.
 - float64 for analytics, decimal.js for money, tax and quotas; money carries its currency.
-- Near-ties as requirements 06 sets them: within 1e-9 relative of the bound keeps the previous state. Against a bound of exactly 0, |value| <= 1e-9 in the percent indicators' unit (percentage points) is a tie; this is not built yet, only the relative rule runs today. On a comparison's first valid day a tie with the reference is false (`docs/indicators.md`). Metric comparisons follow their own docs.
+- Near-ties as requirements 06 sets them: within 1e-9 relative of the bound keeps the previous state. Against a bound of exactly 0, |value| <= 1e-9 in the percent indicators' unit (percentage points) is a tie. On a comparison's first valid day a tie with the reference is false (`docs/indicators.md`). Metric comparisons follow their own docs.
 - Fault cases for every new data path.
 
 ## Owner decides

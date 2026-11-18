@@ -436,7 +436,18 @@ export async function parity(
         omittedCostsAsZero: true,
       });
       const s = summary(run.points);
-      const stats = compareStats({ ...s, switches: run.switches }, c.stats);
+      // Fewer than 2 priced points, or a wiped-out curve, give no CAGR or drawdown (never 0):
+      // nothing to compare.
+      if (s.cagr === undefined || s.maxDrawdown === undefined) {
+        refuse(
+          `no CAGR or drawdown from ${start} to ${end} (fewer than two priced points, or the curve is wiped out)`,
+        );
+        continue;
+      }
+      const stats = compareStats(
+        { cagr: s.cagr, maxDrawdown: s.maxDrawdown, switches: run.switches },
+        c.stats,
+      );
       const red = stats.some((x) => !x.within);
       const deviation = Math.max(...stats.map((x) => Math.abs(x.difference) / x.tolerance));
       const yellow = health.filter((h) => h.yellow.length > 0);

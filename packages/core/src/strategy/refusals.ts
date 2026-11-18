@@ -88,6 +88,7 @@ import {
   PRICE_LEVELS,
   type Strategy,
   comparisonsOf,
+  valueKey,
 } from './schema';
 
 /** The account type every tax regime defines (requirements 05 "Account type"). */
@@ -135,17 +136,6 @@ const isPercent = (o: Operand): o is Indicator =>
 /** Total return only when written as true; an omitted value reads the plain price (schema). */
 const readsTotalReturn = (o: Indicator) => o.totalReturn === true;
 const lengthOf = (o: Indicator): number | undefined => ('length' in o ? o.length : undefined);
-
-/**
- * What an operand reads, as one key: two operands with the same key have the same value on every
- * day. An omitted `totalReturn` reads the plain price and an omitted volatility method `close`
- * (schema), so they key as written out.
- */
-function valueKey(o: Operand): string {
-  if (isLevel(o)) return JSON.stringify(['level', o.threshold]);
-  const method = o.indicator === 'volatility' ? ('method' in o && o.method) || 'close' : null;
-  return JSON.stringify([o.indicator, o.ticker, readsTotalReturn(o), lengthOf(o) ?? null, method]);
-}
 
 /** Each comparison of the strategy with its path (a compare signal, or an ensemble's members). */
 function comparisonsWithPaths(s: Strategy): { c: Comparison; path: (string | number)[] }[] {
