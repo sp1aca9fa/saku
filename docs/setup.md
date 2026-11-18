@@ -175,7 +175,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now saku-weekly.timer
 time): the audit report of the previous month (`pnpm monthly`): its trading days by grade with
 the reasons, revisions and re-adjustments, quota use per provider, the forward records' chain
 verified, failed runs and stand-ins. It is stored in the activity log and, after the A1 gate, its
-short form goes to the admin channels once. The timer also fires on the 2nd and 3rd; those runs
+short form goes to the admin channels once. The timer also fires on the 2nd and 3rd (through the 7th once built); those runs
 only retry a month that is not done (another job held the lock, an alert was not delivered, no
 daily run had yet graded the month's last trading day) and
 change nothing otherwise. Set the server's time zone to the install's (`pnpm settings set

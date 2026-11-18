@@ -167,7 +167,7 @@ of two things happens. List them on the server with `pnpm sources closed-event l
 
 The run did not complete (a source down, an alert not delivered, a backup failed). No stamp is
 written and no heartbeat sent, so the next hourly check runs again. Several missed days are
-covered by the next daily run's 10-session window; `pnpm weekly` refetches the full history.
+covered by the next daily run's 11-session window (the latest final session and the 10 before it); `pnpm weekly` refetches the full history.
 Look at `journalctl -u saku-daily` and the run's error in `pnpm health` (the header names the
 latest run). To run now: `pnpm daily --force`. When a delivery channel is broken the run stays
 incomplete: `pnpm channel test <id> --user <name>`, or `pnpm channel disable`.

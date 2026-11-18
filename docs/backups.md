@@ -56,22 +56,43 @@ ops/copy-backups.sh install <server> [folder]    # Windows, from WSL: register t
 
 Restoring only ever writes a new database file; it never overwrites an existing one.
 
+Restore the newest backup that passes the integrity check. An older one loses every forward entry
+recorded after it. The next runs then record those days again from data known later, which is not
+what was signaled (not built yet: a daily run records no day before its window, the latest final
+session and the 10 before it; today it records such a day as a red safe-state day unless its bars
+were fetched again first, so a gap over 10 sessions takes `pnpm bootstrap` before the daily run).
+`pnpm strategy verify` still passes today, because the restored copy holds its own chain and
+anchors (once its anchor-time check is built, it reports the days recorded again as not
+timestamped in time).
+
 ```bash
-# Stop the timers first so no job runs during the restore.
-sudo systemctl stop saku-daily.timer saku-weekly.timer
-pnpm restore ~/saku-backups/saku-2026-01-15.db.gz /path/to/new-saku.db
+# Stop every Saku timer (daily, weekly, monthly, update) and wait for a running job; nothing is powered off.
+sudo ops/safe-shutdown.sh --no-poweroff
+# Move the broken database aside first (see below), then:
+pnpm restore ~/saku-backups/saku-2026-01-15.db.gz
 ```
 
-Without a target, `pnpm restore <file>` writes to the configured database, which must not exist:
-move the broken one aside first (never delete it before the restored copy works). The restored
-file is checked with SQLite's integrity check. Then:
+`pnpm restore <file>` writes to the configured database (`DATABASE_URL`, else `saku.db` in the
+data folder), which must not exist: move the broken one aside first, together with any `-wal`,
+`-shm` or `-journal` file beside it (never delete them before the restored copy works).
+`pnpm restore <file> <target>` writes to another path instead; the commands below read the
+configured database, so point `DATABASE_URL` at that path before running them. The restored file
+is checked with SQLite's integrity check. Then:
 
 ```bash
 pnpm db:migrate        # brings an older backup up to the current schema
 pnpm health            # the last graded days are there
-sudo systemctl start saku-daily.timer saku-weekly.timer
+pnpm strategy verify   # every chain and anchor
+pnpm bootstrap         # only when the backup is more than 10 sessions old: refetches the gap
+pnpm daily --force     # refetches the window and redoes the latest day now (its stamp lives outside the database)
+# then the timer start command that ops/safe-shutdown.sh --no-poweroff printed
 ```
 
-Days after the backup are fetched again by the next runs (the daily run covers the latest final session and the 10 before it; run
-`pnpm bootstrap` to refill a longer gap). Forward records are append-only and hash-chained:
-`pnpm strategy verify` recomputes every chain after a restore.
+Do not run `pnpm daily --force` in the hour before an open re-check's deadline (`docs/running.md`,
+"Red re-check runs"): it would be that re-check's last check.
+
+The daily backup is taken before its run is marked finished, so a restored copy shows that run as
+unfinished. The keep-alive is held back and `pnpm spike` counts no complete run for that day until
+`pnpm daily --force` reruns it (not built yet: the next run marks such a row interrupted).
+Forward records are append-only and hash-chained: `pnpm strategy verify` recomputes every chain
+after a restore.
