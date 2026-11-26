@@ -1,2 +1,5 @@
 # Migrations are hashed (packages/db/migrations.sha256): keep LF line endings.
 *.sql text eol=lf
+
+# Replay fixtures are hashed (their sha256 is pinned in the tests): keep LF line endings.
+packages/core/src/strategy/fixtures/*.json text eol=lf
