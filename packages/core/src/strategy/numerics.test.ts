@@ -39,7 +39,7 @@ describe('near-tie at a bound of 0 (C27), through evaluate', () => {
       {
         id: 'R',
         type: 'compare',
-        left: { indicator: 'return', ticker: 'X', length: 1 },
+        left: { indicator: 'return', ticker: 'X', length: 1, totalReturn: false },
         op: '>',
         right: { threshold: 0 },
       },
@@ -104,7 +104,7 @@ describe('ensemble: the count against N, exact (testfol "At least N")', () => {
 
   it('evaluate: 5 of 6 members at 0.8333333333333334 is true; the share stays 5 / 6', () => {
     const member = (level: number) => ({
-      left: { indicator: 'return', ticker: 'X', length: 1 },
+      left: { indicator: 'return', ticker: 'X', length: 1, totalReturn: false },
       op: '>',
       right: { threshold: level },
     });
@@ -185,7 +185,7 @@ describe('price, sma and close volatility: no value from a non-positive or non-f
 
   const sig = (left: object, right: object) =>
     withSignals([{ id: 'S', type: 'compare', left, op: '>', right }]);
-  const x = (o: object) => ({ ticker: 'X', ...o });
+  const x = (o: object) => ({ ticker: 'X', totalReturn: false, ...o });
 
   it('whyUndecided names the indicator and the day of the bad value', () => {
     const s = sig(x({ indicator: 'price' }), x({ indicator: 'sma', length: 2 }));

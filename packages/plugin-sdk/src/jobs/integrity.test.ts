@@ -345,9 +345,9 @@ describe('integrity (layer E)', () => {
           {
             id: 'A',
             type: 'compare',
-            left: { indicator: 'price', ticker: 'AAA' },
+            left: { indicator: 'price', ticker: 'AAA', totalReturn: false },
             op: '>',
-            right: { indicator: 'sma', ticker: 'AAA', length: 20 },
+            right: { indicator: 'sma', ticker: 'AAA', length: 20, totalReturn: false },
           },
         ],
         allocations: [
@@ -455,7 +455,13 @@ describe('integrity (layer E)', () => {
           {
             id: 'A',
             type: 'compare',
-            left: { indicator: 'volatility', method: 'parkinson', ticker: 'AAA', length: 1 },
+            left: {
+              indicator: 'volatility',
+              method: 'parkinson',
+              ticker: 'AAA',
+              length: 1,
+              totalReturn: false,
+            },
             op: '<',
             right: { threshold: 1e6 },
           },

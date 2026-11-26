@@ -38,7 +38,7 @@ const withSignals = (signals: Signals): RefStrategy => ({
     { name: 'Off', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
   ],
 });
-const ret1 = { indicator: 'return', ticker: 'X', length: 1 } as const;
+const ret1 = { indicator: 'return', ticker: 'X', length: 1, totalReturn: false } as const;
 
 describe('reference: near-tie at a bound of 0 (C27)', () => {
   it('within 1e-9 points of 0 keeps the state; beyond it the state follows', () => {
@@ -125,9 +125,9 @@ describe('reference: price, sma and close volatility on a bad value', () => {
       {
         id: 'P',
         type: 'compare',
-        left: { indicator: 'price', ticker: 'X' },
+        left: { indicator: 'price', ticker: 'X', totalReturn: false },
         op: '>',
-        right: { indicator: 'sma', ticker: 'X', length: 2 },
+        right: { indicator: 'sma', ticker: 'X', length: 2, totalReturn: false },
       },
     ] as Signals);
     const days = refEvaluate(s, { X: mk([10, 11, 12, 0, 13, 14]) });

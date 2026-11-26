@@ -103,9 +103,9 @@ async function setup(gate = true) {
         {
           id: 'A',
           type: 'compare',
-          left: { indicator: 'price', ticker: 'AAA' },
+          left: { indicator: 'price', ticker: 'AAA', totalReturn: false },
           op: '>',
-          right: { indicator: 'sma', ticker: 'AAA', length: 3 },
+          right: { indicator: 'sma', ticker: 'AAA', length: 3, totalReturn: false },
         },
       ],
       allocations: [
@@ -606,9 +606,9 @@ describe('a weekly run whose recompute cannot evaluate a version', () => {
           {
             id: 'A',
             type: 'compare',
-            left: { indicator: 'price', ticker: 'ZZZ' },
+            left: { indicator: 'price', ticker: 'ZZZ', totalReturn: false },
             op: '>',
-            right: { indicator: 'sma', ticker: 'ZZZ', length: 3 },
+            right: { indicator: 'sma', ticker: 'ZZZ', length: 3, totalReturn: false },
           },
         ],
         allocations: [
@@ -777,7 +777,7 @@ describe('a stand-in the primary later corrects', () => {
           {
             id: 'V',
             type: 'compare',
-            left: { indicator: 'volatility', ticker: 'AAA', length: 2 },
+            left: { indicator: 'volatility', ticker: 'AAA', length: 2, totalReturn: false },
             op: '<',
             right: { threshold: 0.005 },
           },
@@ -859,7 +859,7 @@ describe('a stand-in the primary later corrects', () => {
           {
             id: 'V',
             type: 'compare',
-            left: { indicator: 'volatility', ticker: 'AAA', length: 2 },
+            left: { indicator: 'volatility', ticker: 'AAA', length: 2, totalReturn: false },
             op: '<',
             right: { threshold: 0.005 },
           },
@@ -1088,7 +1088,7 @@ describe('a stand-in the primary later corrects', () => {
             {
               id: 'V',
               type: 'compare',
-              left: { indicator: 'volatility', ticker: 'AAA', length: 2 },
+              left: { indicator: 'volatility', ticker: 'AAA', length: 2, totalReturn: false },
               op: '<',
               right: { threshold: 0.005 },
             },

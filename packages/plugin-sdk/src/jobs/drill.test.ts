@@ -80,9 +80,9 @@ const strategy = {
     {
       id: 'A',
       type: 'compare',
-      left: { indicator: 'price', ticker: 'SPY' },
+      left: { indicator: 'price', ticker: 'SPY', totalReturn: false },
       op: '>',
-      right: { indicator: 'sma', ticker: 'SPY', length: 3 },
+      right: { indicator: 'sma', ticker: 'SPY', length: 3, totalReturn: false },
     },
   ],
   allocations: [

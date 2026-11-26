@@ -206,9 +206,9 @@ const strategy = {
     {
       id: 'A',
       type: 'compare',
-      left: { indicator: 'price', ticker: 'AAA' },
+      left: { indicator: 'price', ticker: 'AAA', totalReturn: false },
       op: '>',
-      right: { indicator: 'sma', ticker: 'AAA', length: 2 },
+      right: { indicator: 'sma', ticker: 'AAA', length: 2, totalReturn: false },
     },
   ],
   allocations: [

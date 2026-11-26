@@ -26,9 +26,9 @@ const strategy = Strategy.parse({
     {
       id: 'A',
       type: 'compare',
-      left: { indicator: 'price', ticker: 'X' },
+      left: { indicator: 'price', ticker: 'X', totalReturn: false },
       op: '>',
-      right: { indicator: 'sma', ticker: 'X', length: 3 },
+      right: { indicator: 'sma', ticker: 'X', length: 3, totalReturn: false },
     },
   ],
   allocations: [
@@ -150,9 +150,9 @@ describe('forwardDecision', () => {
         {
           id: 'A',
           type: 'compare',
-          left: { indicator: 'price', ticker: 'X' },
+          left: { indicator: 'price', ticker: 'X', totalReturn: false },
           op: '>',
-          right: { indicator: 'price', ticker: 'Y' },
+          right: { indicator: 'price', ticker: 'Y', totalReturn: false },
         },
       ],
     });
@@ -300,9 +300,9 @@ describe('forwardDecision', () => {
         {
           id: 'A',
           type: 'compare',
-          left: { indicator: 'price', ticker: 'X' },
+          left: { indicator: 'price', ticker: 'X', totalReturn: false },
           op: '>',
-          right: { indicator: 'sma', ticker: 'X', length: 5 },
+          right: { indicator: 'sma', ticker: 'X', length: 5, totalReturn: false },
         },
       ],
     });
@@ -338,7 +338,7 @@ describe('forwardDecision', () => {
     // Volatility of 3 returns on day 4 reads the closes of days 1-4: calm on day 3, not on day 4.
     const vol = one({
       type: 'compare',
-      left: { indicator: 'volatility', ticker: 'X', length: 3 },
+      left: { indicator: 'volatility', ticker: 'X', length: 3, totalReturn: false },
       op: '<',
       right: { threshold: 100 },
     });
@@ -404,7 +404,7 @@ describe('forwardDecision', () => {
     // first day, then kept); day 3's stand-in close 103 returns 3, on.
     const pts = one({
       type: 'compare',
-      left: { indicator: 'return', ticker: 'X', length: 1 },
+      left: { indicator: 'return', ticker: 'X', length: 1, totalReturn: false },
       op: '>',
       right: { threshold: 0 },
       tolerancePct: 2,

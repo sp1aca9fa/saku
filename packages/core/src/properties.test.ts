@@ -171,15 +171,15 @@ describe('evaluate: incremental equals full', () => {
         {
           id: 'trend',
           type: 'compare',
-          left: { indicator: 'price', ticker: 'AAA' },
+          left: { indicator: 'price', ticker: 'AAA', totalReturn: false },
           op: '>',
-          right: { indicator: 'sma', ticker: 'AAA', length: p.smaLength },
+          right: { indicator: 'sma', ticker: 'AAA', length: p.smaLength, totalReturn: false },
           tolerancePct: p.tolerancePct,
         },
         {
           id: 'calm',
           type: 'compare',
-          left: { indicator: 'volatility', ticker: 'AAA', length: p.volLength },
+          left: { indicator: 'volatility', ticker: 'AAA', length: p.volLength, totalReturn: false },
           op: '<',
           right: { threshold: p.volThreshold },
         },

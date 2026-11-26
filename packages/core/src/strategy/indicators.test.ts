@@ -267,7 +267,7 @@ describe('B1 operands in a strategy', () => {
     evaluate(s, { X: list }).map((d) => [d.date, d.signals.A]);
 
   it('evaluates each operand from its first defined day, with the hand-computed values', () => {
-    const x = (o: object) => ({ ticker: 'X', ...o });
+    const x = (o: object) => ({ ticker: 'X', totalReturn: false, ...o });
     // EMA(3) = 10.5, 11.25, 11.375, 12.1875 against the price 10.5, 12, 11.5, 13.
     expect(
       states(
@@ -327,21 +327,31 @@ describe('B1 operands in a strategy', () => {
     const list = bars();
     delete list[4]!.high;
     const s = Strategy.parse(
-      oneSignal({ indicator: 'volatility', method: 'garman_klass', ticker: 'X', length: 2 }, '<', {
-        threshold: 100,
-      }),
+      oneSignal(
+        {
+          indicator: 'volatility',
+          method: 'garman_klass',
+          ticker: 'X',
+          length: 2,
+          totalReturn: false,
+        },
+        '<',
+        { threshold: 100 },
+      ),
     );
     // Windows ending on days 4 and 5 hold day 4.
     expect(states(s, list).map((d) => d[0])).toEqual([day(1), day(2), day(3)]);
     // A close-based operand reading the same ticker is not affected.
     const close = Strategy.parse(
-      oneSignal({ indicator: 'volatility', ticker: 'X', length: 2 }, '<', { threshold: 100 }),
+      oneSignal({ indicator: 'volatility', ticker: 'X', length: 2, totalReturn: false }, '<', {
+        threshold: 100,
+      }),
     );
     expect(states(close, list).map((d) => d[0])).toEqual([day(2), day(3), day(4), day(5)]);
   });
 
   it('names the operand and the day at fault when a date has no decision', () => {
-    const x = (o: object) => ({ ticker: 'X', ...o });
+    const x = (o: object) => ({ ticker: 'X', totalReturn: false, ...o });
     const list = bars();
     delete list[3]!.low;
     list[4]!.close = 12.5; // above its high of 12.3
@@ -393,10 +403,11 @@ describe('B1 operands in a strategy', () => {
     expect(operandBars(o({ indicator: 'volatility', method: 'garman_klass', length: 5 }))).toBe(5);
     expect(operandBars(o({ indicator: 'volatility', method: 'yang_zhang', length: 5 }))).toBe(6);
     const s = Strategy.parse(
-      oneSignal({ indicator: 'price', ticker: 'X' }, '>', {
+      oneSignal({ indicator: 'price', ticker: 'X', totalReturn: false }, '>', {
         indicator: 'ema',
         ticker: 'X',
         length: 3,
+        totalReturn: false,
       }),
     );
     expect(signalLookbacks(s).get('X')).toEqual({ bars: Infinity, totalReturn: false });
@@ -418,7 +429,8 @@ describe('B1 operands: schema', () => {
     ...base,
     signals: [{ id: 'A', type: 'compare', left, op: '>', right }],
   });
-  const x = (o: object) => ({ ticker: 'X', ...o });
+  // Written out as plain, so a case does not depend on how an omitted value reads.
+  const x = (o: object) => ({ ticker: 'X', totalReturn: false, ...o });
   const ok = (left: object, right?: object) => Strategy.safeParse(withLeft(left, right)).success;
 
   it.each([
@@ -453,7 +465,7 @@ describe('B1 operands: schema', () => {
   });
 
   it('the method is not added when left out (stored versions re-parse to themselves)', () => {
-    const once = Strategy.parse(withLeft(x({ indicator: 'volatility', length: 20 })));
+    const once = Strategy.parse(withLeft({ ticker: 'X', indicator: 'volatility', length: 20 }));
     const left = (once.signals[0] as { left: object }).left;
     // Neither is an omitted totalReturn (strategy check refuses it, `strategyRefusals`).
     expect(left).toEqual({ indicator: 'volatility', ticker: 'X', length: 20 });

@@ -17,7 +17,7 @@ const full = () => ({
       type: 'compare',
       left: { indicator: 'price', ticker: 'AAA', totalReturn: true },
       op: '>',
-      right: { indicator: 'sma', ticker: 'AAA', length: 200 },
+      right: { indicator: 'sma', ticker: 'AAA', length: 200, totalReturn: true },
       tolerancePct: 3,
     },
     {
@@ -25,7 +25,7 @@ const full = () => ({
       type: 'ensemble',
       members: [
         {
-          left: { indicator: 'volatility', ticker: 'AAA', length: 20 },
+          left: { indicator: 'volatility', ticker: 'AAA', length: 20, totalReturn: false },
           op: '<',
           right: { threshold: 25 },
         },
@@ -121,11 +121,13 @@ describe('Strategy schema: a plain price against a fixed level', () => {
     return s;
   };
   const level = { threshold: 400 };
-  const plainPrice = { indicator: 'price', ticker: 'AAA' };
+  // `totalReturn` left out: the case that tests how the default reads.
+  const defaultPrice = { indicator: 'price', ticker: 'AAA' };
+  const plainPrice = { indicator: 'price', ticker: 'AAA', totalReturn: false };
   const plainSma = { indicator: 'sma', ticker: 'AAA', length: 200, totalReturn: false };
 
   it.each([
-    ['a plain price (default) > a level', plainPrice, level, false, ['signals', 0]],
+    ['a plain price (default) > a level', defaultPrice, level, false, ['signals', 0]],
     ['a level > a plain SMA', level, plainSma, false, ['signals', 0]],
     ['an ensemble member', plainPrice, level, true, ['signals', 1, 'members', 1]],
   ])('%s is refused, with the reason and where', (_, left, right, member, path) => {
@@ -143,7 +145,7 @@ describe('Strategy schema: a plain price against a fixed level', () => {
     ['a plain price against its own plain average', plainPrice, plainSma],
     [
       'a plain volatility against a level',
-      { indicator: 'volatility', ticker: 'AAA', length: 20 },
+      { indicator: 'volatility', ticker: 'AAA', length: 20, totalReturn: false },
       level,
     ],
   ])('%s is allowed', (_, left, right) => {
@@ -290,7 +292,7 @@ describe('Strategy schema: not, and, or', () => {
 // distinct source signals"): a repeat is refused at parse with the member's path.
 describe('ensemble members are distinct', () => {
   const vol = (level: number) => ({
-    left: { indicator: 'volatility', ticker: 'AAA', length: 20 },
+    left: { indicator: 'volatility', ticker: 'AAA', length: 20, totalReturn: false },
     op: '<',
     right: { threshold: level },
   });
@@ -304,7 +306,7 @@ describe('ensemble members are distinct', () => {
     const reordered = {
       right: { threshold: 25 },
       op: '<',
-      left: { length: 20, ticker: 'AAA', indicator: 'volatility' },
+      left: { totalReturn: false, length: 20, ticker: 'AAA', indicator: 'volatility' },
     };
     for (const members of [
       [vol(25), vol(30), vol(25)],
@@ -356,7 +358,7 @@ describe('ensemble members are distinct', () => {
   });
 
   it('accepts members that read different values or compare them differently', () => {
-    const ret = { indicator: 'return', ticker: 'AAA', length: 20 };
+    const ret = { indicator: 'return', ticker: 'AAA', length: 20, totalReturn: false };
     const members = [
       vol(25),
       { ...vol(25), left: { ...vol(25).left, method: 'parkinson' } },

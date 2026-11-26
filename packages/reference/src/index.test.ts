@@ -296,35 +296,41 @@ describe('reference B1: refEvaluate with the new operands', () => {
         {
           id: 'dd',
           type: 'compare',
-          left: { indicator: 'drawdown', ticker: 'AAA' },
+          left: { indicator: 'drawdown', ticker: 'AAA', totalReturn: false },
           op: '<',
           right: { threshold: -20 },
         },
         {
           id: 'up',
           type: 'compare',
-          left: { indicator: 'return', ticker: 'AAA', length: 1 },
+          left: { indicator: 'return', ticker: 'AAA', length: 1, totalReturn: false },
           op: '>',
           right: { threshold: 0 },
         },
         {
           id: 'trend',
           type: 'compare',
-          left: { indicator: 'price', ticker: 'AAA' },
+          left: { indicator: 'price', ticker: 'AAA', totalReturn: false },
           op: '>',
-          right: { indicator: 'ema', ticker: 'AAA', length: 2 },
+          right: { indicator: 'ema', ticker: 'AAA', length: 2, totalReturn: false },
         },
         {
           id: 'atHigh',
           type: 'compare',
-          left: { indicator: 'price', ticker: 'AAA' },
+          left: { indicator: 'price', ticker: 'AAA', totalReturn: false },
           op: '<',
-          right: { indicator: 'high', ticker: 'AAA', length: 2 },
+          right: { indicator: 'high', ticker: 'AAA', length: 2, totalReturn: false },
         },
         {
           id: 'calm',
           type: 'compare',
-          left: { indicator: 'volatility', ticker: 'AAA', length: 2, method: 'parkinson' },
+          left: {
+            indicator: 'volatility',
+            ticker: 'AAA',
+            length: 2,
+            method: 'parkinson',
+            totalReturn: false,
+          },
           op: '<',
           right: { threshold: 100 },
         },
@@ -468,7 +474,13 @@ describe('reference: days without a decision (docs/indicators.md, equity curves)
       {
         id: 'on',
         type: 'compare',
-        left: { indicator: 'volatility', ticker: 'X', length: 1, method: 'parkinson' },
+        left: {
+          indicator: 'volatility',
+          ticker: 'X',
+          length: 1,
+          method: 'parkinson',
+          totalReturn: false,
+        },
         op: '>',
         right: { threshold: 0 },
       },
@@ -546,7 +558,7 @@ describe('reference: a signal ticker without a bar is a session without a decisi
       {
         id: 'on',
         type: 'compare',
-        left: { indicator: 'volatility', ticker: 'S', length: 2 },
+        left: { indicator: 'volatility', ticker: 'S', length: 2, totalReturn: false },
         op: '>',
         right: { threshold: 0 },
       },
@@ -617,14 +629,14 @@ describe('reference: derived signals not / and / or', () => {
       {
         id: 'a',
         type: 'compare',
-        left: { indicator: 'price', ticker: 'Q' },
+        left: { indicator: 'price', ticker: 'Q', totalReturn: false },
         op: '>',
         right: { threshold: 15 },
       },
       {
         id: 'b',
         type: 'compare',
-        left: { indicator: 'price', ticker: 'Q' },
+        left: { indicator: 'price', ticker: 'Q', totalReturn: false },
         op: '<',
         right: { threshold: 25 },
       },
@@ -659,7 +671,7 @@ describe('reference: derived signals not / and / or', () => {
         {
           id: 'up',
           type: 'compare',
-          left: { indicator: 'return', ticker: 'Q', length: 1 },
+          left: { indicator: 'return', ticker: 'Q', length: 1, totalReturn: false },
           op: '>',
           right: { threshold: 0 },
         },
@@ -806,7 +818,7 @@ describe('reference: points bands', () => {
       closeIsSplitAdjusted: false,
     })),
   });
-  const dd = { indicator: 'drawdown' as const, ticker: 'Q' };
+  const dd = { indicator: 'drawdown' as const, ticker: 'Q', totalReturn: false };
   const one = (
     sig: NonNullable<RefStrategy['signals']>[number],
     model: RefStrategy['model'] = REF_CURRENT,
@@ -860,7 +872,7 @@ describe('reference: points bands', () => {
     const s = one({
       id: 'k',
       type: 'compare',
-      left: { indicator: 'return', ticker: 'Q', length: 1 },
+      left: { indicator: 'return', ticker: 'Q', length: 1, totalReturn: false },
       op: '<',
       right: { threshold: 2 },
       tolerancePct: 1,
@@ -893,7 +905,7 @@ describe('reference: points bands', () => {
     const s = one({
       id: 'k',
       type: 'compare',
-      left: { indicator: 'volatility', ticker: 'Q', length: 2 },
+      left: { indicator: 'volatility', ticker: 'Q', length: 2, totalReturn: false },
       op: '<',
       right: { threshold: 25 },
       tolerancePct: 1,
@@ -921,7 +933,7 @@ describe('reference: points bands', () => {
     const s = one({
       id: 'k',
       type: 'compare',
-      left: { indicator: 'return', ticker: 'Q', length: 1 },
+      left: { indicator: 'return', ticker: 'Q', length: 1, totalReturn: false },
       op: '>',
       right: { threshold: -20 },
       tolerancePct: 2,
@@ -946,7 +958,7 @@ describe('reference: points bands', () => {
         {
           id: 'k',
           type: 'compare',
-          left: { indicator: 'return', ticker: 'Q', length: 1 },
+          left: { indicator: 'return', ticker: 'Q', length: 1, totalReturn: false },
           op: '>',
           right: { threshold: 5 },
           tolerancePct: 0,
@@ -962,7 +974,7 @@ describe('reference: points bands', () => {
   // ref is the level on either side (a level on the left read as the mirror), so both spellings
   // have the same tie room.
   it('both spellings tie alike: return > 0 and 0 < return, t 0, r about -5e-10', () => {
-    const r1 = { indicator: 'return' as const, ticker: 'Q', length: 1 };
+    const r1 = { indicator: 'return' as const, ticker: 'Q', length: 1, totalReturn: false };
     const c = [100, 101, 101 * (1 - 5e-12)];
     for (const [left, op, right] of [
       [r1, '>', { threshold: 0 }],
@@ -988,7 +1000,7 @@ describe('reference: points bands', () => {
   });
 
   it('an edge of exactly 0: return > -0.5, t 0.5, r 7e-10 from false is a tie (room 1e-9)', () => {
-    const r1 = { indicator: 'return' as const, ticker: 'Q', length: 1 };
+    const r1 = { indicator: 'return' as const, ticker: 'Q', length: 1, totalReturn: false };
     for (const [left, op, right] of [
       [r1, '>', { threshold: -0.5 }],
       [{ threshold: -0.5 }, '<', r1],
@@ -1017,7 +1029,7 @@ describe('reference: points bands', () => {
   // the sides never changes a tie.
   it('between two indicators a swap never changes a tie (D_B 0, D_A tiny; and the left side)', () => {
     const a = { indicator: 'drawdown' as const, ticker: 'X', totalReturn: true };
-    const b = { indicator: 'drawdown' as const, ticker: 'Y' };
+    const b = { indicator: 'drawdown' as const, ticker: 'Y', totalReturn: false };
     const two = (x: number[], y: number[]) => ({ ...series(x, 'X'), ...series(y, 'Y') });
     for (const [left, op, right] of [
       [a, '>', b],
@@ -1072,9 +1084,9 @@ describe('reference: points bands', () => {
     const s = one({
       id: 'k',
       type: 'compare',
-      left: { indicator: 'return', ticker: 'Q', length: 5 },
+      left: { indicator: 'return', ticker: 'Q', length: 5, totalReturn: false },
       op: '>',
-      right: { indicator: 'return', ticker: 'Q', length: 20 },
+      right: { indicator: 'return', ticker: 'Q', length: 20, totalReturn: false },
       tolerancePct: 1,
     });
     // Day 20: return(5) -5 against return(20) about 5.6, false. Day 21: 0 against 99 / 100 - 1

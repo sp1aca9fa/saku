@@ -201,7 +201,13 @@ describe('backtest', () => {
         {
           id: 'A',
           type: 'compare',
-          left: { indicator: 'volatility', method: 'parkinson', ticker: 'X', length: 1 },
+          left: {
+            indicator: 'volatility',
+            method: 'parkinson',
+            ticker: 'X',
+            length: 1,
+            totalReturn: false,
+          },
           op: '<',
           right: { threshold: 1e6 },
         },
@@ -271,7 +277,7 @@ describe('backtest', () => {
           {
             id: 'A',
             type: 'compare',
-            left: { indicator: 'volatility', ticker: 'S', length: 2 },
+            left: { indicator: 'volatility', ticker: 'S', length: 2, totalReturn: false },
             op: '<',
             right: { threshold: 1e6 },
           },

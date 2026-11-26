@@ -116,7 +116,7 @@ describe('evaluate', () => {
         {
           id: 'B',
           type: 'compare',
-          left: { indicator: 'volatility', ticker: 'X', length: 2 },
+          left: { indicator: 'volatility', ticker: 'X', length: 2, totalReturn: false },
           op: '<',
           right: { threshold: 25 },
         },
@@ -154,9 +154,9 @@ describe('evaluate', () => {
         {
           id: 'A',
           type: 'compare',
-          left: { indicator: 'price', ticker: 'X' },
+          left: { indicator: 'price', ticker: 'X', totalReturn: false },
           op: '>',
-          right: { indicator: 'price', ticker: 'Y' },
+          right: { indicator: 'price', ticker: 'Y', totalReturn: false },
         },
       ],
       allocations: [{ name: 'All', holdings: [{ ticker: 'X', weight: 100 }] }],
@@ -182,7 +182,7 @@ describe('tolerance band on a negative reference', () => {
       signals,
       allocations: [{ name: 'All', holdings: [{ ticker: 'X', weight: 100 }] }],
     });
-  const drawdown = { indicator: 'drawdown', ticker: 'X' };
+  const drawdown = { indicator: 'drawdown', ticker: 'X', totalReturn: false };
   const member = (op: string, tolerancePct: number) => ({
     left: drawdown,
     op,
@@ -294,7 +294,7 @@ describe('tolerance band on a negative reference', () => {
       {
         id: 'R',
         type: 'compare',
-        left: { indicator: 'return', ticker: 'X', length: 1 },
+        left: { indicator: 'return', ticker: 'X', length: 1, totalReturn: false },
         op: '>',
         right: { threshold: 0 },
         tolerancePct: 10,

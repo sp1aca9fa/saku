@@ -79,7 +79,10 @@ function walk(seed: number, n: number, vol: number): RawBar[] {
   return out;
 }
 
-const setup = (execution: string, members: number[]) =>
+// `plain` is spread into the operands that read the plain price: written out (`totalReturn:
+// false`) for the current model, left out for the legacy one, as a version stored before the
+// freeze holds them.
+const setup = (execution: string, members: number[], plain: { totalReturn?: false }) =>
   Strategy.parse({
     name: 'Setup-like',
     account: 'taxable',
@@ -102,16 +105,16 @@ const setup = (execution: string, members: number[]) =>
       {
         id: 'B',
         type: 'compare',
-        left: { indicator: 'volatility', ticker: 'X', length: 10 },
+        left: { indicator: 'volatility', ticker: 'X', length: 10, ...plain },
         op: '<',
         right: { threshold: 30 },
       },
       {
         id: 'C',
         type: 'compare',
-        left: { indicator: 'price', ticker: 'Y' },
+        left: { indicator: 'price', ticker: 'Y', ...plain },
         op: '>',
-        right: { indicator: 'sma', ticker: 'Y', length: 15 },
+        right: { indicator: 'sma', ticker: 'Y', length: 15, ...plain },
         tolerancePct: 1,
       },
     ],
@@ -150,17 +153,17 @@ function expectSameEquity(a: ReturnType<typeof backtest>, b: ReturnType<typeof r
 // Under each model, each side its own constant (docs/indicators.md "Version freeze"): the
 // current one (a draft, a new version) and the legacy one (a version stored before the freeze).
 const MODELS = [
-  ['current', CURRENT_MODEL, REF_CURRENT],
-  ['legacy', LEGACY_MODEL, REF_LEGACY],
+  ['current', CURRENT_MODEL, REF_CURRENT, { totalReturn: false }],
+  ['legacy', LEGACY_MODEL, REF_LEGACY, {}],
 ] as const;
 
 describe('core vs reference', () => {
   for (const seed of [1, 2, 3]) {
     for (const execution of ['next_open', 'next_close', 'same_close']) {
-      for (const [label, coreModel, refModel] of MODELS) {
+      for (const [label, coreModel, refModel, plain] of MODELS) {
         it(`agrees on seed ${seed}, ${execution}, the ${label} model`, () => {
           const bars = { X: walk(seed, 700, 0.04), Y: walk(seed + 100, 700, 0.02) };
-          const strategy = { ...setup(execution, [20, 40, 60]), model: coreModel };
+          const strategy = { ...setup(execution, [20, 40, 60], plain), model: coreModel };
           const refStrategy = { ...strategy, model: refModel };
           const cashRate = (date: string) => 1 + (Date.parse(date) % 7) / 10;
 
@@ -346,9 +349,9 @@ describe('core vs reference: band state on tickers with different calendars', ()
         {
           id: 'S',
           type: 'compare',
-          left: { indicator: 'price', ticker: 'AAA' },
+          left: { indicator: 'price', ticker: 'AAA', totalReturn: false },
           op: '>',
-          right: { indicator: 'sma', ticker: 'BBB', length: 5 },
+          right: { indicator: 'sma', ticker: 'BBB', length: 5, totalReturn: false },
           tolerancePct: 2,
         },
       ],
@@ -1030,14 +1033,14 @@ describe('core vs reference: core numerics', () => {
         {
           id: 'R',
           type: 'compare',
-          left: { indicator: 'return', ticker: 'X', length: 1 },
+          left: { indicator: 'return', ticker: 'X', length: 1, totalReturn: false },
           op: '>',
           right: { threshold: 0 },
         },
         {
           id: 'Q',
           type: 'compare',
-          left: { indicator: 'return', ticker: 'X', length: 2 },
+          left: { indicator: 'return', ticker: 'X', length: 2, totalReturn: false },
           op: '<',
           right: { threshold: 0 },
           tolerancePct: 1,
