@@ -19,7 +19,7 @@
 - <unknown and stale data, safe state, asOf, units and currency, what must never happen>
 
 ## Assumed
-<unclear current-stage details: the conservative reading taken, each with its basis (source:, reference tool:, owner: <date> or choice: <reason>); a number, rule or reading that the doc it points to does not hold is written into that doc in this task. Unclear later-stage details are left out and go to the owner (/ship section 5 step 3).>
+<unclear current-stage details: the conservative reading taken, each with its basis (source:, reference tool:, owner: <date> or choice: <reason>); a number, rule or reading that the doc it points to does not hold is written into that doc in this task. Unclear later-stage details are left out and go to the owner (/build section 5 step 3).>
 
 ## Expected gain and size limit
 <a new feature or one-off: its expected gain, in numbers, and a size limit in lines; otherwise "not a new feature">

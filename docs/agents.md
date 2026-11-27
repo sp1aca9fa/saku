@@ -1,8 +1,8 @@
 # Agent profile
 
 Read by the shared agents (the `selfhost-blueprint` repo's `claude/agents`, linked into
-`~/.claude`) and by the orchestrator. The loop and tiers are the shared `/ship`
-(`~/.claude/commands/ship.md`); the report format is in `CLAUDE.md`.
+`~/.claude`) and by the orchestrator. The loop and tiers are the shared `/build`
+(`~/.claude/commands/build.md`); the report format is in `CLAUDE.md`.
 
 ## The app
 
@@ -56,12 +56,12 @@ changes, tax rules of a real regime or the core tax engine that the owner's case
 only the template's own rules). How a
 strategy-model feature matches testfol: only what the standing rule of 2026-11-17 leaves open. A
 difference from a reference tool left after the Fixes step that changes, at the precision shown,
-a risk number users see or a number a signal or step users act on is decided from (`/ship`
+a risk number users see or a number a signal or step users act on is decided from (`/build`
 section 9 item 4); differences C63 covers wait on C63.
 
 ## Doc levels
 
-Doc review (`/ship` section 9) levels each changed doc hunk by its content; this section only
+Doc review (`/build` section 9) levels each changed doc hunk by its content; this section only
 raises a level.
 - Docs: `CLAUDE.md`, `README.md`, `docs/`, `templates/`, `plugins-public/template/README.md`,
   `private/README.md`, `private/ops/*.md` (top level only), `packages/content/messages/en.json`
@@ -69,7 +69,7 @@ raises a level.
   such as the "square root of 252" tooltips, is level 3 by content) and
   `packages/content/messages/ja.json` the same way, every plug-in's `messages/**/*.json` (public and
   private) the same way, and `.env.example`. A messages file (`en.json`, `ja.json`, any plug-in's
-  `messages/**/*.json`) has no headings, so a change brings it whole into scope (`/ship` section 9),
+  `messages/**/*.json`) has no headings, so a change brings it whole into scope (`/build` section 9),
   with the same keys in the other language files. Its parts are groups of whole top-level keys, filled in file order (slug: the key), of
   at most 4,000 words. A key counts as its `en.json` words (string values split on
   whitespace; key names and JSON syntax not counted) times the language files that hold it (a file holds a key when it has any string under it). A key
@@ -90,7 +90,7 @@ raises a level.
   stay 0: the actions, done and notes files (the notes' Decisions section is a decisions log:
   level 2), `docs/backlog.md`, ledgers and run folders.
 - Paths that raise: `docs/requirements/` at least 2 (wording-only hunks included); `templates/` 3.
-- Reference tools, run only by the owner (a value from a run is an owner check, `/ship` section 9
+- Reference tools, run only by the owner (a value from a run is an owner check, `/build` section 9
   item 5): as requirements 13 names them, with its tolerances and `docs/parity.md`'s records:
   testfol for strategy-model features, TradingView for indicator values, the owner's tax
   cases (the template regime's cases for that regime only). Until C63 (in the actions file: whether indicators and metrics also follow testfol) is
@@ -111,12 +111,12 @@ raises a level.
   definition matches its cited source, and a strategy-model feature (requirements 05's signal logic, allocations, holdings
   and timing; not 06 indicators or 09 metrics) matches testfol (standing rule 2026-11-17). A
   difference on a parity stat is settled as requirements 13 and `docs/parity.md` say; any other
-  difference through `/ship` section 9's Fixes step.
+  difference through `/build` section 9's Fixes step.
 - Missing, unknown, yellow or red inputs: what the rule does (never 0 or a guess; yellow computes
   with a visible warning; red applies the safe state).
 - Saku-only: a strategy-model feature testfol lacks is Saku-only and labeled (requirements 05)
   when a read help page, a dated owner answer or an owner run shows the lack; until then the lack
-  is a tracked check (`/ship` section 9 item 5), which holds back nothing the requirements or the
+  is a tracked check (`/build` section 9 item 5), which holds back nothing the requirements or the
   decisions log already settle. A deviation forced by `CLAUDE.md`'s "Data rules" or "Execution and
   numerics" is stated in 05 with a decisions-log entry naming testfol's behavior and that rule,
   with no Saku-only label; `same_close` keeps its 05 label.
@@ -124,7 +124,7 @@ raises a level.
   where and how it is rounded (rounding mode).
 - Integrity: forward records, the hash chain and immutability (registered versions, library
   strategies, the approved robustness score) are never weakened: a changed definition
-  reaches them only as a new version, and changing an approved one is `/ship` section 9 item 3.
+  reaches them only as a new version, and changing an approved one is `/build` section 9 item 3.
 
 ## Standing rules
 
@@ -137,7 +137,7 @@ Confirmed by the owner 2026-11-04; later entries carry the date of the owner's a
   signals) may go out before the A1 gate.
 - 2026-11-17 (C30, C31, decisions log): a strategy-model feature testfol has is built as testfol
   does; details its documentation leaves open are checked with testfol runs: before building where
-  requirements 05 says so (05:8, ranked blocks), otherwise as tracked checks (`/ship` section 9
+  requirements 05 says so (05:8, ranked blocks), otherwise as tracked checks (`/build` section 9
   item 5). Saku-only features and forced deviations: as Doc review focus states.
 
 ## Texts and time
@@ -178,11 +178,11 @@ The orchestrator passes these values as `model` and `effort` when it starts each
   code-reviewer (+ ux-reviewer and trust-reviewer if UI, from D1). Tier 3: code-reviewer on the
   plan, then code-reviewer normal and adversarial, triage (+ ux-reviewer and trust-reviewer if
   UI, from D1).
-- Doc review (`/ship` section 9), in any tier, Tier 0 included: doc level 1 consistency; level 2
+- Doc review (`/build` section 9), in any tier, Tier 0 included: doc level 1 consistency; level 2
   consistency and clarity; level 3 consistency, source, examples and adversarial; triage
   (`Mode: docs`) when two or more ran.
 - Owner's actions file: when items with commands were added or changed, code-reviewer-light with
-  `Mode: actions`, once per task, any tier (`/ship` section 6).
+  `Mode: actions`, once per task, any tier (`/build` section 6).
 - Page crawler for screenshots: from D1 (phone, wide, half-widescreen 1920 px, full widescreen
   3840 px, dark; Japanese too when translated).
 
@@ -194,7 +194,7 @@ The orchestrator passes these values as `model` and `effort` when it starts each
   task, from 2026-11-03); reviewed docs in `private/ops/doc-reviews.csv` (from 2026-11-18).
 - Owner's copies of sources: `private/sources/<slug>.<ext>` (slug: author-year, or site and page; a
   second with the same slug adds a letter, `smith-2020b`), added by the owner for tracked items
-  (`/ship` section 9, item 5). The main session passes the copy's path to `doc-reviewer-source`,
+  (`/build` section 9, item 5). The main session passes the copy's path to `doc-reviewer-source`,
   which cites it as `read: private/sources/<file> "<quote>"`; the main session runs section 9's
   quote check on the copy and records it in `log.md`; a new `doc-reviews.csv` row for the scope
   closes the tracked item. A copy that disagrees with the doc: the doc is fixed, and code built

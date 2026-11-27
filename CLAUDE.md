@@ -8,6 +8,56 @@
 
 If a request conflicts with the requirements, point out the conflict and ask before proceeding.
 
+## The owner's actions file
+`private/ops/actions.md` (private) is the one place the owner looks for anything to do or decide:
+A. steps to run, B. checks in the app, C. decisions needed (each restated for a non-technical
+reader, with a recommendation), D. comments to know, E. new ideas (each with a recommendation:
+build now, later or drop; the full entry in `docs/backlog.md`), F. a pointer to the work log (kept
+in `private/ops/actions-done.md` section F, appended after every piece of work).
+- It is an index: one line per open item, written by `build` between the lines
+  `<!-- actions-index:start ... -->` and `<!-- actions-index:end -->` (the markers), each item in
+  its own file in `private/ops/actions/` (header format: the blueprint's `docs/claude-setup.md`,
+  "The owner's files"; the blueprint is the `selfhost-blueprint` repo `~/.claude/commands` links
+  into). Text outside the markers (the file's intro and the F pointer) is written by hand.
+- At the start of every session, when the private submodule is checked out, first run
+  `node ops/actions-index.mjs build private/ops/actions.md`: it moves what the owner wrote or ticked under
+  an index line into the item and marks "your reply waits" on every item where the owner wrote last.
+  If it stops with "fix the items first", fix that item file. If it stops with "nothing written"
+  (owner text it cannot place: under no item line, under an item that is gone, a removed index line,
+  or a line that differs from the last build: an older copy of the index or an edited title), move
+  that text into the item it is about as a `> owner:` line (an item that is gone: its done entry),
+  then delete it between the markers; put a removed or changed line back exactly as in
+  `actions/.last-index` and ask in the item, in a `Claude (YYYY-MM-DD):` line, what the owner meant;
+  if you cannot tell which item it belongs to, ask the owner before going on. Then read the whole
+  index, every item marked "your reply waits" (it holds an answer to act on) and the items the work
+  touches.
+- Update it after every piece of work. A new item is a new file:
+  `node ops/actions-index.mjs new private/ops/actions.md <kind> <prefix> "<title>"` (kind and
+  prefix: `step` S (S15 is step 15), `check` K, `decision` C, `comment` N, `idea` I; never A, B, D,
+  E or F, which read as stage names; C stays for decisions, as the existing ids use it). The tool
+  gives the next free id and prints the file's path; write the item's text there in place of
+  `<the item>`. A change is made in the item's file; an answer to the owner is a line starting
+  `Claude (YYYY-MM-DD):` below the owner's last `> owner:` line in the item (otherwise it stays
+  marked "your reply waits"). Then `build`, and before committing `node ops/actions-index.mjs check
+  private/ops/actions.md` (a test in `packages/db` runs it too): it fails on a stale index, a bad
+  header, an item over 40 lines or an index over 200. Commit `actions/.last-index` with the items
+  (the private repo first, then the pointer). Never edit between the markers yourself, except to
+  clear what a stopped `build` names. Detail an item cannot hold goes in `actions/detail/<id>.md`
+  (not indexed, not capped), linked from the item and never needed to decide.
+- It holds only open items: what the owner marks `[x]` (after `build`, `status: done` in its
+  header), settled decisions, answered ideas (keep or drop) and read comments move to
+  `private/ops/actions-done.md` (newest first, dated; the item's file is deleted; the entry starts
+  with the item's id, `S15`, never "step 15", since `new` finds used ids only in the item files,
+  the index and the done file). Only steps have a box: a check, comment or idea moves once the
+  owner writes on it (a `> owner:` line such as "read", "done", "keep" or "drop"), a decision once
+  the answer settles it. Claude moves them in the session that sees them, then runs `build`.
+- Each item aims at 5-20 lines (40 is the hard limit) and is enough to decide on alone, without
+  asking and without other docs: the context, every term explained, what happens now and if nothing
+  is done, the options with their risks, the recommendation, exactly what to do or answer (`/build`
+  section 6).
+- Claude's own to-dos and later work go in `private/ops/notes.md` ("To-dos"), also read every
+  session.
+
 ## Pillars (priority order, use them for trade-offs)
 1. Reliability: never act on wrong data or wrong calculations.
 2. Evidence: research-backed, overfitting-aware, judged on tamper-evident forward results.
@@ -77,10 +127,10 @@ Every user-facing string goes through `packages/content` (next-intl); `en.json` 
 - CI gates: lint, typecheck, tests, build, `pnpm docs:check`, tooltip and metric coverage; language coverage from D1.
 
 ## Agents (the main session orchestrates)
-The loop is the shared `/ship` (`~/.claude/commands/ship.md`, from the `selfhost-blueprint` repo
+The loop is the shared `/build` (`~/.claude/commands/build.md`, from the `selfhost-blueprint` repo
 linked into `~/.claude`): tiers 0-3 decided by the changed files, Tier 3 handling, which questions
 may stop the work, how to write for the owner, the setup review, doc review. Read it before any
-Tier 1-3 work, with or without `/ship`. Any doc edit, Tier 0 work included, follows its section 9
+Tier 1-3 work, with or without `/build`. Any doc edit, Tier 0 work included, follows its section 9
 (doc review): each changed hunk gets a doc level 0-3 by its content, and a hunk at level 1-3 is
 reviewed before anything is built from it or it is pushed; a level 3 section a spec computes
 from is reviewed before building even when older (its catch-up task goes first). This project's profile is
@@ -92,15 +142,15 @@ few lines, docs, a comment). Subagents cannot spawn subagents.
 
 | Tier | When | Review |
 |---|---|---|
-| 0 | Docs, comments, config with no behavior change, test-only changes, a renaming refactor with unchanged tests | None; CHECKS only (exceptions: a doc hunk at doc level 1-3 gets its doc review, `/ship` section 9; actions-file items with commands get `Mode: actions`, section 6) |
+| 0 | Docs, comments, config with no behavior change, test-only changes, a renaming refactor with unchanged tests | None; CHECKS only (exceptions: a doc hunk at doc level 1-3 gets its doc review, `/build` section 9; actions-file items with commands get `Mode: actions`, section 6) |
 | 1 | Product code outside trust territory (CLI wording and glue, tooling, ops scripts with no data effect; UI without numbers or signals) | `code-reviewer-light`; `ux-reviewer` if UI |
 | 2 | A file on the trust-territory paths (listed in `docs/agents.md`); any new page | `code-reviewer`; `ux-reviewer` and `trust-reviewer` if UI |
-| 3 | Tier 2 the normal loop cannot verify (`/ship` section 1 triggers) | plan review, then normal and adversarial review, `triage` |
+| 3 | Tier 2 the normal loop cannot verify (`/build` section 1 triggers) | plan review, then normal and adversarial review, `triage` |
 
 UI reviews (`ux-reviewer`, `trust-reviewer`, the page crawler) start at D1.
 
 ## Communication
-The report after each task (and at the end of a `/ship` run), short, no step recap:
+The report after each task (and at the end of a `/build` run), short, no step recap:
 ```
 Done: <what changed; tier and why>
 Tested: <checks and tests; what was not tested>
