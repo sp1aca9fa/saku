@@ -1,6 +1,18 @@
 {
   "permissions": {
-    "deny": ["Read(./.env)", "Edit(./.claude/**)", "Write(./.claude/**)"]
+    "deny": [
+      "Read(./.env)",
+      "Edit(./.claude/**)",
+      "Write(./.claude/**)"
+    ],
+    "allow": [
+      "Edit(~/code/sp1aca9fa/selfhost-blueprint/private/global-actions.md)",
+      "Write(~/code/sp1aca9fa/selfhost-blueprint/private/global-actions.md)",
+      "Edit(~/code/sp1aca9fa/selfhost-blueprint/private/global-actions-done.md)",
+      "Write(~/code/sp1aca9fa/selfhost-blueprint/private/global-actions-done.md)",
+      "Edit(~/code/sp1aca9fa/selfhost-blueprint/private/actions/**)",
+      "Write(~/code/sp1aca9fa/selfhost-blueprint/private/actions/**)"
+    ]
   },
   "sandbox": {
     "enabled": true,
@@ -15,7 +27,16 @@
       ]
     },
     "filesystem": {
-      "allowWrite": ["~/.cache", "~/.local/share/pnpm", "~/.npm", "~/.local/share/saku", "~/.local/state/saku"]
+      "allowWrite": [
+        "~/.cache",
+        "~/.local/share/pnpm",
+        "~/.npm",
+        "~/.local/share/saku",
+        "~/.local/state/saku",
+        "~/code/sp1aca9fa/selfhost-blueprint/private/global-actions.md",
+        "~/code/sp1aca9fa/selfhost-blueprint/private/global-actions-done.md",
+        "~/code/sp1aca9fa/selfhost-blueprint/private/actions"
+      ]
     }
   }
 }
