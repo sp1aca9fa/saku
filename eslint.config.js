@@ -19,4 +19,10 @@ export default defineConfig([
       '@typescript-eslint/no-non-null-assertion': 'off',
     },
   },
+  {
+    // The actions index tool, copied byte for byte from the blueprint's templates/ops/; after the
+    // general rules, so its unused loop variable is not flagged.
+    files: ['ops/actions-index*.mjs'],
+    rules: { '@typescript-eslint/no-unused-vars': 'off' },
+  },
 ]);
