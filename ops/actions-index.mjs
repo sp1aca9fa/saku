@@ -3,25 +3,25 @@
 // Format, limits and why: the blueprint's docs/claude-setup.md, "The owner's files". No
 // dependencies: it runs from a bare checkout and in the blueprint for its own global file.
 //
-//   node ops/actions-index.mjs build <actions.md>    rebuild the index between the markers. First,
-//                                                    what the owner changed there since the last
-//                                                    build (actions/.last-index) moves into the
-//                                                    items as "> owner:" lines, a ticked box into
-//                                                    the step's status; what cannot be placed
-//                                                    exactly stops the build before any write
+//   node ops/actions-index.mjs build <actions.md>    move the owner's edits in the index since the last
+//                                                    build (actions/.last-index) into the items, then
+//                                                    rebuild it (on any problem, nothing is written)
 //   node ops/actions-index.mjs check <actions.md>    exit 1 if the index is stale, a header is bad,
 //                                                    an item file passes 40 lines or the index 200
 //   node ops/actions-index.mjs new <actions.md> <kind> <prefix> <title>
 //                                                    a new item file with the next free id,
 //                                                    created exclusively (two sessions never clash)
+//   node ops/actions-index.mjs done <actions.md> <id> <entry text>
+//                                                    move an item out: its text to detail/<id>.md,
+//                                                    "- <date>: <id> (<title>): ..." in the done file
 //   node ops/actions-index.mjs split <actions.md>    one-time migration of a whole-text actions file
-//                                                    into item files (it never deletes text: each
-//                                                    item's text is copied as it was)
+//                                                    into item files (each item's text copied as is)
 //
 // Items live in `actions/` beside the index (`<id>.md`; detail too long for an item goes in
 // `actions/detail/`, which is never indexed or capped). Sections come from `actions/_config.json`.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
 export const START = '<!-- actions-index:start: built by actions-index.mjs from the item files; '
@@ -39,6 +39,9 @@ export const DEFAULT_CONFIG = {
     { kind: 'comment', heading: 'D. Comments to know' },
     { kind: 'idea', heading: 'E. New ideas' },
   ],
+  // Each kind's `##` heading in the done file (templates/private/ops/actions-done.md); none: no `done`.
+  doneHeadings: { step: 'Steps run', check: 'Checks in the app', decision: 'Decisions settled',
+    comment: 'Comments read', idea: 'Ideas answered' },
 };
 const ID = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -108,6 +111,9 @@ export function loadConfig(dir) {
     if (!s.kind || !s.heading) throw new Error(`${path}: each section needs "kind" and "heading"`);
     if (kinds.has(s.kind)) throw new Error(`${path}: kind "${s.kind}" twice`);
     kinds.add(s.kind);
+  }
+  for (const [kind, heading] of Object.entries(config.doneHeadings ?? {})) {
+    if (!kinds.has(kind) || typeof heading !== 'string' || !heading.trim()) throw new Error(`${path}: "doneHeadings": bad entry "${kind}" (a section's kind: a heading)`);
   }
   return config;
 }
@@ -333,6 +339,8 @@ export function ownerEdits(region, base, items, config, relDir) {
           if (done !== (item.header.status === 'done')) {
             if (!edits.has(t.file)) edits.set(t.file, { lines: [], status: undefined });
             edits.get(t.file).status = done ? 'done' : 'open';
+            // An untick reopens a step: an owner line, so done stops until Claude has answered it.
+            if (!done) add(t.file, ['> owner: unticked the box on the index line']);
           }
         } else if (t.box) add(t.file, [`> owner: ticked [${t.box}] on the index line`]);
       } else if (BUILT.test(o.line)) {
@@ -353,7 +361,7 @@ export function ownerEdits(region, base, items, config, relDir) {
     pending.push(o.line);
   }
   flush();
-  for (const [file, t] of deleted) {
+  for (const [file] of deleted) {
     if (!seen.has(file)) problems.push(`the index line of ${file} was removed: put it back and say in the item what to do`);
   }
   return { edits, problems };
@@ -386,9 +394,17 @@ export function build(indexPath, { write = true } = {}) {
   const text = readFileSync(indexPath, 'utf8');
   const parts = splitMarkers(text);
   const rel = basename(dir);
-  const base = lastBase(dir) ?? fallbackBase(parts.region, buildIndex(items, config, rel));
-  const { edits, problems } = ownerEdits(parts.region, base, items, config, rel);
+  const last = lastBase(dir);
+  const { edits, problems } = ownerEdits(parts.region, last ?? fallbackBase(parts.region, buildIndex(items, config, rel)), items, config, rel);
+  // A built item leaves only through done, whose entry keeps its id taken (W22); split's <kind>-<n> ids may be renamed.
+  const files = new Set(items.map((i) => `${rel}/${i.file}`));
+  const doneText = [doneFile(indexPath)].filter(existsSync).map((f) => readFileSync(f, 'utf8')).join('');
+  const made = new RegExp(`^(${config.sections.map((sct) => sct.kind).join('|')})-\\d+$`);
+  const lost = (last ?? []).filter((l) => BUILT.test(l)).map((l) => LINK.exec(l)).filter(([, , id, f]) => f === `${rel}/${id}.md` && !files.has(f) && !made.test(id) && !ownEntry(id, rel).test(doneText));
+  problems.push(...lost.map((m) => `${m[3]} deleted by hand: put it back, then move it with done`));
   if (problems.length) throw new Error(`nothing written:\n${problems.join('\n')}`);
+  // check (write false): owner edits not yet in their items need a build, even when the index looks current.
+  if (!write && edits.size) throw new Error(`owner edits wait in ${[...edits.keys()].join(', ')}: run build`);
   const writes = [];
   for (const [target, edit] of edits) {
     const item = items.find((i) => `${rel}/${i.file}` === target);
@@ -401,10 +417,6 @@ export function build(indexPath, { write = true } = {}) {
   }
   if (write) for (const w of writes) writeFileSync(join(dir, w.file), w.text);
   if (write) items = loadItems(dir);
-  else for (const w of writes) {
-    const i = items.findIndex((x) => x.file === w.file);
-    items[i] = { file: w.file, text: w.text, ...parseItem(w.text) };
-  }
   const region = buildIndex(items, config, rel);
   const out = [...parts.before, START, ...region, END, ...parts.after].join('\n');
   if (write) {
@@ -426,11 +438,12 @@ export function check(indexPath) {
   const problems = itemProblems(items, config);
   for (const item of items) {
     const n = item.error ? 0 : lineCount(item.text);
-    if (n > ITEM_MAX_LINES) problems.push(`${item.file}: ${n} lines, over ${ITEM_MAX_LINES} (move detail to detail/)`);
+    if (n > ITEM_MAX_LINES) problems.push(`${item.file}: ${n} lines, over ${ITEM_MAX_LINES} (split it, or move detail not needed to decide word for word to detail/; never cut)`);
   }
   const text = readFileSync(indexPath, 'utf8');
+  // The whole file counts, work log included (counting only the markers' lines would loosen it).
   const n = lineCount(text);
-  if (n > INDEX_MAX_LINES) problems.push(`${basename(indexPath)}: ${n} lines, over ${INDEX_MAX_LINES}`);
+  if (n > INDEX_MAX_LINES) problems.push(`${basename(indexPath)}: ${n} lines, over ${INDEX_MAX_LINES} (move done items out with done, or the work log word for word to a linked file; never cut)`);
   try {
     if (build(indexPath, { write: false }) !== text) problems.push(`${basename(indexPath)}: stale, or owner text waits in it: run build`);
   } catch (err) {
@@ -445,11 +458,12 @@ export function newItem(indexPath, kind, prefix, title, today = localDate()) {
   const config = loadConfig(dir);
   if (!config.sections.some((sct) => sct.kind === kind)) throw new Error(`kind "${kind}" is not a section in _config.json`);
   if (!/^[A-Za-z][A-Za-z-]*$/.test(prefix)) throw new Error(`bad prefix: ${prefix}`);
-  // Ids leave with their items: count those named in the index and its done file too, so an id
-  // is never given out twice.
-  const done = indexPath.replace(/\.md$/, '-done.md');
-  const texts = [indexPath, done].filter(existsSync).map((f) => readFileSync(f, 'utf8'));
-  const ids = [...loadItems(dir).map((i) => i.header?.id ?? ''), ...texts.flatMap((t) => t.match(new RegExp(`\\b${prefix}\\d+\\b`, 'g')) ?? [])];
+  // split's <kind>-<n> ids may leave without done (build's guard lets them go), so new never makes one.
+  if (config.sections.some((sct) => prefix === `${sct.kind}-`)) throw new Error(`prefix "${prefix}" gives split's <kind>-<n> ids, which build lets go when deleted: pick another`);
+  // Ids leave with their items: count those in the index, its done file and detail/, so none is reused.
+  const texts = [indexPath, doneFile(indexPath)].filter(existsSync).map((f) => readFileSync(f, 'utf8'));
+  const kept = existsSync(join(dir, 'detail')) ? readdirSync(join(dir, 'detail')).map((f) => f.replace(/\.md$/, '')) : [];
+  const ids = [...loadItems(dir).map((i) => i.header?.id ?? ''), ...kept, ...texts.flatMap((t) => t.match(new RegExp(`\\b${prefix}\\d+\\b`, 'g')) ?? [])];
   const nums = ids.map((id) => new RegExp(`^${prefix}(\\d+)$`).exec(id)).filter(Boolean).map((m) => Number(m[1]));
   let n = nums.length ? Math.max(...nums) + 1 : 1;
   for (;;) {
@@ -461,6 +475,96 @@ export function newItem(indexPath, kind, prefix, title, today = localDate()) {
       if (err.code !== 'EEXIST') throw err;
       n += 1;
     }
+  }
+}
+
+export const doneFile = (indexPath) => indexPath.replace(/\.md$/, '-done.md');
+const ownEntry = (id, rel) => new RegExp(`^- \\d{4}-\\d{2}-\\d{2}: ${id} \\(.*; detail: ${rel}/detail/${id}\\.md$`, 'm'); // done's own entry, any date (never a hand-written line)
+
+const MOVED = /^moved out \(\d{4}-\d{2}-\d{2}\)$/gm; // one per finished done, in detail/<id>.md
+function writeWhole(path, text) { // through a temporary file and a rename: never half written
+  writeFileSync(`${path}.tmp-${process.pid}`, text);
+  renameSync(`${path}.tmp-${process.pid}`, path);
+}
+
+// Moves an item out without dropping text (W21, W22), one run at a time (actions/.lock): (0) build, then
+// stop if that changed the item (an owner edit from the index) or owner text waits; (1) the item word for
+// word to detail/<id>.md; (2) an entry first under the kind's heading; (3) the file deleted; (4) build. A
+// stop before (3) leaves both copies and a rerun finishes (1-2 skipped if done); past (3), run build.
+export function doneItem(indexPath, id, text, { today = localDate(), after = () => {} } = {}) {
+  const dir = itemsDir(indexPath);
+  const rel = basename(dir);
+  const path = join(dir, `${id}.md`);
+  const lock = join(dir, '.lock');
+  const entryText = text.replace(/\s+/g, ' ').trim();
+  if (!ID.test(id)) throw new Error(`bad id: ${id}`);
+  if (!entryText) throw new Error('the done entry needs a text: what was done or decided');
+  if (!existsSync(path)) throw new Error(`no item file ${rel}/${id}.md (if a done run stopped after deleting it, run build)`);
+  for (let n = 0; ; n += 1) { // a lock over a minute old was left by a stopped run (done takes under a second): taken over once
+    try { writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); break; } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      if (n || Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? 0) < 60e3) throw new Error(`nothing written: another done runs (${rel}/.lock): wait a minute, then rerun`);
+      rmSync(lock, { force: true });
+    }
+  }
+  try {
+    const before = readFileSync(path, 'utf8');
+    const { header } = parseItem(before);
+    const heading = loadConfig(dir).doneHeadings?.[header.kind];
+    const done = doneFile(indexPath);
+    if (header.id !== id) throw new Error(`nothing written: ${rel}/${id}.md holds id ${header.id}`);
+    if (!heading) throw new Error(`nothing written: no done heading for kind "${header.kind}": add one to ${basename(done)} and "doneHeadings" in ${rel}/_config.json first (never move an item by hand)`);
+    if (!existsSync(done)) throw new Error(`nothing written: no done file ${basename(done)}`);
+    const atHeading = (l) => l.trimEnd() === `## ${heading}`;
+    if (readFileSync(done, 'utf8').split('\n').filter(atHeading).length !== 1) throw new Error(`nothing written: ${basename(done)} needs exactly one heading "## ${heading}"`);
+    build(indexPath);
+    after(0);
+    const itemText = readFileSync(path, 'utf8');
+    const { header: { title, status }, body } = parseItem(itemText);
+    const open = (t) => { const p = parseItem(t); return formatItem({ ...p.header, status: undefined }, p.body); };
+    const ticked = status === 'done' && open(itemText) === open(before); // a tick brought in by (0) is no edit to read
+    if ((itemText !== before && !ticked) || ownerWroteLast(body)) throw new Error(`nothing moved: owner edits wait in ${rel}/${id}.md: read them, answer with a "Claude (<date>):" line, then rerun done`);
+    const detailPath = join(dir, 'detail', `${id}.md`);
+    const old = existsSync(detailPath) ? readFileSync(detailPath, 'utf8') : null;
+    if (!old?.endsWith(itemText)) {
+      mkdirSync(dirname(detailPath), { recursive: true });
+      const head = old === null ? `# ${id}: ${title}\n` : old.replace(/\n*$/, '\n');
+      writeWhole(detailPath, `${head}\n## Item text when done (${today})\n\n${itemText}`);
+    }
+    after(1);
+    const doneText = readFileSync(done, 'utf8');
+    const lines = doneText.split('\n');
+    const entry = `- ${today}: ${id} (${title}): ${entryText}; detail: ${rel}/detail/${id}.md`;
+    const at = lines.findIndex((l) => ownEntry(id, rel).test(l));
+    // Kept: the newest entry, when it has the same text after the date and no finished move (a "moved out" line in detail) followed it.
+    const moves = (readFileSync(detailPath, 'utf8').match(MOVED) ?? []).length;
+    const kept = lines.filter((l) => ownEntry(id, rel).test(l)).length > moves && lines[at]?.slice(14) === entry.slice(14) ? lines[at] : null;
+    const earlier = kept ? undefined : lines[at];
+    if (!kept) {
+      const h = lines.findIndex(atHeading);
+      let k = lines.findIndex((l, j) => j > h && /^(- |#{1,3} )/.test(l));
+      if (k < 0) k = lines.length;
+      // An earlier entry with another text (a reopened item, a rerun, an owner's wording) stays below the new one.
+      if (lines[k]?.startsWith('- ')) lines.splice(k, 0, entry);
+      else { // no entry yet: after the section's own text, before a ### or the next heading
+        while (k - 1 > h && lines[k - 1].trim() === '') k -= 1;
+        lines.splice(k, 0, '', entry, ...(lines[k]?.trim() ? [''] : []));
+      }
+      writeWhole(done, lines.join('\n'));
+    }
+    after(2);
+    // Another session's build may have brought an owner reply in since (0): deleting would lose it.
+    if (readFileSync(path, 'utf8') !== itemText) { // and its entry, written before the reply was read, is taken back
+      if (!kept && readFileSync(done, 'utf8') === lines.join('\n')) writeWhole(done, doneText);
+      throw new Error(`nothing deleted: ${rel}/${id}.md changed during done: rerun done`);
+    }
+    writeWhole(detailPath, `${readFileSync(detailPath, 'utf8')}\nmoved out (${today})\n`);
+    unlinkSync(path);
+    after(3);
+    build(indexPath);
+    return kept ? `kept the existing entry: ${kept}` : `${entry}${earlier ? `\nkept the earlier entry: ${earlier}` : ''}`;
+  } finally { // release only our own lock, and never hide the outcome
+    try { if (readFileSync(lock, 'utf8') === `${process.pid}\n`) unlinkSync(lock); } catch { /* already gone */ }
   }
 }
 
@@ -557,15 +661,20 @@ export function parseWhole(text, today) {
       || (BOLD.test(line) && style !== 'bullet')
       || (BULLET.test(line) && (style === 'bullet' || Boolean(BULLET.exec(line)[1])));
     // Section text: one paragraph at the margin, after a blank line, followed (after blank lines)
-    // directly by an item. Anything else at the margin stays in the item above it.
+    // directly by an item, with no code-like line (W23: a fence, ___, a shell or Python prompt, a
+    // Node.js footer, a [TAG]: a paste is no intro). Anything else stays in the item above it.
+    let fence = false;
+    const inFence = s.lines.map((l) => { const mark = /^\s*(```|~~~)/.test(l); fence = fence !== mark; return mark || fence; });
+    const codeLike = (k) => inFence[k] || /^\s*_{3,}\s*$|^(\$|\S+@\S+[$#]|PS [^>]*>|>>>) |^Node\.js v\d|^\[[^\]\s]+\](?!\()/.test(s.lines[k]);
     const groupStart = new Set();
     s.lines.forEach((line, i) => {
       if (style === 'bold' || i === 0 || s.lines[i - 1].trim() !== '' || !/^[^\s\->`|_]/.test(line)) return;
       if (startsItem(line) || /^### /.test(line)) return;
       let j = i;
       while (j < s.lines.length && s.lines[j].trim() !== '' && !startsItem(s.lines[j])) j += 1;
+      const code = Array.from({ length: j - i }, (_, k) => i + k).some(codeLike);
       while (j < s.lines.length && s.lines[j].trim() === '') j += 1;
-      if (j < s.lines.length && startsItem(s.lines[j])) groupStart.add(i);
+      if (j < s.lines.length && startsItem(s.lines[j]) && !code) groupStart.add(i);
     });
     const flush = () => {
       if (!cur) return;
@@ -674,26 +783,31 @@ export function split(indexPath, today = localDate()) {
   // In bold sections plain paragraphs stay in the item above them: list them for a person to check.
   const unsure = items.filter((i) => i.lines.slice(1).some((l, k) => /^[^\s\->`|*]/.test(l) && i.lines[k].trim() === ''))
     .map((i) => `${i.header.id}.md`);
-  return { count: items.length, long, auto: items.filter((i) => i.auto).map((i) => `${i.header.id}.md`), unsure, made };
+  // split writes no doneHeadings: until each is added (with its heading in the done file), done refuses that kind.
+  const noDone = config.sections.map((sct) => sct.kind);
+  return { count: items.length, long, auto: items.filter((i) => i.auto).map((i) => `${i.header.id}.md`), unsure, made, noDone };
 }
 
 function main(argv) {
   const [cmd, path, ...rest] = argv;
-  if (!['build', 'check', 'split', 'new'].includes(cmd) || !path || (cmd === 'new' && rest.length < 3)) {
+  if (!['build', 'check', 'split', 'new', 'done'].includes(cmd) || !path || rest.length < ({ new: 3, done: 2 }[cmd] ?? 0)) {
     process.stderr.write('usage: actions-index.mjs build|check|split <actions.md>\n'
-      + '       actions-index.mjs new <actions.md> <kind> <id prefix> <title...>\n');
+      + '       actions-index.mjs new <actions.md> <kind> <id prefix> <title...>\n'
+      + '       actions-index.mjs done <actions.md> <id> <entry text...>\n');
     return 2;
   }
   try {
     if (cmd === 'build') build(path);
     if (cmd === 'new') process.stdout.write(`${newItem(path, rest[0], rest[1], rest.slice(2).join(' '))}\n`);
+    if (cmd === 'done') process.stdout.write(`${doneItem(path, rest[0], rest.slice(1).join(' '))}\n`);
     if (cmd === 'split') {
-      const { count, long, auto, unsure, made } = split(path);
+      const { count, long, auto, unsure, made, noDone } = split(path);
       process.stdout.write(`${count} items written to ${itemsDir(path)}\n`);
-      if (long.length) process.stdout.write(`over ${ITEM_MAX_LINES} lines, to shorten: ${long.join(' ')}\n`);
+      if (long.length) process.stdout.write(`over ${ITEM_MAX_LINES} lines, to split or move detail word for word: ${long.join(' ')}\n`);
       if (auto.length) process.stdout.write(`no id in the text, given one: ${auto.join(' ')}\n`);
       if (unsure.length) process.stdout.write(`a plain paragraph inside, maybe section text: ${unsure.join(' ')}\n`);
       if (made.length) process.stdout.write(`groups made from text between items, to check:\n  ${made.join('\n  ')}\n`);
+      process.stdout.write(`no done heading, so done refuses them until "doneHeadings" in _config.json and the headings in ${basename(doneFile(path))} are added: ${noDone.join(' ')}\n`);
     }
     if (cmd === 'check') {
       const problems = check(path);
