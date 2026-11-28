@@ -68,7 +68,7 @@ raises a level.
   whole (glossary, help, tooltips, decision-card and alert texts; a text stating a formula or value,
   such as the "square root of 252" tooltips, is level 3 by content) and
   `packages/content/messages/ja.json` the same way, every plug-in's `messages/**/*.json` (public and
-  private) the same way, and `.env.example`. A messages file (`en.json`, `ja.json`, any plug-in's
+  private) the same way, and `env.example`. A messages file (`en.json`, `ja.json`, any plug-in's
   `messages/**/*.json`) has no headings, so a change brings it whole into scope (`/build` section 9),
   with the same keys in the other language files. Its parts are groups of whole top-level keys, filled in file order (slug: the key), of
   at most 4,000 words. A key counts as its `en.json` words (string values split on

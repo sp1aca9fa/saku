@@ -60,7 +60,7 @@ that no earlier block in `~/.ssh/config` (`Host *`) offers a different key first
 ## 2. Settings and keys
 
 ```bash
-cp .env.example .env && chmod 600 .env
+cp env.example .env && chmod 600 .env
 ```
 
 Fill in `AUTH_SECRET` (`openssl rand -base64 48`, kept in a password manager) and the key of every

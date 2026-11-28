@@ -27,7 +27,7 @@ Needs Node 24 (the version in `.nvmrc`) and pnpm (fetched by `corepack enable`).
 git clone https://github.com/<you>/saku.git && cd saku
 corepack enable
 pnpm install
-cp .env.example .env && chmod 600 .env   # see docs/setup.md for what to fill in
+cp env.example .env && chmod 600 .env   # see docs/setup.md for what to fill in
 pnpm db:migrate
 pnpm test                                # runs on synthetic fixtures, no network
 pnpm check:all                           # typecheck, lint, format, tests, docs check
