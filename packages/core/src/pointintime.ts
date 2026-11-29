@@ -105,6 +105,14 @@ export class PointInTime {
   }
 
   /**
+   * The date of the first stored observation (a value or a withdrawal; undefined when none): no
+   * read for an earlier date gives a value, so a search for the first value starts here.
+   */
+  get firstDate(): TradingDate | undefined {
+    return this.dates[0];
+  }
+
+  /**
    * The latest observation dated on or before `date` that was known at `at`, in its latest
    * version known then. `firstKnown`: when nothing was known yet (before a source's vintage
    * history starts), use the observation's first known version instead (what a read at the

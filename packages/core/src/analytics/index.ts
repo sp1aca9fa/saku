@@ -7,3 +7,4 @@ export * from './periods';
 export * from './sweep';
 export * from './projection';
 export * from './seed';
+export * from './trial-health';
