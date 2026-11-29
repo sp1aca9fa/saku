@@ -93,6 +93,15 @@ export interface SymbolInput {
   domicile?: string | null;
 }
 
+/**
+ * The asset classes a symbol may carry (requirements 03-assets: a closed list, written exactly,
+ * lowercase). Tax eligibility reads them (`docs/plugins.md` "eligibility"), so a typo such as
+ * `Equity` or `bonds` is refused at import rather than stored. A new class is a requirements
+ * change, with what eligibility makes of it. A listed class is never renamed or removed (a new class
+ * is added instead).
+ */
+export const ASSET_CLASSES = ['equity', 'bond', 'commodity', 'real_estate'] as const;
+
 const SYMBOL_FIELDS: readonly string[] = [
   'ticker',
   'tier',
@@ -107,7 +116,7 @@ const SYMBOL_FIELDS: readonly string[] = [
 
 /**
  * Symbols checked whole (`upsertSymbols` and `pnpm symbols import`): a ticker, a tier (a whole
- * number from 0), an asset class, an ISO 4217 currency, a stated leverage factor (a finite
+ * number from 0), an asset class from `ASSET_CLASSES`, an ISO 4217 currency, a stated leverage factor (a finite
  * number other than 0); optional fields text or `null`, a domicile an ISO 3166-1 alpha-2 code;
  * no unknown fields; each ticker listed once. Throws naming every problem.
  */
@@ -132,8 +141,12 @@ export function parseSymbolList(value: unknown): SymbolInput[] {
     if (typeof o.tier !== 'number' || !Number.isInteger(o.tier) || o.tier < 0) {
       problems.push(`${name}: tier must be a whole number from 0`);
     }
-    if (typeof o.assetClass !== 'string' || o.assetClass === '') {
-      problems.push(`${name}: assetClass missing`);
+    if (typeof o.assetClass !== 'string') {
+      problems.push(`${name}: assetClass missing (one of ${ASSET_CLASSES.join(', ')})`);
+    } else if (!(ASSET_CLASSES as readonly string[]).includes(o.assetClass)) {
+      problems.push(
+        `${name}: assetClass "${o.assetClass}" is not one of ${ASSET_CLASSES.join(', ')} (an asset none of them fits is not imported, never under the nearest one; requirements 03)`,
+      );
     }
     if (typeof o.currency !== 'string' || !/^[A-Z]{3}$/.test(o.currency)) {
       problems.push(`${name}: currency must be an ISO 4217 code`);

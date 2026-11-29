@@ -1,12 +1,13 @@
 // The default universe template (`templates/universe/us-etf-tier0.json`) holds Tier 0 as the
 // requirements list it (03-assets): every ticker, its leverage and underlying (layer C pairs) and
 // SPY's index series (layer C index check).
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { findRepoRoot } from './env';
 import { eq, sql } from 'drizzle-orm';
 import {
+  ASSET_CLASSES,
   activeSymbols,
   parseSymbolFile,
   parseSymbolList,
@@ -85,6 +86,56 @@ describe('Tier 0 universe template', () => {
     expect(() => parseSymbolList({})).toThrow(/list/);
   });
 
+  it('accepts only the listed asset classes (03-assets), written exactly', () => {
+    const ok = { ticker: 'AAA', tier: 0, assetClass: 'equity', currency: 'USD', leverageFactor: 1 };
+    expect(ASSET_CLASSES).toEqual(['equity', 'bond', 'commodity', 'real_estate']);
+    for (const assetClass of ASSET_CLASSES) {
+      expect(parseSymbolList([{ ...ok, assetClass }])).toHaveLength(1);
+    }
+    for (const bad of ['Equity', 'bonds', 'cash', '', ' equity', 'REAL_ESTATE']) {
+      expect(() => parseSymbolList([{ ...ok, assetClass: bad }])).toThrow(
+        `AAA: assetClass "${bad}" is not one of equity, bond, commodity, real_estate (an asset none of them fits is not imported, never under the nearest one; requirements 03)`,
+      );
+    }
+    for (const bad of [undefined, null, 1]) {
+      expect(() => parseSymbolList([{ ...ok, assetClass: bad }])).toThrow(
+        'AAA: assetClass missing (one of equity, bond, commodity, real_estate)',
+      );
+    }
+    // A refused class is listed with every other problem, in one message.
+    let message = '';
+    try {
+      parseSymbolList([
+        { ...ok, assetClass: 'Equity' },
+        { ...ok, ticker: 'BBB', currency: 'usd' },
+        { ...ok, ticker: 'CCC', assetClass: 'bonds', leverageFactor: 0 },
+      ]);
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/^Symbols refused: /);
+    for (const part of [
+      'AAA: assetClass "Equity"',
+      'BBB: currency must be an ISO 4217 code',
+      'CCC: assetClass "bonds"',
+      'CCC: leverageFactor must be stated',
+    ]) {
+      expect(message).toContain(part);
+    }
+  });
+
+  it('every universe template uses only listed asset classes and imports', async () => {
+    const dir = join(findRepoRoot(), 'templates', 'universe');
+    const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
+    expect(files.length).toBeGreaterThan(0);
+    for (const f of files) {
+      const db = await testDb();
+      const list = parseSymbolFile(readFileSync(join(dir, f), 'utf8'));
+      await upsertSymbols(db, list);
+      expect((await activeSymbols(db)).length).toBe(list.length);
+    }
+  });
+
   it('upsertSymbols checks the list whole and keeps what a re-import leaves out', async () => {
     const db = await testDb();
     const spy = {
@@ -118,6 +169,17 @@ describe('Tier 0 universe template', () => {
       ]),
     ).rejects.toThrow(/BAD: leverageFactor must be stated/);
     expect((await activeSymbols(db)).map((s) => s.ticker)).toEqual(['SPY', 'SSO']);
+    // An unlisted class, on a new symbol or a stored one, writes nothing and changes nothing.
+    const before = await db.select().from(symbols);
+    const revisions = await db.select().from(symbolRevisions);
+    await expect(
+      upsertSymbols(db, [
+        { ...spy, ticker: 'NEW' },
+        { ...spy, assetClass: 'Equity' },
+      ]),
+    ).rejects.toThrow(/SPY: assetClass "Equity" is not one of/);
+    expect(await db.select().from(symbols)).toEqual(before);
+    expect(await db.select().from(symbolRevisions)).toEqual(revisions);
   });
 });
 

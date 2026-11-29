@@ -1,6 +1,8 @@
 // Values stored in the database and shared by jobs, plug-ins and the app. Lists here are stable:
 // the database enforces them with CHECK constraints, and SQLite can only widen those by
-// rebuilding a table, so open-ended lists (asset classes, data kinds) stay unchecked text.
+// rebuilding a table, so open-ended lists (data kinds) stay unchecked text. Asset classes are a
+// closed list (requirements 03), checked on write by `ASSET_CLASSES` in `@saku/db`, and stored as
+// unchecked text only because a CHECK could not be widened without rebuilding the table.
 
 /** A trading date in America/New_York, `YYYY-MM-DD`. Never a `Date` in core logic. */
 export type TradingDate = string;

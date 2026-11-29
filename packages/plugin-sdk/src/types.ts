@@ -336,7 +336,10 @@ export interface TaxEligibility {
    * symbol import requires every symbol to state its factor (1 for an unleveraged fund).
    */
   leveraged: boolean;
-  /** The asset classes it may hold (`symbols.asset_class`), or `'all'`. */
+  /**
+   * The asset classes it may hold (requirements 03's list, `symbols.asset_class`), or `'all'`. A
+   * value outside that list is not refused at load yet and matches no symbol.
+   */
   assetClasses: 'all' | string[];
   /**
    * Only products the regime designates (a list kept by an authority, e.g. funds approved for a
