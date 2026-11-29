@@ -29,7 +29,7 @@ Benchmark calibrated to about 50; weakest-link aggregation (v1: the geometric me
 - Parameter ensembles preferred over single parameters. Assume edges decay after publication; judge on post-registration results. Immutable once registered. No curated risk profiles.
 
 ## Exploratory library
-- Strategies found by the exploration loop (`docs/ai-maintained.md`, component 1): a weekly server sweep of variations of every registered strategy, and a monthly Claude round that logs ideas with their reason before testing and registers at most 3 per month.
+- Strategies found by the exploration loop (`docs/ai-maintained.md`, component 1): a weekly server sweep of variations of a draft made from each registered strategy's latest version (requirements 05 "Registering"), and a monthly Claude round that logs ideas with their reason before testing and registers at most 3 per month.
 - Labeled "hypothesis, not evidence" and shown apart from the research library; their own trial count (every variant tested, failed ones too) feeds their deflated Sharpe and robustness score, separate from the research library's.
 - Same finder eligibility as library strategies (registered ≥ 126 trading days (about 6 months) and the rest); never moved into the research library without a cited study. Retired strategies keep their forward records.
 
