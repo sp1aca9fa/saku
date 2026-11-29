@@ -1069,6 +1069,9 @@ Market data and testfol daily equity curves are never committed to the public re
   - `equity`, `bond`, `commodity` and `real_estate`, written exactly (lowercase); every write of a symbol's class refuses any other (today only the import writes it, and refuses the whole file). Which listed class an asset takes is the admin's call; an asset no listed class fits is not imported until a class is added to 03, never under the nearest one; a new class is a change to 03 with what eligibility makes of it.
   - A listed class is never renamed or removed (a new class is added instead, and a symbol moved to it goes through the revision log), so a stored symbol's class never leaves the list and no regime loses symbols to a rename.
   - A tax regime's `assetClasses` naming a class off the list will be refused at plug-in load (decided; the check is not built yet, planned before B1 tax eligibility): until then such a value matches no symbol (`docs/plugins.md` "eligibility").
+- 2026-11-30 (data-health-docs-4): robustness score D8 readings for the data-health build (`docs/robustness-score.md` "Changes within version 1", no approved number changed).
+  - FX of a version that may hold `CASH_BASE` (base currency not USD) is graded on every scored day from the FX series' first value on, held or not, as `CASH_USD` (the conservative reading of "reads or may hold"); an unknown point is not a red day by itself, and a component that needs it has no value (as D4); a benchmark closure is not missing, a missing benchmark bar is red once (graded per session of the benchmark's calendar, `benchmarkSessions`).
+  - Two interims, the conservative side, until the owner decides: a version date before the benchmark's first stored canonical bar makes the whole score and every component insufficient (C126); a version date the benchmark lacks leaves T without a value, so the overall score is not shown (C127).
 <!-- split: docs/requirements/15-plugins.md -->
 # 15. Plug-ins
 
