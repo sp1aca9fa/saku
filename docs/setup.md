@@ -301,7 +301,15 @@ push. Every update is in the activity log; the log is `~/.local/state/saku/updat
 
 It installs a new commit only after GitHub CI passed on that exact commit (`ops/ci-status.sh` reads
 its check runs; the repo is public, so no token), and updates to that commit even when a later one
-arrived meanwhile (that one waits for its own CI). While CI runs, or when GitHub gives no usable
+arrived meanwhile (that one waits for its own CI). The script reads each check run's name, which
+GitHub takes from the job id (`check` in `.github/workflows/ci.yml`) while the job sets no
+`name:` or `strategy:`. Every run counts except one named exactly `process-check` (the process job,
+which reports on how the work was reviewed, once `.github/workflows/process.yml` is added: whatever
+its result, it never holds an update back). Passed means a run named exactly `check` concluded
+success and every counted run completed with success, neutral or skipped. A counted run that
+completed with any other result (failed, cancelled, timed out, ...) is a CI failure (below), even
+while others still run; otherwise one not completed yet, or no `check` that concluded success, means
+waiting. More runs than GitHub lists on one page (100) count as no usable answer. While CI runs, or when GitHub gives no usable
 answer (no network, an error, its rate limit), nothing changes and the next check asks again; the
 update log notes it once per commit and status. When the server has gone 24 hours without updating
 because CI is not green (counted from the first check that found a newer commit waiting on the server's current version,
@@ -320,6 +328,16 @@ script prints the commit's CI status as a warning and updates anyway. A fork wit
 - A commit CI never runs on (`[skip ci]` in its message, a push that changes only ignored paths, a
   disabled workflow) is never installed by the automatic update: it waits, and the 24-hour alert
   says so. Push a commit CI runs on, or update by hand.
+- The same holds when the job `check` is renamed, removed or skipped (a job-level `if:`, `name:` or
+  `strategy:` does that): CI did not test the commit, so every commit waits. The 24-hour alert then
+  shows CI as pending (not finished or not started) while the Actions tab shows CI green or
+  skipped; that mismatch is this case. On a development machine, `pnpm vitest run
+  packages/plugin-sdk/src/ci-status.test.ts` names the cause (those tests refuse the job-level
+  `if:`, `name:` and `strategy:` keys). Fix the workflow and push; the next commit CI tests is
+  installed. Renaming the job on purpose means changing `ops/ci-status.sh` and its tests to match,
+  and the server judges each new commit with the script it already has, so that commit is never
+  installed automatically: once the Actions tab shows the renamed job green, run
+  `ops/update-server.sh` by hand once (it installs the newest push without waiting for CI).
 
 ```bash
 sudo cp ops/systemd/saku-update.* /etc/systemd/system/
