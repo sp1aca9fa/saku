@@ -160,6 +160,46 @@ describe('registerStrategy', () => {
     expect(await db.select().from(schema.strategyVersions)).toHaveLength(0);
     expect(existsSync(join(dir, 'jobs.lock'))).toBe(true);
   });
+
+  // docs/indicators.md "Version freeze": an indicator without totalReturn passes check
+  // and registers as written, under key set 2: the hashed text keeps it absent and the stored
+  // version reads it back as total return.
+  it('registers an indicator without totalReturn as written, under key set 2', async () => {
+    const db = await passed();
+    const left = { indicator: 'volatility', ticker: 'AAA', length: 2 };
+    const s = Strategy.parse({
+      ...draft(),
+      signals: [{ id: 'A', type: 'compare', left, op: '<', right: { threshold: 25 } }],
+      allocations: [
+        { name: 'In', when: { all: ['A'] }, holdings: [{ ticker: 'AAA', weight: 100 }] },
+        { name: 'Out', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
+      ],
+    });
+    expect(s.signals[0]).not.toHaveProperty('left.totalReturn');
+    const checked = await checkStrategy(db, s, { through: D[3], sessions, lockDir: lockDir() });
+    expect(checked.stderr).toEqual([]);
+    expect(checked.exitCode).toBe(0);
+    expect(checked.stdout.slice(-2)).toEqual(['Ready to register.', MODEL_LINE]);
+    const out = await registerStrategy(db, {
+      strategy: s,
+      ownerId: null,
+      through: D[3],
+      sessions,
+      lockDir: lockDir(),
+    });
+    expect(out.stderr).toEqual([]);
+    expect(out.exitCode).toBe(0);
+    const [v] = await db.select().from(schema.strategyVersions);
+    expect(v!.modelKeys).toBe(2);
+    expect(v!.canonicalJson).not.toContain('"totalReturn"');
+    expect(JSON.parse(v!.canonicalJson).strategy.signals[0].left).toEqual(left);
+    const read = parseVersion(v!);
+    expect(read).toHaveProperty('strategy');
+    const stored = (read as { strategy: Strategy }).strategy;
+    expect(stored.model).toEqual(CURRENT_MODEL);
+    expect(stored.model.omittedTotalReturn).toBe('total-return');
+    expect(stored.signals[0]).not.toHaveProperty('left.totalReturn');
+  });
 });
 
 describe('registerStrategy costs', () => {
@@ -283,7 +323,7 @@ describe('checkStrategy (pnpm strategy check)', () => {
 
 /** The preview's model line (docs/indicators.md "Version freeze"): what register stores. */
 const MODEL_LINE =
-  'Engine model frozen into the version: bands points, synthetic leverage testfol, rebalancing drift, total-return basis first-day (key set 1). A later engine change does not reach this version.';
+  'Engine model frozen into the version: bands points, synthetic leverage testfol, rebalancing drift, total-return basis first-day, an indicator without totalReturn reads total-return (key set 2). A later change to these settings does not reach this version; other engine changes, such as a fix to a calculation error, can (days already recorded stay as signaled).';
 
 describe('previewRegistration', () => {
   const input = (execution: string, dir: string) => ({
@@ -330,7 +370,24 @@ describe('previewRegistration', () => {
       strategy: lev('AAA?L=3&SW=1'),
     });
     expect(out.stdout).toContain(
-      "AAA?L=3&SW=1 runs with E 1% a year, SW 1 and SP 0.4% a year; each one the ticker does not write is the default. E's default is Saku's reading of testfol's default expense (0.5% a year per point of leverage above 1, 0.333% per point below 0), not a figure testfol states for this fund.",
+      "AAA?L=3&SW=1 runs with E 1% a year, SW 1 and SP 0.4% a year; each one the ticker does not write is the default. The defaults are general, not figures for this fund: SW's and SP's are testfol's, from its holdings analysis of several popular leveraged funds, and E's is Saku's reading of testfol's default expense (0.5% a year per point of leverage above 1, 0.333% per point below 0).",
+    );
+    // E written: said as written, and only SW's and SP's defaults are named (as testfol's).
+    const expense = await previewRegistration(db, {
+      ...input('next_open', lockDir()),
+      strategy: lev('AAA?L=3&E=0.9'),
+    });
+    expect(expense.stdout).toContain(
+      "AAA?L=3&E=0.9 runs with E 0.9% a year as written, SW 1.1 and SP 0.4% a year; each of SW and SP the ticker does not write is the default. The defaults are general, not figures for this fund: testfol's, from its holdings analysis of several popular leveraged funds.",
+    );
+    expect(expense.stdout.some((l) => l.includes("Saku's reading"))).toBe(false);
+    // E and SW written, inverse: only SP is a default (negative for an inverse fund).
+    const inverse = await previewRegistration(db, {
+      ...input('next_open', lockDir()),
+      strategy: lev('AAA?L=-2&E=0.9&SW=1.2'),
+    });
+    expect(inverse.stdout).toContain(
+      "AAA?L=-2&E=0.9&SW=1.2 runs with E 0.9% a year as written, SW 1.2 and SP -0.4% a year; each of SW and SP the ticker does not write is the default. The defaults are general, not figures for this fund: testfol's, from its holdings analysis of several popular leveraged funds.",
     );
     // All three written: nothing to name.
     const all = await previewRegistration(db, {
@@ -352,6 +409,45 @@ describe('previewRegistration', () => {
       strategy: lev('AAA?L=1&E=0.2'),
     });
     expect(written.stdout.some((l) => l.includes('runs with E'))).toBe(false);
+  });
+
+  it("says ready, would not register and its notes in the install's primary language", async () => {
+    const db = await passed();
+    await setSetting(db, 'primary_language', 'ja');
+    const ja = translator('ja');
+    const ready = await previewRegistration(db, input('next_open', lockDir()));
+    expect(ready.exitCode).toBe(0);
+    expect(ready.stdout[0]).toBe(ja('registration.ready'));
+    expect(ready.stdout[0]).not.toBe('Ready to register.');
+    expect(ready.stdout).toContain(
+      ja('registration.modelLine', {
+        ...REGISTRATION_MODEL.model,
+        modelKeys: REGISTRATION_MODEL.modelKeys,
+      }),
+    );
+    const id = (await symbolId(db, 'AAA'))!;
+    // A canonical row on a Saturday: a note, refused or not.
+    await db
+      .insert(schema.bars)
+      .values({ symbolId: id, date: '2026-01-03', close: 1, source: 'p', status: 'red' });
+    const out = await previewRegistration(db, input('same_close', lockDir()));
+    expect(out.exitCode).toBe(1);
+    expect(out.stderr).toEqual([
+      `${ja('registration.wouldNotRegister')}\n- ${ja('registration.sameCloseRefused')}`,
+    ]);
+    expect(out.stdout[0]).toBe(ja('registration.notes'));
+    const registered = await registerStrategy(db, {
+      strategy: strategy('same_close'),
+      ownerId: null,
+      through: D[3],
+      sessions,
+      lockDir: lockDir(),
+    });
+    expect(registered.stderr).toEqual([
+      `${ja('registration.notRegistered')}\n- ${ja('registration.sameCloseRefused')}`,
+    ]);
+    expect(registered.stdout[0]).toBe(ja('registration.notes'));
+    expect(await db.select().from(schema.strategyVersions)).toHaveLength(0);
   });
 
   it('refuses while a job holds the lock', async () => {
@@ -406,16 +502,6 @@ describe('strategy check refusals, at check and at registration', () => {
     ],
   });
   const CASES: [string, ReturnType<typeof written>][] = [
-    [
-      'totalReturnOmitted',
-      written({
-        compare: {
-          left: { indicator: 'volatility', ticker: 'AAA', length: 20 },
-          op: '<',
-          right: { threshold: 25 },
-        },
-      }),
-    ],
     [
       'trPriceAgainstLevel',
       written({ compare: { left: tr({ indicator: 'price' }), right: { threshold: 100 } } }),
@@ -628,10 +714,8 @@ describe('strategy check refusals, at check and at registration', () => {
   });
 
   it('names where it is and says it in the install language', async () => {
-    const s = Strategy.parse(CASES[0]![1]);
-    expect(refusalLines(en, s)).toEqual([
-      `signals.0.left: ${en('strategyCheck.totalReturnOmitted')}`,
-    ]);
+    const s = Strategy.parse(CASES.find(([c]) => c === 'trPriceAgainstLevel')![1]);
+    expect(refusalLines(en, s)).toEqual([`signals.0: ${en('strategyCheck.trPriceAgainstLevel')}`]);
     // A refusal of the whole strategy has no path and starts with a capital.
     expect(refusalLines(en, Strategy.parse(written({ cash: 'CASH_BASE' })))).toEqual([
       expect.stringMatching(/^The strategy may hold cash in the base currency \(CASH_BASE\)/),
@@ -640,9 +724,77 @@ describe('strategy check refusals, at check and at registration', () => {
     await setSetting(db, 'primary_language', 'ja');
     const ja = translator('ja');
     expect((await checkStrategy(db, s)).stderr).toEqual([
-      `${ja('strategyCheck.refused')}\n- signals.0.left: ${ja('strategyCheck.totalReturnOmitted')}`,
+      `${ja('strategyCheck.refused')}\n- signals.0: ${ja('strategyCheck.trPriceAgainstLevel')}`,
     ]);
-    expect(ja('strategyCheck.totalReturnOmitted')).not.toBe(en('strategyCheck.totalReturnOmitted'));
+    expect(ja('strategyCheck.trPriceAgainstLevel')).not.toBe(
+      en('strategyCheck.trPriceAgainstLevel'),
+    );
+  });
+
+  // totalreturn-default: a draft reads an omitted totalReturn as total return (the current
+  // model), so an omitted operand is no refusal of its own (totalReturnOmitted is gone), and the
+  // C26 rules read it as written `true` (docs/indicators.md "Series" *Omitted*, through the commands).
+  it('an omitted totalReturn is refused only where written `true` would be', () => {
+    const omitted = (o: Record<string, unknown>) => ({ ticker: 'AAA', ...o });
+    const pairs: [string, ReturnType<typeof written>, ReturnType<typeof written>][] = [
+      [
+        'trPriceAgainstLevel',
+        written({ compare: { left: omitted({ indicator: 'price' }), right: { threshold: 100 } } }),
+        written({ compare: { left: tr({ indicator: 'price' }), right: { threshold: 100 } } }),
+      ],
+      [
+        'plainAgainstTotalReturn',
+        written({
+          compare: {
+            left: { indicator: 'price', ticker: 'AAA', totalReturn: false },
+            right: omitted({ indicator: 'sma', length: 5 }),
+          },
+        }),
+        written({
+          compare: {
+            left: { indicator: 'price', ticker: 'AAA', totalReturn: false },
+            right: tr({ indicator: 'sma', length: 5 }),
+          },
+        }),
+      ],
+      [
+        'returnTotalAgainstPlain',
+        written({
+          compare: {
+            left: omitted({ indicator: 'return', length: 20 }),
+            right: { indicator: 'return', ticker: 'AAA', length: 20, totalReturn: false },
+          },
+        }),
+        written({
+          compare: {
+            left: tr({ indicator: 'return', length: 20 }),
+            right: { indicator: 'return', ticker: 'AAA', length: 20, totalReturn: false },
+          },
+        }),
+      ],
+    ];
+    for (const [code, w, twin] of pairs) {
+      const s = Strategy.parse(w);
+      expect(s.model.omittedTotalReturn, code).toBe('total-return');
+      expect(
+        strategyRefusals(s).map((r) => r.code),
+        code,
+      ).toEqual([code]);
+      expect(refusalLines(en, s), code).toEqual(refusalLines(en, Strategy.parse(twin)));
+    }
+    // A percent operand omitted against a level: no refusal (it read the price only before, and
+    // was refused as omitted then).
+    const calm = Strategy.parse(
+      written({
+        compare: {
+          left: omitted({ indicator: 'volatility', length: 20 }),
+          op: '<',
+          right: { threshold: 25 },
+        },
+      }),
+    );
+    expect(strategyRefusals(calm)).toEqual([]);
+    expect(refusalLines(en, calm)).toEqual([]);
   });
 
   it('a points band whose edge a percentage never crosses: refused with why, in en and ja', () => {
@@ -692,16 +844,19 @@ describe('strategy check refusals, at check and at registration', () => {
     expect(refusalLines(en, s)).toEqual([
       `signals.0: ${en('strategyCheck.relativePercentBand', { tolerance: 2 })}`,
     ]);
-    expect(refusalLines(en, s)[0]).toContain('a tolerance of 2 is set');
+    expect(refusalLines(en, s)[0]).toContain('a tolerance of 2% is set');
     const ja = translator('ja');
-    expect(refusalLines(ja, s)[0]).toContain('許容幅 2');
+    expect(refusalLines(ja, s)[0]).toContain('許容幅 2%');
     expect(refusalLines(ja, s)[0]).not.toMatch(/[{}]/);
   });
 
   it('lists every refusal at once, with the unknown costs', async () => {
     const db = await passed();
     await db.delete(schema.appSettings).where(eq(schema.appSettings.key, 'broker_costs'));
-    const s = Strategy.parse({ ...CASES[1]![1], account: 'other' });
+    const s = Strategy.parse({
+      ...CASES.find(([c]) => c === 'trPriceAgainstLevel')![1],
+      account: 'other',
+    });
     const out = await checkStrategy(db, s);
     expect(out.exitCode).toBe(1);
     expect(out.stderr).toEqual([

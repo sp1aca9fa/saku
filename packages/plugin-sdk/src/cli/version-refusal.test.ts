@@ -44,9 +44,25 @@ describe('refusalNote', () => {
     expect(refusalNote({ canonicalJson: text(), modelKeys: 1 })).toMatch(
       /^ {2}REFUSED by the current schema: model: no model is stored, but model_keys is 1/,
     );
-    expect(refusalNote({ canonicalJson: text(CURRENT_MODEL), modelKeys: 1 })).toBeUndefined();
+    // Its key-set-1 model (the current one without omittedTotalReturn) reads; the current model
+    // holds omittedTotalReturn, a key-set-2 key such a version could not store.
+    const { omittedTotalReturn: _key, ...set1 } = CURRENT_MODEL;
+    expect(refusalNote({ canonicalJson: text(set1), modelKeys: 1 })).toBeUndefined();
+    expect(refusalNote({ canonicalJson: text(CURRENT_MODEL), modelKeys: 1 })).toMatch(
+      /REFUSED by the current schema: model\.omittedTotalReturn: "omittedTotalReturn" was added in key set 2/,
+    );
     expect(refusalNote({ canonicalJson: text(CURRENT_MODEL), modelKeys: 0 })).toMatch(
       /REFUSED by the current schema: model\.bands: "bands" was added in key set 1/,
+    );
+  });
+
+  // Key set 2 (totalreturn-default): the current model reads; a model lacking its key does not.
+  it('reads a model_keys 2 version with the current model; refuses one lacking a key', () => {
+    const text = (model?: object) => JSON.stringify({ strategy: { ...strategy('SPY'), model } });
+    expect(refusalNote({ canonicalJson: text(CURRENT_MODEL), modelKeys: 2 })).toBeUndefined();
+    const { omittedTotalReturn: _key, ...set1 } = CURRENT_MODEL;
+    expect(refusalNote({ canonicalJson: text(set1), modelKeys: 2 })).toMatch(
+      /^ {2}REFUSED by the current schema: model\.omittedTotalReturn: /,
     );
   });
 });

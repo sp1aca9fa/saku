@@ -215,9 +215,9 @@
   "indicators": {
     "price": {
       "name": "Price",
-      "tooltip": "The fund's value at the day's close: the plain price (adjusted for splits) or, with total return, a level that also counts reinvested dividends.",
+      "tooltip": "The fund's value at the day's close. In a new strategy, by default the total return: an index of the fund's value with dividends reinvested, 1.0 on its first stored day, so not the fund's price; with totalReturn: false, the plain price (adjusted for splits). A registered version keeps the reading it was registered with.",
       "why": "Most rules compare today's value with something slower, such as its own average.",
-      "example": "Price above its 200-day average: the fund is in an uptrend."
+      "example": "Price above its 200-day average: a common reading of an uptrend, not a forecast."
     },
     "sma": {
       "name": "Simple moving average (SMA)",
@@ -234,7 +234,7 @@
     },
     "return": {
       "name": "Return over N days",
-      "tooltip": "How much the value changed over the last N trading days, in percent: (today / N days ago - 1) x 100.",
+      "tooltip": "How much the value changed over the fund's last N trading days with a price, in percent: (today / N such days ago - 1) x 100 (a day without a price is not counted).",
       "why": "Momentum: funds that rose over recent months have tended to keep rising for a while, though not always.",
       "example": "Return 126 above 0%: the fund is higher than about six months ago."
     },
@@ -242,7 +242,7 @@
       "name": "Volatility",
       "tooltip": "How much the value swings, as a yearly percentage (daily swings x the square root of 252 trading days). The method decides which prices of each day are used.",
       "why": "Calm markets have tended to reward holding risk; very volatile ones are where large losses happen.",
-      "example": "Volatility 20 below 25%: the last 20 days were calm."
+      "example": "Volatility 20 below 25%: the last 20 days swung less than 25% a year."
     },
     "volatilityClose": {
       "name": "Close-to-close volatility",
@@ -252,25 +252,25 @@
     },
     "volatilityParkinson": {
       "name": "Parkinson volatility",
-      "tooltip": "Volatility from each day's high and low instead of the closes, per year, in percent. It needs every day's open, high and low; a day without them gives no value.",
+      "tooltip": "Volatility from each day's high and low instead of the closes, per year, in percent. It needs every day's open, high and low: a day without them leaves every window that holds it without a value (that day and the next N - 1 days), and the strategy takes its safe state on those days. Backtests only for now: registration refuses it until these prices are cross-checked between sources.",
       "why": "The day's range holds more information than one close, so it settles faster with fewer days. It does not see overnight gaps.",
       "example": "A fund trading between 99 and 101 every day gives about 19% a year."
     },
     "volatilityGarmanKlass": {
       "name": "Garman-Klass volatility",
-      "tooltip": "Volatility from each day's open, high, low and close, per year, in percent. It needs all four prices every day; a day without them gives no value.",
+      "tooltip": "Volatility from each day's open, high, low and close, per year, in percent. It needs all four prices every day: a day without them leaves every window that holds it without a value (that day and the next N - 1 days), and the strategy takes its safe state on those days. Backtests only for now: registration refuses it until these prices are cross-checked between sources.",
       "why": "It uses more of each day's prices than the close or the range alone, so it is steadier. It does not see overnight gaps.",
       "example": "Usually lower than close-to-close volatility on the same fund (it misses overnight gaps), so a level set for one does not carry over to the other."
     },
     "volatilityYangZhang": {
       "name": "Yang-Zhang volatility",
-      "tooltip": "Volatility that combines overnight gaps (previous close to open), the open-to-close move and the day's range, per year, in percent. It needs every day's open, high and low.",
+      "tooltip": "Volatility that combines overnight gaps (previous close to open), the open-to-close move and the day's range, per year, in percent. It needs every day's open, high and low: a day without them leaves every window that holds it without a value (that day and the next N - 1 days), and the strategy takes its safe state on those days. Backtests only for now: registration refuses it until these prices are cross-checked between sources.",
       "why": "It counts overnight gaps that the range methods miss, which matters on news days.",
-      "example": "A fund that jumps at the open after news shows higher Yang-Zhang than Parkinson volatility."
+      "example": "A fund that often jumps at the open after news usually shows higher Yang-Zhang than Parkinson volatility."
     },
     "drawdown": {
       "name": "Drawdown",
-      "tooltip": "How far today's value is below its highest value, in percent (0% at a new high). The high is over the last N days, or since the first stored day when no length is set (all-time high).",
+      "tooltip": "How far today's value is below its highest value, as a percentage, 0 or below (-10% is 10% below; 0% at a new high). The high is over the last N days, today included, or since the first stored day when no length is set (all-time high).",
       "why": "It shows how deep the current fall is; many rules step aside after a deep fall or wait for a recovery.",
       "example": "Drawdown -10%: the fund is 10% below its high.",
       "history": "Without a length it depends on every value since the first stored day: a longer history with a higher earlier peak can change it by any amount."
@@ -278,29 +278,29 @@
     "high": {
       "name": "N-day high",
       "tooltip": "The highest closing value of the last N days, today included (closes, not the day's intraday highs).",
-      "why": "A close at a new N-day high is a classic breakout signal.",
-      "example": "Price at its 50-day high: no close in the last 50 days was higher."
+      "why": "A close above the previous N-day high is a classic breakout signal. In Saku it needs a 1-day delay on the high, which is not built yet: a price compared with its own high including today never changes, or changes at most once, so it is refused.",
+      "example": "50-day high 120 on the plain price (totalReturn: false): no split-adjusted close in the last 50 days, today included, was above 120."
     },
     "low": {
       "name": "N-day low",
       "tooltip": "The lowest closing value of the last N days, today included (closes, not the day's intraday lows).",
-      "why": "A close at a new N-day low is a classic breakdown signal, often used to step aside.",
-      "example": "Price at its 20-day low: no close in the last 20 days was lower."
+      "why": "A close below the previous N-day low is a classic breakdown signal, often used to step aside. In Saku it needs a 1-day delay on the low, which is not built yet: a price compared with its own low including today never changes, or changes at most once, so it is refused.",
+      "example": "20-day low 80 on the plain price (totalReturn: false): no split-adjusted close in the last 20 days, today included, was below 80."
     },
     "threshold": {
       "name": "Fixed level",
-      "tooltip": "A fixed number to compare with, for example a volatility of 25 (percent). Plain prices, averages, highs and lows cannot be compared with a fixed level, because a split would change what it means.",
+      "tooltip": "A fixed number to compare with, for example a volatility of 25 (percent). Prices, averages, highs and lows cannot be compared with a fixed level yet: a split changes what a level means on the plain price, and the total-return series starts at 1.0 on its first stored day, so it is not the fund's price.",
       "why": "Percentages such as return, volatility and drawdown mean the same at any price, so a fixed level works for them.",
       "example": "Drawdown below -20: the fund is more than 20% below its high."
     }
   },
   "glossary": {
     "warmUp": "Warm-up: the first days of data on which an indicator has no value yet. A 200-day average needs 200 days of data, so its first 199 days have none; no signal is given before then.",
-    "totalReturn": "Total return: the value of the fund with its dividends reinvested on the ex-dividend date (the first day the price no longer includes them), not only the price.",
-    "annualized": "Per year (annualized): daily volatility scaled to a year with the square root of 252 trading days, so periods of any length compare.",
-    "intradayPrices": "Open, high and low: the day's first trade, highest and lowest price. Some volatility methods need them; a day without them gives no value, never an estimate.",
+    "totalReturn": "Total return: the value of the fund with its dividends reinvested on the ex-dividend date (the first day the price no longer includes them), not only the price. Dividends count as the fund pays them: after any tax withheld inside the fund, before any tax withheld from or owed by the holder, so a taxed holder earns less. Saku's total-return series is an index that starts at 1.0 on its first stored day.",
+    "annualized": "Per year (annualized): a figure turned into a yearly rate so periods of different lengths compare: volatility scales daily swings with the square root of 252 trading days; growth rates (CAGR) use calendar years of 365.25 days and are not given for a period under 365 days.",
+    "intradayPrices": "Open, high and low: the day's opening, highest and lowest price. Some volatility methods need them: a day without them leaves every window that holds it without a value, never an estimate.",
     "allTimeHigh": "All-time high: the highest value since the first day Saku stores for the fund, not necessarily the fund's first trading day.",
-    "syntheticLeverage": "Synthetic leverage (a ticker such as SPY?L=3): a fund built from its base fund's daily return times L (L, the leverage; below 0 an inverse fund), less financing, SW x (L - 1) x (cash rate + SP), and the expense E, reset every day like a leveraged fund. Without them, E is Saku's reading of testfol's default (0.5% a year per point of leverage above 1, 0.333% per point below 0), SW (swap multiplier) 1.1 and SP (spread) 0.4% a year, negative for L below 0. A day at or below -100% leaves the holding at 0."
+    "syntheticLeverage": "Synthetic leverage (a ticker such as SPY?L=3): a fund built from its base fund's daily return times L (L, the leverage; below 0 an inverse fund; never 0, and, in a new strategy, not between 0 and 1 yet), less financing, SW x (L - 1) x (cash rate + SP), and the expense E (both in percent a year; each trading day takes 1/252 of them), reset every day like a leveraged fund. Without them, in a new strategy, E is Saku's reading of testfol's default (0.5% a year per point of leverage above 1, 0.333% per point below 0), SW (swap multiplier) 1.1 and SP (spread) 0.4% a year, negative for L below 0. A day at or below -100% leaves the holding at 0. A version registered under the earlier model keeps its own rules: SW 1, SP 0, E 0 unless written, and no -100% floor."
   },
   "metrics": {
     "cagr": {
@@ -310,10 +310,10 @@
       "example": "100 growing to 200 in 7 years is about 10.4% a year."
     },
     "cumulativeReturn": {
-      "name": "Total return",
+      "name": "Cumulative return",
       "tooltip": "How much the value changed over the whole period: ending value / starting value - 1.",
       "why": "The plain result of the whole period, before turning it into a yearly rate.",
-      "example": "100 growing to 250 is a total return of 150%."
+      "example": "100 growing to 250 is a cumulative return of 150%."
     },
     "volatility": {
       "name": "Volatility",
@@ -323,14 +323,14 @@
     },
     "downsideDeviation": {
       "name": "Downside deviation",
-      "tooltip": "Like volatility, but counting only the days below a target (the cash return, or 0), as a yearly percentage. Days above the target count as 0.",
+      "tooltip": "How far daily returns fell short of a target (the cash return, or 0), as a yearly percentage: the square root of the average squared shortfall over all days (days at or above the target counting 0) x the square root of 252. Needs at least 20 daily returns.",
       "why": "Most people mind falls, not rises; this measures only the bad swings.",
       "example": "A strategy that jumps up often but rarely falls has a high volatility and a low downside deviation."
     },
     "sharpe": {
       "name": "Sharpe ratio",
       "tooltip": "The average return above cash per unit of volatility, per year: average daily excess return / its standard deviation x the square root of 252. No value when the cash rate is unknown on any day.",
-      "why": "It shows whether the extra return paid for the extra risk. A broad stock index has had roughly 0.5 over long periods.",
+      "why": "It shows whether the extra return paid for the extra risk; higher is better.",
       "example": "8% a year above cash with 16% volatility is a Sharpe ratio of 0.5."
     },
     "sortino": {
@@ -348,12 +348,12 @@
     "maxDrawdown": {
       "name": "Maximum drawdown",
       "tooltip": "The largest fall from a previous high to a later low, in percent.",
-      "why": "It is the worst loss someone who bought at the top would have seen. Ask yourself whether you would have held on.",
+      "why": "It is the worst loss someone who bought at the top would have seen, and a future fall can be deeper. Ask yourself whether you would have held on.",
       "example": "From 120 down to 66: a maximum drawdown of -45%."
     },
     "averageDrawdown": {
       "name": "Average drawdown",
-      "tooltip": "The average depth of all the falls from a high (each fall counted once, at its lowest point), including one still going on.",
+      "tooltip": "The average depth of all the falls from a high, small ones included (each fall counted once, at its lowest point), including one still going on. Many small dips pull it toward 0.",
       "why": "The maximum drawdown is one event; this shows what a typical fall looked like.",
       "example": "Falls of -10%, -20% and -30%: an average drawdown of -20%."
     },
@@ -373,7 +373,7 @@
     "beta": {
       "name": "Beta",
       "tooltip": "How much the strategy moved with a benchmark: its daily return's covariance with the benchmark's, divided by the benchmark's variance, on the dates both have.",
-      "why": "Beta near 1 means it largely follows the market; near 0 that it moves on its own; above 1 that it amplifies the market.",
+      "why": "Beta near 1 means it tended to move as much as the market; near 0 that market moves did not carry over to it (it moved on its own, or barely moved, like cash); above 1 that it amplified the market; below 0 that it tended to move against it (as an inverse fund does).",
       "example": "Beta 1.5 vs an index: on a day the index fell 2%, the strategy tended to fall about 3%."
     },
     "correlation": {
@@ -403,7 +403,7 @@
     "worstYear": {
       "name": "Worst year",
       "tooltip": "The lowest return of a complete calendar year (only years with a close before and after them: the first year, and the latest until the next year's first session, are not counted).",
-      "why": "A year like this will come again; check whether you could live with it.",
+      "why": "A year like this, or a worse one, can come again; check whether you could live with it.",
       "example": "Worst year 2008: -38%."
     },
     "positiveMonths": {
@@ -414,9 +414,9 @@
     },
     "rolling5y": {
       "name": "Rolling 5-year return",
-      "tooltip": "The yearly growth over every 5-year period in the history (one ending on each trading day): the median, the lowest, the highest, and the share meeting your target. The periods overlap, so they are not independent tries.",
-      "why": "Your result depends on when you start; this shows the range of 5-year outcomes, not just one lucky or unlucky start.",
-      "example": "Median 9% a year, lowest -2%, highest 18%; 70% of the periods met an 8% target."
+      "tooltip": "The yearly growth over every 5-year period in the history (one ending on each trading day): the median, the lowest, the highest, and the share at or above a fixed yearly rate you choose (targets based on a benchmark are not measured yet). The periods overlap, so they are not independent tries.",
+      "why": "Your result depends on when you start; this shows the range of past 5-year outcomes, not just one lucky or unlucky start. A future 5 years can fall outside it.",
+      "example": "Median 9% a year, lowest -2%, highest 18%; 70% of the periods reached 8% a year or more."
     },
     "switchesPerYear": {
       "name": "Switches per year",
@@ -438,11 +438,11 @@
     },
     "noValue": {
       "tooShort": "No value: the history is too short for this measure.",
-      "equityNotPositive": "No value: the strategy lost everything (its value reached zero or below).",
+      "equityNotPositive": "No value: the strategy, its benchmark or its run without costs lost everything (its value reached zero or below).",
       "cashRateMissing": "No value: the cash rate is unknown on at least one day.",
-      "noDispersion": "No value: there were no swings to measure (for example, only cash was held).",
+      "noDispersion": "No value: there were no swings to measure (for example, only cash was held, or the benchmark did not move), or, for the Sortino ratio, no day fell below the cash return.",
       "noDrawdown": "No value: there was no fall from a high.",
-      "holdingsMissing": "No value: what the strategy held is missing on at least one day.",
+      "holdingsMissing": "No value: what the strategy held, or whether it traded, is unknown on at least one day, or it holds something this measure cannot count yet (an inverse fund, or a ticker it cannot read).",
       "grossMissing": "No value: no run without costs to compare with."
     }
   },
@@ -462,7 +462,7 @@
     "effectiveTrials": {
       "name": "Effective number of trials",
       "tooltip": "How many truly different variants were tried: variants that move together count as fewer. Computed from the average correlation of their daily returns above cash; with too little history, every variant counts as independent.",
-      "why": "The more independent tries, the better the best one looks by luck alone; the luck checks use this number, not the raw count.",
+      "why": "The more independent tries, the better the best one looks by luck alone; the deflated Sharpe ratio uses this number, not the raw count.",
       "example": "50 variants with an average correlation of 0.9 count as about 5.9 independent trials."
     },
     "walkForward": {
@@ -474,7 +474,7 @@
     "crisisSurvival": {
       "name": "Crisis drawdowns",
       "tooltip": "The deepest fall of the strategy and of the benchmark inside each major market crisis the data covers, from the crisis's peak to its trough (the source of each crisis's dates is shown with it). Crises before the data starts are shown as not covered, never as passed.",
-      "why": "Protection matters most when markets crash; this shows whether the strategy fell less than the benchmark when it counted.",
+      "why": "Protection matters most when markets crash; this shows whether the strategy fell less than the benchmark when it counted. These crises may be in the history the strategy's settings were chosen on; then falling less in them is expected and is not proof it will protect in the next crisis.",
       "example": "2007-2009: strategy -18%, benchmark -55%, so it fell less deep.",
       "windows": {
         "dotCom": "Dot-com crash (2000-2002)",
@@ -485,21 +485,23 @@
     },
     "goalProbability": {
       "name": "Chance of reaching the goal",
-      "tooltip": "The share of simulated futures (10,000 by default) in which the value, contributions included, is at or above the goal amount on the goal date. Futures are built from past daily market moves, resampled in blocks of about a month. The range shows simulation noise only.",
+      "tooltip": "The share of simulated futures (10,000 by default) in which the value, contributions included, is at or above the goal amount on the goal date. Futures are built from past daily market moves, resampled in blocks of about a month. The range shows simulation noise only. Each month's contribution is added on the month's first trading day, without trading costs.",
       "why": "It turns a goal into a chance with a range instead of one projected number. It assumes the future resembles the sampled past; a past without a crisis says nothing about one.",
       "example": "62% (61% to 63%): in about 62 of 100 simulated futures, 1,000,000 plus 30,000 a month (in your base currency) was at least 3,000,000 after 5 years."
     },
     "noValue": {
       "tooShort": "No value: the history is too short for this check.",
-      "equityNotPositive": "No value: a strategy or variant lost everything (its value reached zero or below).",
+      "equityNotPositive": "No value: the strategy, a variant or the benchmark lost everything (its value reached zero or below).",
       "cashRateMissing": "No value: the cash rate is unknown on at least one day.",
-      "noDispersion": "No value: at least one variant had no swings to measure (for example, only cash was held).",
+      "noDispersion": "No value: the returns of a variant (or of the strategy assessed) did not vary enough to measure, or the strategy assessed held only cash. A variant that held only cash is not a cause: it counts with a Sharpe ratio of 0.",
       "noDrawdown": "No value: there was no fall from a high.",
-      "holdingsMissing": "No value: what the strategy held is missing on at least one day.",
+      "holdingsMissing": "No value: what the strategy held, or whether it traded, is unknown on at least one day, or it holds something this measure cannot count yet (an inverse fund, or a ticker it cannot read).",
       "grossMissing": "No value: no run without costs to compare with.",
       "tooFewTrials": "No value: fewer variants than this check compares.",
       "notCovered": "Not covered: the data does not span this period.",
-      "datesDiffer": "No value: the series compared do not share the same dates (for example, the strategy and its benchmark)."
+      "datesDiffer": "No value: the series compared do not share the same dates (for example, the strategy and its benchmark).",
+      "equityUnknown": "No value: the value of the strategy, a variant or the benchmark is unknown on a date used (for example, no usable exchange rate that day).",
+      "dataHealth": "No value: the data is red on more than 0.5% of the days checked, or, for the chance of reaching the goal, red on the day it starts from (the latest day of data)."
     }
   },
   "benchmarks": {
@@ -510,40 +512,49 @@
   },
   "benchmarkLabel": "{name} ({holdings})",
   "benchmarkHolding": "{ticker} {weight}%",
-  "benchmarkDeposit": "deposit rate",
+  "benchmarkHoldingSeparator": ", ",
+  "benchmarkDeposit": "deposits",
   "registration": {
     "cashBaseNote": "This strategy may hold cash in the base currency (CASH_BASE): tax on currency conversion is not applied yet, and the FX spread is charged only on conversions between USD holdings and CASH_BASE.",
-    "modelLine": "Engine model frozen into the version: bands {bands}, synthetic leverage {synthetic}, rebalancing {rebalance}, total-return basis {totalReturnBasis} (key set {modelKeys}). A later engine change does not reach this version.",
-    "syntheticDefaults": "{ticker} runs with E {expense}% a year, SW {swap} and SP {spread}% a year; each one the ticker does not write is the default. E's default is Saku's reading of testfol's default expense (0.5% a year per point of leverage above 1, 0.333% per point below 0), not a figure testfol states for this fund.",
-    "syntheticDefaultsExpense": "{ticker} runs with E {expense}% a year, the default, since the ticker does not write it; at L 1 nothing is financed, so SW and SP do not apply. E's default is Saku's reading of testfol's default expense (0.5% a year per point of leverage above 1, 0.333% per point below 0), not a figure testfol states for this fund."
+    "modelLine": "Engine model frozen into the version: bands {bands}, synthetic leverage {synthetic}, rebalancing {rebalance}, total-return basis {totalReturnBasis}, an indicator without totalReturn reads {omittedTotalReturn} (key set {modelKeys}). A later change to these settings does not reach this version; other engine changes, such as a fix to a calculation error, can (days already recorded stay as signaled).",
+    "syntheticDefaults": "{ticker} runs with E {expense}% a year, SW {swap} and SP {spread}% a year; each one the ticker does not write is the default. The defaults are general, not figures for this fund: SW's and SP's are testfol's, from its holdings analysis of several popular leveraged funds, and E's is Saku's reading of testfol's default expense (0.5% a year per point of leverage above 1, 0.333% per point below 0).",
+    "syntheticDefaultsWrittenExpense": "{ticker} runs with E {expense}% a year as written, SW {swap} and SP {spread}% a year; each of SW and SP the ticker does not write is the default. The defaults are general, not figures for this fund: testfol's, from its holdings analysis of several popular leveraged funds.",
+    "syntheticDefaultsExpense": "{ticker} runs with E {expense}% a year, the default, since the ticker does not write it; at L 1 nothing is financed, so SW and SP do not apply. E's default is Saku's reading of testfol's default expense (0.5% a year per point of leverage above 1, 0.333% per point below 0), not a figure testfol states for this fund.",
+    "forwardRecordsNotOpen": "Registration starts a forward record, and forward records open only once the A1 gate (stage A's 20-trading-day data test) has passed: then run pnpm settings set forward_records_from <date>, with the date it passed. Check it with pnpm settings list before registering: once a version is registered, the date cannot be changed.",
+    "sameCloseRefused": "same_close trades at a close that is not yet known when the signal is computed, so it cannot be followed in practice; it exists only to compare results with testfol. Use next_open.",
+    "rangeVolatilityRefused": "A range volatility (parkinson, garman_klass or yang_zhang) reads each day's open, high and low, which are not cross-checked between sources yet (decision C32): a wrong high or low would pass as a green day and move the signal. Use method close until that check exists; backtests may use range methods.",
+    "notInUniverse": "Not in the universe (the symbols this install tracks): {tickers}; add them with pnpm symbols import <file>.",
+    "wouldNotRegister": "Would not register:",
+    "notRegistered": "Not registered:",
+    "ready": "Ready to register.",
+    "notes": "Note:"
   },
   "strategyCheck": {
     "refused": "Refused by strategy check (the strategy still parses; nothing is registered):",
     "fractionalLeverage": "holding {ticker} has a leverage between 0 and 1. How testfol finances such a fund is not checked yet (its help states the borrowing spread only above 1x), so it is refused until a testfol run shows it. Use a leverage of 1 or more, or below 0.",
-    "totalReturnOmitted": "this indicator does not say totalReturn. Write totalReturn: true (dividends reinvested) or totalReturn: false (price only). An omitted value reads the price only today, and its default is to change to total return, so it would change meaning; refused until that change is built.",
-    "trPriceAgainstLevel": "a total-return price, average, high or low is compared with a fixed level or a percentage. Fixed levels are to follow the fund's splits and dividends, which is not built yet, so this comparison is refused until then. Compare the fund with its own average, or a percentage (return, volatility or drawdown) with the level, instead.",
-    "twoFunds": "two funds' prices are compared ({left} and {right}). Such a comparison is to be read as the ratio of the two, following both funds' splits and dividends, which is not built yet, so it is refused until then.",
-    "plainAgainstTotalReturn": "a price-only value (totalReturn: false or omitted) is compared with a total-return value (totalReturn: true). How such a pair is read changes once adjusted series are built (not built yet), so it is refused until then. Use the same totalReturn on both sides.",
+    "trPriceAgainstLevel": "a total-return price, average, high or low (totalReturn: true; in a new strategy an omitted totalReturn reads total return too) is compared with a fixed level or a percentage. Today the total-return series is an index that starts at 1.0 on its first stored day, not the fund's price, so a level or a percentage means nothing against it. Reading it at today's price, with fixed levels following the fund's splits and dividends, is not built yet, so this comparison is refused until then. Compare the fund with its own average, or a percentage (return, volatility or drawdown) with the level, instead.",
+    "twoFunds": "two funds' prices are compared ({left} and {right}). Such a comparison is to be read as the ratio of the two, following both funds' splits and dividends, which is not built yet, so it is refused until then. Compare the two funds' returns over the same length instead.",
+    "plainAgainstTotalReturn": "one side reads the price only and the other the total return (an omitted totalReturn reads as the strategy's engine model says: total return in a new strategy). Today the total-return series is an index that starts at 1.0 on its first stored day, not the fund's price, so the two do not compare; the pair is to stay refused once adjusted series are built. Write totalReturn on both sides, with the same value.",
     "cashBase": "the strategy may hold cash in the base currency (CASH_BASE). Which deposit rate it earns until the public rate series is built is waiting on a decision, so it cannot be registered yet. Use CASH_USD instead, or wait for that decision.",
     "account": "account \"{account}\": only taxable is accepted for now. Checking an account type against the install's tax regime is not built yet.",
     "ownHighLow": "a fund's price is compared with its own {length}-day {bound} ({ticker}). The {bound} includes today, so the price is never above its high (or below its low), so the comparison never changes, or changes at most once. A breakout is written with a delay of 1 day, which is not built yet.",
     "smaAgainstHighLow": "{ticker}'s {length}-day simple average (SMA) is compared with its own {boundLength}-day {bound}, over at least as many days and with no delay: the SMA is never above that high (or below that low), so the comparison never changes, or changes at most once.",
     "twoLevels": "a fixed level is on both sides of the comparison ({left} and {right}): neither side ever moves, so the comparison never changes, or changes at most once. Compare an indicator with a level instead.",
-    "identicalOperands": "the same value is on both sides of the comparison (the same indicator, fund, series, length and method), so every day is a tie and the comparison never changes, or changes at most once.",
+    "identicalOperands": "the same value is on both sides of the comparison (the same indicator, fund, series, length and method; in a new strategy an omitted totalReturn reads total return and an omitted method close), so every day is a tie and the comparison never changes, or changes at most once.",
     "highLowPair": "{ticker}'s {leftLength}-day {left} is compared with its own {rightLength}-day {right}. A high is never below a low, and a longer window's high is never below a shorter one's (its low never above): one side never crosses the other, so the comparison never changes, or changes at most once.",
     "drawdownPair": "two of {ticker}'s drawdowns on the same series are compared, over different lengths (no length counts as the longest). The longer window's high is never below the shorter one's, so the longer drawdown is never above the shorter one and the comparison never changes, or changes at most once.",
     "drawdownAgainstReturn": "{ticker}'s drawdown is compared with its own {returnLength}-day return on the same series, over a window holding the day that return starts from (longer than {returnLength} days, or all-time). The drawdown's high is never below that day's value, so the drawdown is never above the return and the comparison never changes, or changes at most once.",
-    "returnTotalAgainstPlain": "{ticker}'s {length}-day total return (totalReturn: true) is compared with its own {length}-day price-only return (totalReturn: false). Dividends are never negative, so the total return is never below the price-only one and the comparison never changes, or changes at most once.",
+    "returnTotalAgainstPlain": "{ticker}'s {length}-day total return (in a new strategy an omitted totalReturn reads total return) is compared with its own {length}-day price-only return. Dividends are never negative, so the total return is never below the price-only one and the comparison never changes, or changes at most once.",
     "volatilityAgainstDrawdown": "{volatility}'s volatility is compared with {drawdown}'s drawdown. A volatility is 0 or above and a drawdown 0 or below, so the volatility is never below the drawdown and the comparison never changes, or changes at most once.",
-    "lengthOne": "{ticker}'s 1-day {indicator} is its price (a 1-day drawdown is always 0), so against the other side the comparison never changes, or changes at most once. Write price (or the level 0) or use a longer length.",
+    "lengthOne": "{ticker}'s 1-day {indicator} always equals its price (sma, ema, high or low) or 0 (drawdown), and read that way the comparison never changes, or changes at most once; writing price (or the level 0) instead is refused for the same reason. Use a longer length, or compare with something else.",
     "drawdownEdge": "a drawdown (0 or below) is compared with a level of {level}, at 0 or above: the drawdown never goes above it, so the comparison never changes, or changes at most once. Use a level below 0.",
     "volatilityEdge": "a volatility (0 or above) is compared with a level of {level}, at 0 or below: the volatility never goes below it, so the comparison never changes, or changes at most once. Use a level above 0.",
     "belowFloor": "a {indicator} (always above -100) is compared with a level of {level}, at -100 or below: it never goes below that level, so the comparison never changes, or changes at most once. Use a level above -100.",
     "pointsDrawdownEdge": "a drawdown (0 or below) is compared with a level of {level} with a tolerance of {tolerance} percentage points: the band's upper edge, {level} + {tolerance}, is at 0, above it, or within the tie room of 0 (a crossing must clear an edge by more than 1e-9 x the larger of the tolerance and the level's size), and the drawdown never goes above 0, so the comparison never changes, or changes at most once. Use a smaller tolerance or a lower level.",
     "pointsVolatilityEdge": "a volatility (0 or above) is compared with a level of {level} with a tolerance of {tolerance} percentage points: the band's lower edge, {level} - {tolerance}, is at 0, below it, or within the tie room of 0 (a crossing must clear an edge by more than 1e-9 x the larger of the tolerance and the level's size), and the volatility never goes below 0, so the comparison never changes, or changes at most once. Use a smaller tolerance or a higher level.",
     "pointsBelowFloor": "a {indicator} (always above -100) is compared with a level of {level} with a tolerance of {tolerance} percentage points: the band's lower edge, {level} - {tolerance}, is at -100, below it, or within the tie room of -100 (a crossing must clear an edge by more than 1e-9 x the larger of the tolerance and the level's size), and the {indicator} never goes below -100, so the comparison never changes, or changes at most once. Use a smaller tolerance or a higher level.",
-    "pointsBandTooWide": "a tolerance of {tolerance} percentage points is set on a drawdown compared with a drawdown or a return: their difference always stays within 100 points of 0 on one side, so at 100 or more (or within the tie room of 100) one edge of the band is never crossed, and the comparison never changes, or changes at most once. Use a tolerance below 100.",
-    "relativePercentBand": "a tolerance of {tolerance} is set on a comparison of a percentage (return, volatility or drawdown) under the legacy engine model, which reads every band relative to the reference: such a band was never accepted for registration, so it is refused here too. Use a tolerance of 0 on this comparison.",
+    "pointsBandTooWide": "a tolerance of {tolerance} percentage points is set on a drawdown compared with a drawdown or a return: their difference always stays within 100 points of 0 on one side, so at 100 or more (or within 1e-7 of 100) one edge of the band is never crossed, and the comparison never changes, or changes at most once. Use a tolerance below 100.",
+    "relativePercentBand": "a tolerance of {tolerance}% is set on a comparison of a percentage (return, volatility or drawdown) under the legacy engine model of the version this sweep varies, which reads every band as a share of the reference: such a band was never accepted for registration, so it is refused here too. Use a tolerance of 0 on this comparison.",
     "band100": "a tolerance of {tolerance}% is relative to the reference: at 100% or more one edge of the band is at 0 or beyond and can never be crossed, so the comparison never changes, or changes at most once. Use a tolerance below 100."
   },
   "languagesCli": {

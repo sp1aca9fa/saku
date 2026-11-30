@@ -151,7 +151,9 @@ function comparisonStates(strategy: Strategy, bars: Record<string, RawBar[]>) {
  * stand-in rule 6: "inside a signal's lookback"):
  * - one of the ticker's last `bars` bars up to `date` (`signalLookbacks`);
  * - for an operand reading total return, a bar with a distribution at any age: its close moves
- *   every later level of the index (elsewhere the shift cancels in the next day's return);
+ *   every later level of the index (elsewhere the shift cancels in the next day's return). The
+ *   lookback's `totalReturn` is the resolved value (`signalLookbacks`, `readsTotalReturn`), so
+ *   under the current model an operand without `totalReturn` counts here too;
  * - an older one a comparison's state may still carry: a tolerance band keeps the previous state
  *   inside it, so a state set while the stand-in was in a comparison's window lasts until the
  *   value leaves the band. Counted while a comparison reading the ticker has kept the same state

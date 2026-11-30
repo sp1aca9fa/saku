@@ -240,10 +240,86 @@ describe('integrity (layer E)', () => {
     const [ref] = await integrity(db, { to: TARGET, sessions });
     expect(ref).toMatchObject({ check: 'core_vs_reference', status: 'red' });
     expect(ref!.message).toContain(
-      'model differs (core bands points, floor (none), rebalance drift, synthetic testfol, ' +
-        'totalReturnBasis first-day; reference bands points, floor none, rebalance drift, ' +
-        'synthetic testfol, totalReturnBasis first-day)',
+      'model differs (core bands points, floor (none), omittedTotalReturn total-return, ' +
+        'rebalance drift, synthetic testfol, totalReturnBasis first-day; reference bands ' +
+        'points, floor none, omittedTotalReturn total-return, rebalance drift, synthetic ' +
+        'testfol, totalReturnBasis first-day)',
     );
+  });
+
+  // docs/indicators.md "Series" *Omitted* (core vs reference, CLAUDE.md "Reference
+  // implementation"): a version registered under key set 2 with its indicator operands omitted.
+  // Core and the reference each read an omitted totalReturn by the stored model (total return
+  // under key set 2); the omitted days equal the twin written `true` and differ from the twin
+  // written `false`, so a green check means both read total return.
+  it('a key-set-2 version with omitted totalReturn agrees, both reading total return', async () => {
+    const { db, owner } = await setup();
+    const omitted = {
+      name: 'Omitted',
+      account: 'taxable',
+      costs: { slippageBps: 5 },
+      safeState: { holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
+      evaluation: { frequency: 'daily' },
+      signals: [
+        {
+          id: 'A',
+          type: 'compare',
+          left: { indicator: 'price', ticker: 'AAA' },
+          op: '>',
+          right: { indicator: 'sma', ticker: 'AAA', length: 20 },
+        },
+        {
+          id: 'R',
+          type: 'compare',
+          left: { indicator: 'return', ticker: 'AAA', length: 5 },
+          op: '>',
+          right: { threshold: 0 },
+        },
+      ],
+      allocations: [
+        {
+          name: 'Risk on',
+          when: { all: ['A', 'R'] },
+          holdings: [{ ticker: 'AAA?L=2', weight: 100 }],
+        },
+        { name: 'Calm', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
+      ],
+    };
+    const v = await registerVersion(db, {
+      ownerId: owner,
+      name: 'Omitted',
+      ...testVersion(omitted),
+    });
+    expect(v.modelKeys).toBe(2);
+    expect(v.canonicalJson).not.toContain('"totalReturn"');
+    const stored = parseStoredStrategy(JSON.parse(v.canonicalJson).strategy, v.modelKeys).data!;
+    expect(stored.model.omittedTotalReturn).toBe('total-return');
+    // The twins: every operand written out, as `true` and as `false`.
+    const twin = (value: boolean) => ({
+      ...stored,
+      signals: stored.signals.map((s) =>
+        s.type !== 'compare'
+          ? s
+          : {
+              ...s,
+              left: { ...s.left, totalReturn: value },
+              right: 'indicator' in s.right ? { ...s.right, totalReturn: value } : s.right,
+            },
+      ),
+    });
+    const bars = { AAA: await source('p').fetchBars('AAA', DATES[0]!, TARGET, undefined as never) };
+    const days = (s: typeof stored) =>
+      evaluate(s, bars).map((d) => [d.date, d.allocation, d.signals]);
+    expect(days(stored)).toEqual(days(twin(true) as typeof stored));
+    expect(days(stored)).not.toEqual(days(twin(false) as typeof stored));
+    const results = await integrity(db, { to: TARGET, sessions });
+    expect(results.map((r) => [r.message!.split(' (')[0], r.check, r.status])).toEqual([
+      ['Trend', 'core_vs_reference', 'green'],
+      ['Trend', 'incremental_vs_full', 'green'],
+      ['Omitted', 'core_vs_reference', 'green'],
+      ['Omitted', 'incremental_vs_full', 'green'],
+    ]);
+    expect(results[2]!.deviation).toBeLessThanOrEqual(1e-9);
   });
 
   it('a version with model_keys 1 and no model is red on both checks', async () => {

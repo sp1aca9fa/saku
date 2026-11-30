@@ -123,9 +123,12 @@ export function parseCase(raw: unknown): { case: ParityCase } | { errors: string
         errors.push(`strategy: ${t} is a simulated history; use the real ticker (SPY, not SPYSIM)`);
       }
     }
-    // docs/parity.md "A case": every indicator operand writes `totalReturn` out, since an omitted
-    // one reads the plain price while testfol's "Use total return" is a setting of each signal; a
-    // fixed level (threshold) has none (the schema refuses one there), and a holding is no operand.
+    // docs/parity.md "A case": every indicator operand writes `totalReturn` out, as testfol's "Use
+    // total return" is a setting of each signal. An omitted value would read by the engine model
+    // (total return under the current one), so a case that left it out would change meaning with
+    // a later model, without any edit to the case. This is a raw presence check on purpose: it
+    // reads whether the field is written, never the model's reading of it. A fixed level
+    // (threshold) has none (the schema refuses one there), and a holding is no operand.
     strategy.signals.forEach((s, i) => {
       comparisonsOf(s).forEach((c, j) => {
         for (const side of ['left', 'right'] as const) {

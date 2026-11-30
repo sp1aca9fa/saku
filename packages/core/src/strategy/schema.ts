@@ -10,7 +10,7 @@
 // registered versions are immutable; spec 2026-11-01 yaml-strategies). Registration stores the
 // parsed output, so stored versions carry only known keys and re-parse unchanged.
 import { z } from 'zod';
-import { CURRENT_MODEL, type EngineModel } from './engine-model';
+import { CURRENT_MODEL, type EngineModel, readsTotalReturn } from './engine-model';
 import { readModel } from './model';
 import { CASH_BASE, tickerProblem } from './ticker';
 
@@ -56,13 +56,12 @@ const TWO_DAY_METHODS: readonly string[] = ['close', 'yang_zhang'];
 
 const length = z.number().int().min(1);
 /**
- * Optional with no default: an omitted value stays omitted in the parsed strategy, so strategy
- * check and registration can refuse it (`strategyRefusals`, requirements 05 "Signals": the default
- * is to become true, as testfol, so until that is built an omitted value would change meaning).
- * Until then every reader takes an omitted value as the plain price (`=== true` for total return),
- * as the former `default(false)` did, so a draft, backtest or parity case reads as before. Every
- * registered version stored the parsed output with the value written out, so it re-parses
- * unchanged.
+ * Optional with no default: an omitted value reads by the version's engine model
+ * (`readsTotalReturn`: `omittedTotalReturn`, total return under the current model as testfol,
+ * the plain price for a version with `model_keys` 0 or 1; requirements 05 "Signals",
+ * docs/indicators.md "Series" *Omitted*). Parse keeps it omitted (no default, no transform), so
+ * the hashed registration text is what was written and a later model can tell written from
+ * omitted.
  */
 const totalReturn = z.boolean().optional();
 
@@ -110,11 +109,13 @@ export const PRICE_LEVELS: readonly string[] = ['price', 'sma', 'ema', 'high', '
 /** Indicators whose value is a percentage (not rescaled by a split). */
 export const PERCENTAGES: readonly string[] = ['return', 'volatility', 'drawdown'];
 
-const plainLevel = (o: Operand) =>
-  'indicator' in o && PRICE_LEVELS.includes(o.indicator) && !o.totalReturn;
+/** A price-type operand that reads the plain price, an omitted `totalReturn` by the model. */
+const plainLevel = (o: Operand, model: EngineModel) =>
+  'indicator' in o && PRICE_LEVELS.includes(o.indicator) && !readsTotalReturn(o, model);
 
 /**
- * A plain price level (`totalReturn: false`: price, SMA, EMA, N-day high or low) compared with a
+ * A plain price level (price, SMA, EMA, N-day high or low reading the plain price: `totalReturn`
+ * false, or omitted under a model whose `omittedTotalReturn` is `price`) compared with a
  * fixed level (decisions log 2026-11-01, C18 (a); docs/indicators.md B1 "Fixed levels"): a split
  * rescales every earlier plain price, so the same level means something else before and after one
  * (a 2:1 split halves the price and the comparison flips with nothing having happened). Refused.
@@ -125,9 +126,14 @@ const plainLevel = (o: Operand) =>
  * strategy check and registration refuse the rest of C26's interim list (`strategyRefusals`,
  * refusals.ts; docs/indicators.md "Series").
  */
-export function plainPriceAgainstLevel(c: { left: Operand; right: Operand }): boolean {
+export function plainPriceAgainstLevel(
+  c: { left: Operand; right: Operand },
+  model: EngineModel,
+): boolean {
   const level = (o: Operand) => 'threshold' in o;
-  return (plainLevel(c.left) && level(c.right)) || (level(c.left) && plainLevel(c.right));
+  return (
+    (plainLevel(c.left, model) && level(c.right)) || (level(c.left) && plainLevel(c.right, model))
+  );
 }
 
 /**
@@ -136,19 +142,24 @@ export function plainPriceAgainstLevel(c: { left: Operand; right: Operand }): bo
  * percentage, so the comparison flips with nothing having happened (and the two are not in the
  * same unit). Refused like a fixed level.
  */
-export function plainPriceAgainstPercentage(c: { left: Operand; right: Operand }): boolean {
+export function plainPriceAgainstPercentage(
+  c: { left: Operand; right: Operand },
+  model: EngineModel,
+): boolean {
   const pct = (o: Operand) => 'indicator' in o && PERCENTAGES.includes(o.indicator);
-  return (plainLevel(c.left) && pct(c.right)) || (pct(c.left) && plainLevel(c.right));
+  return (plainLevel(c.left, model) && pct(c.right)) || (pct(c.left) && plainLevel(c.right, model));
 }
 
 export const PLAIN_PRICE_AGAINST_LEVEL =
-  'a plain price, average, high or low (totalReturn: false) is compared with a fixed level: a ' +
+  "a plain price, average, high or low (totalReturn: false, or left out where the version's " +
+  'engine model reads it as the price) is compared with a fixed level: a ' +
   'split rescales earlier plain prices, so the level would mean something else after one. ' +
   'Compare the fund with its own average, or use a percentage (return, volatility or drawdown) ' +
   'against the level, instead';
 
 export const PLAIN_PRICE_AGAINST_PERCENTAGE =
-  'a plain price, average, high or low (totalReturn: false) is compared with a percentage ' +
+  "a plain price, average, high or low (totalReturn: false, or left out where the version's " +
+  'engine model reads it as the price) is compared with a percentage ' +
   '(return, volatility or drawdown): a split rescales earlier plain prices but not the ' +
   'percentage, so the comparison would change after one. Compare price levels with price ' +
   'levels, and percentages with percentages or a fixed level, instead';
@@ -175,48 +186,56 @@ const distinctIds = z
 
 /**
  * What an operand reads, as one key: two operands with the same key have the same value on every
- * day. An omitted `totalReturn` reads the plain price and an omitted volatility method `close`
- * (above), so they key as written out; field order does not matter.
+ * day. An omitted `totalReturn` keys as the strategy's model reads it (`readsTotalReturn`) and an
+ * omitted volatility method as `close` (above), so each keys as written out; field order does not
+ * matter.
  */
-export function valueKey(o: Operand): string {
+export function valueKey(o: Operand, model: EngineModel): string {
   if ('threshold' in o) return JSON.stringify(['level', o.threshold]);
   const method = o.indicator === 'volatility' ? ('method' in o && o.method) || 'close' : null;
   const length = 'length' in o ? (o.length ?? null) : null;
-  return JSON.stringify([o.indicator, o.ticker, o.totalReturn === true, length, method]);
+  return JSON.stringify([o.indicator, o.ticker, readsTotalReturn(o, model), length, method]);
 }
 
 /**
  * An ensemble's members, each a different comparison, as testfol (read: https://testfol.io/help
  * "Counting modes require distinct source signals"): two members that read the same values the
- * same way (`valueKey` of each side, the op and the tolerance, so an omitted default equals it
- * written out) are refused at the later one's path. A repeat would count one comparison twice
- * toward N.
+ * same way (`valueKey` of each side under the strategy's model, the op and the tolerance, so an
+ * omitted default equals it written out) are refused at the later one's path. A repeat would
+ * count one comparison twice toward N. Checked in `refineStrategy`, where the model is known.
  */
-const distinctMembers = z
-  .array(Comparison)
-  .min(1)
-  .superRefine((members, ctx) => {
-    const seen = new Map<string, number>();
-    members.forEach((m, i) => {
-      const text = JSON.stringify([valueKey(m.left), m.op, valueKey(m.right), m.tolerancePct]);
-      const first = seen.get(text);
-      if (first === undefined) seen.set(text, i);
-      else {
-        ctx.addIssue({
-          code: 'custom',
-          path: [i],
-          message: `member ${i + 1} repeats member ${first + 1}; each member must be a different comparison`,
-        });
-      }
-    });
+function distinctMembers(
+  members: Comparison[],
+  path: (string | number)[],
+  ctx: z.RefinementCtx,
+  model: EngineModel,
+): void {
+  const seen = new Map<string, number>();
+  members.forEach((m, i) => {
+    const text = JSON.stringify([
+      valueKey(m.left, model),
+      m.op,
+      valueKey(m.right, model),
+      m.tolerancePct,
+    ]);
+    const first = seen.get(text);
+    if (first === undefined) seen.set(text, i);
+    else {
+      ctx.addIssue({
+        code: 'custom',
+        path: [...path, i],
+        message: `member ${i + 1} repeats member ${first + 1}; each member must be a different comparison`,
+      });
+    }
   });
+}
 
 export const Signal = z.discriminatedUnion('type', [
   z.strictObject({ id: signalId, type: z.literal('compare'), ...comparison }),
   z.strictObject({
     id: signalId,
     type: z.literal('ensemble'),
-    members: distinctMembers,
+    members: z.array(Comparison).min(1),
     /** True when at least this share of members is true. */
     threshold: z.number().gt(0).max(1),
   }),
@@ -360,15 +379,18 @@ export const Allocation = z.strictObject({
 export const MAX_SLIPPAGE_BPS = 1000;
 export const COST_PCT_BELOW = 100;
 
+/**
+ * Today's limit on each cost, one schema per cost: a draft's `costs` below, and a sweep variant of
+ * a stored version for each cost it holds with a value other than the version's (sweep.ts).
+ */
+export const COST_LIMITS = Object.freeze({
+  slippageBps: z.number().min(0).max(MAX_SLIPPAGE_BPS),
+  feePct: z.number().min(0).lt(COST_PCT_BELOW),
+  fxSpreadPct: z.number().min(0).lt(COST_PCT_BELOW),
+});
+
 /** A strategy's costs, each optional (the install's `broker_costs` fills an omitted one). */
-const limitedCosts = z
-  .strictObject({
-    slippageBps: z.number().min(0).max(MAX_SLIPPAGE_BPS),
-    feePct: z.number().min(0).lt(COST_PCT_BELOW),
-    fxSpreadPct: z.number().min(0).lt(COST_PCT_BELOW),
-  })
-  .partial()
-  .default({});
+const limitedCosts = z.strictObject(COST_LIMITS).partial().default({});
 
 /**
  * Costs as versions registered before the limits stored them (any value >= 0): a registered
@@ -398,25 +420,39 @@ const StrategyObject = z.strictObject({
 
 type StrategyShape = z.output<typeof StrategyObject>;
 
-function refineStrategy(s: StrategyShape, ctx: z.RefinementCtx): void {
+/**
+ * The rules across a strategy's fields. `model` is the engine model the strategy reads under (a
+ * draft's CURRENT_MODEL, a stored version's read model), or `undefined` when a stored model does
+ * not read: the rules that read an operand's series (C18 and distinct ensemble members, through
+ * `readsTotalReturn`) are then skipped, since the parse fails on the model anyway and an unknown
+ * model is never read as another (docs/indicators.md "Version freeze", *What parse accepts*).
+ */
+function refineStrategy(
+  s: StrategyShape,
+  ctx: z.RefinementCtx,
+  model: EngineModel | undefined,
+): void {
   const ids = s.signals.map((x) => x.id);
   if (new Set(ids).size !== ids.length) {
     ctx.addIssue({ code: 'custom', message: 'signal ids must be unique', path: ['signals'] });
   }
-  s.signals.forEach((x, i) => {
-    const comparisons =
-      x.type === 'compare'
-        ? [{ c: x, path: ['signals', i] }]
-        : comparisonsOf(x).map((c, j) => ({ c, path: ['signals', i, 'members', j] }));
-    for (const { c, path } of comparisons) {
-      if (plainPriceAgainstLevel(c)) {
-        ctx.addIssue({ code: 'custom', message: PLAIN_PRICE_AGAINST_LEVEL, path });
+  if (model !== undefined) {
+    s.signals.forEach((x, i) => {
+      if (x.type === 'ensemble') distinctMembers(x.members, ['signals', i, 'members'], ctx, model);
+      const comparisons =
+        x.type === 'compare'
+          ? [{ c: x, path: ['signals', i] }]
+          : comparisonsOf(x).map((c, j) => ({ c, path: ['signals', i, 'members', j] }));
+      for (const { c, path } of comparisons) {
+        if (plainPriceAgainstLevel(c, model)) {
+          ctx.addIssue({ code: 'custom', message: PLAIN_PRICE_AGAINST_LEVEL, path });
+        }
+        if (plainPriceAgainstPercentage(c, model)) {
+          ctx.addIssue({ code: 'custom', message: PLAIN_PRICE_AGAINST_PERCENTAGE, path });
+        }
       }
-      if (plainPriceAgainstPercentage(c)) {
-        ctx.addIssue({ code: 'custom', message: PLAIN_PRICE_AGAINST_PERCENTAGE, path });
-      }
-    }
-  });
+    });
+  }
   // Derived signals: every id they read exists, is not their own, and they form no cycle.
   s.signals.forEach((x, i) => {
     for (const id of new Set(inputsOf(x))) {
@@ -476,20 +512,31 @@ export const DRAFT_MODEL_REFUSED =
   'and registration freezes it into the version; remove `model`';
 
 /**
- * A strategy as written (files, drafts, registration, parity cases): costs within the limits, no
- * `model` key (refused at its path), and the parsed output carries CURRENT_MODEL.
+ * A strategy as written, read under `model`: costs within the limits, no `model` key (refused at
+ * its path), the rules that read an operand's series under `model`, and the parsed output
+ * carrying a copy of `model`. Module-local: its one use is `Strategy` (CURRENT_MODEL), since a
+ * draft runs with the current model (docs/indicators.md "Version freeze" *Drafts*); a draft
+ * parsed under another model would run under it.
  */
-export const Strategy = StrategyObject.extend({ model: z.unknown().optional() })
-  .superRefine((s, ctx) => {
-    if (s.model !== undefined) {
-      ctx.addIssue({ code: 'custom', message: DRAFT_MODEL_REFUSED, path: ['model'] });
-    }
-    refineStrategy(s, ctx);
-  })
-  .transform(({ model: _refused, ...s }): StrategyShape & { model: EngineModel } => ({
-    ...s,
-    model: { ...CURRENT_MODEL },
-  }));
+function strategySchema(model: EngineModel) {
+  return StrategyObject.extend({ model: z.unknown().optional() })
+    .superRefine((s, ctx) => {
+      if (s.model !== undefined) {
+        ctx.addIssue({ code: 'custom', message: DRAFT_MODEL_REFUSED, path: ['model'] });
+      }
+      refineStrategy(s, ctx, model);
+    })
+    .transform(({ model: _refused, ...s }): StrategyShape & { model: EngineModel } => ({
+      ...s,
+      model: { ...model },
+    }));
+}
+
+/**
+ * A strategy as written (files, drafts, registration, parity cases), under CURRENT_MODEL
+ * (docs/indicators.md "Version freeze" *Drafts*: drafts run with it).
+ */
+export const Strategy = strategySchema(CURRENT_MODEL);
 
 /**
  * A registered version's strategy as stored: the same rules except the cost limits, which came
@@ -502,8 +549,10 @@ export const Strategy = StrategyObject.extend({ model: z.unknown().optional() })
 const storedStrategy = (modelKeys: number) =>
   StrategyObject.extend({ costs: storedCosts, model: z.unknown().optional() })
     .superRefine((s, ctx) => {
-      refineStrategy(s, ctx);
+      // The model is read first: the rules that read an operand's series run under it, and are
+      // skipped when it does not read (the parse fails on its issues).
       const read = readModel(s.model, modelKeys);
+      refineStrategy(s, ctx, 'model' in read ? read.model : undefined);
       if ('issues' in read) {
         for (const i of read.issues) ctx.addIssue({ code: 'custom', ...i });
       }

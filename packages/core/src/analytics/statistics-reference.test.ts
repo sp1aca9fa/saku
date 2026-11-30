@@ -1203,7 +1203,13 @@ describe('crisis replays: core vs reference', () => {
 
 // ---- Parameter sweep ----
 
-const SWEEP_BASE = Strategy.parse({
+/**
+ * The base as a draft's text, raw (docs/analytics.md "Parameter sweep" Variants: a draft's base is
+ * its text, taken as written). It leaves out keys the parse fills with a default (`costs`,
+ * `execution`, `tolerancePct` on `calm` and on each member of `vote`), so core and the reference
+ * each write the defaults in on their own before finding the grid's paths.
+ */
+const SWEEP_TEXT = {
   name: 'Trend',
   account: 'taxable',
   safeState: { holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
@@ -1224,12 +1230,33 @@ const SWEEP_BASE = Strategy.parse({
       op: '<',
       right: { threshold: 30 },
     },
+    {
+      id: 'vote',
+      type: 'ensemble',
+      threshold: 0.5,
+      members: [
+        {
+          left: { indicator: 'price', ticker: 'X', totalReturn: true },
+          op: '>',
+          right: { indicator: 'sma', ticker: 'X', length: 50, totalReturn: true },
+        },
+        {
+          left: { indicator: 'price', ticker: 'X', totalReturn: true },
+          op: '>',
+          right: { indicator: 'sma', ticker: 'X', length: 100, totalReturn: true },
+        },
+      ],
+    },
   ],
   allocations: [
-    { name: 'In', when: { all: ['up', 'calm'] }, holdings: [{ ticker: 'X', weight: 100 }] },
+    {
+      name: 'In',
+      when: { all: ['up', 'calm', 'vote'] },
+      holdings: [{ ticker: 'X', weight: 100 }],
+    },
     { name: 'Out', holdings: [{ ticker: 'CASH_USD', weight: 100 }] },
   ],
-});
+};
 
 const SWEEP_PARAMETERS: SweepParameter[] = [
   { paths: [['signals', 0, 'right', 'length']], values: [50, 100, 150, 200, -5] },
@@ -1244,26 +1271,35 @@ const SWEEP_PARAMETERS: SweepParameter[] = [
   { paths: [['allocations', 0, 'holdings', 0, 'ticker']], values: ['X', 'Y'] },
   { paths: [['name']], values: ['A', ''] },
   // A points band of 31 on `volatility < 30` (or 10, 20) has its lower edge at 0 or below: the
-  // variant is refused by strategy check (pointsVolatilityEdge) and kept with its error.
+  // variant is refused by strategy check (pointsVolatilityEdge) and kept with its error. This
+  // path and the next three exist only with the parse's defaults written in (SWEEP_TEXT).
   { paths: [['signals', 1, 'tolerancePct']], values: [0, 31] },
+  { paths: [['signals', 2, 'members', 1, 'tolerancePct']], values: [0, 2] },
+  { paths: [['costs']], values: [{}, { slippageBps: 5, feePct: 0.1 }] },
+  { paths: [['execution']], values: ['next_open', 'next_close'] },
 ];
 
 describe('parameter sweep: core vs reference', () => {
-  // A variant is validated as written (`Strategy` refuses a `model` key), keeps the base's model
-  // (docs/indicators.md "Version freeze"; core `sweepVariants`) and is checked by strategy check's
-  // comparison refusals under that model (docs/analytics.md "Parameter sweep"). The reference driver takes
-  // validation as the caller's function, so the harness supplies core's parse and refusals.
+  // A draft's variant is validated by the draft rules (`Strategy`, the current model) and is
+  // checked by strategy check's comparison refusals under that model (docs/analytics.md "Parameter
+  // sweep" Variants). The reference driver takes validation as the caller's function, so the
+  // harness supplies core's parse and refusals.
   const validate = (s: unknown) => {
-    const { model, ...written } = s as Strategy;
-    const r = Strategy.safeParse(written);
+    const r = Strategy.safeParse(s);
     if (!r.success) return { ok: false as const, error: 'invalid' };
-    const variant = { ...r.data, model };
-    return comparisonRefusalsOf(variant).length === 0
-      ? { ok: true as const, strategy: variant }
+    return comparisonRefusalsOf(r.data).length === 0
+      ? { ok: true as const, strategy: r.data }
       : { ok: false as const, error: 'refused' };
   };
-  /** A cheap evaluation that depends on the whole variant. */
-  const evaluate = (s: Strategy) => JSON.stringify(s).length;
+  /**
+   * A cheap run that depends on the whole variant, failing a fixed subset (a variant holding Y)
+   * as `{ error }`: the failure rule of docs/analytics.md "Parameter sweep" Variants.
+   */
+  const evaluate = (s: Strategy) =>
+    s.allocations[0]!.holdings[0]!.ticker === 'Y'
+      ? { error: 'run failed: Y' }
+      : { result: JSON.stringify(s).length };
+  const DRAFT_BASE = { kind: 'draft', strategy: SWEEP_TEXT } as const;
   const shape = (
     rows: {
       index: number[];
@@ -1277,26 +1313,87 @@ describe('parameter sweep: core vs reference', () => {
       index: r.index,
       values: r.values,
       strategy: r.strategy,
-      invalid: r.error !== undefined,
+      // A validation failure (no strategy): its text differs by design (the harness's `validate`).
+      invalid: r.error !== undefined && r.strategy === undefined,
+      // A failed run keeps its strategy and the run's own error.
+      runError: r.strategy !== undefined ? r.error : undefined,
       result: r.result,
     }));
 
   it('the same variants in the same order, invalid ones kept, the same neighbors', () => {
     const rnd = random(3000);
+    let failed = 0;
     for (let c = 0; c < 60; c++) {
       const grid = SWEEP_PARAMETERS.filter(() => rnd() < 0.5).map((p) => ({
         paths: p.paths,
         values: p.values.filter(() => rnd() < 0.8),
       }));
       if (grid.some((p) => p.values.length === 0)) continue;
-      const core = sweep(SWEEP_BASE, grid, evaluate);
-      const ref = refSweep(SWEEP_BASE, grid, validate, evaluate);
+      const core = sweep(DRAFT_BASE, grid, evaluate);
+      const ref = refSweep(SWEEP_TEXT, grid, validate, evaluate);
       expect(shape(core), `grid ${JSON.stringify(grid)}`).toEqual(shape(ref));
+      failed += core.filter((v) => v.strategy !== undefined && v.error !== undefined).length;
       const sizes = grid.map((p) => p.values.length);
       for (const v of core) {
         expect(neighbors(v.index, grid)).toEqual(refNeighbors(sizes, v.index));
       }
     }
+    // The grids reach failed runs (a variant holding Y).
+    expect(failed).toBeGreaterThan(0);
+  });
+
+  it('the base text parses and leaves the defaulted keys out', () => {
+    // Guards the comparison above: with these keys written in, a missing defaults rule in either
+    // side would go unseen.
+    expect(Strategy.safeParse(SWEEP_TEXT).success).toBe(true);
+    for (const key of ['costs', 'execution']) expect(key in SWEEP_TEXT).toBe(false);
+    expect('tolerancePct' in SWEEP_TEXT.signals[1]!).toBe(false);
+    for (const m of SWEEP_TEXT.signals[2]!.members!) expect('tolerancePct' in m).toBe(false);
+  });
+
+  // docs/analytics.md "Parameter sweep" Variants: a key written as `null` stays and fails the
+  // parse; its path is found, since the text has the key.
+  it('a key written as null stays, in both', () => {
+    const text = structuredClone(SWEEP_TEXT) as unknown as {
+      costs?: unknown;
+      signals: Record<string, unknown>[];
+    };
+    text.signals[1]!.tolerancePct = null;
+    text.costs = null;
+    const base = { kind: 'draft', strategy: text } as const;
+    const grids: SweepParameter[][] = [
+      // Every variant sets both null keys: all parse.
+      [
+        { paths: [['signals', 1, 'tolerancePct']], values: [0, 5] },
+        { paths: [['costs']], values: [{}] },
+      ],
+      // One null key kept (costs, then the tolerance): no variant parses.
+      [{ paths: [['signals', 1, 'tolerancePct']], values: [0, 1] }],
+      [{ paths: [['costs']], values: [{}] }],
+    ];
+    const invalid: number[] = [];
+    for (const grid of grids) {
+      const core = sweep(base, grid, evaluate);
+      const ref = refSweep(text, grid, validate, evaluate);
+      expect(shape(core), JSON.stringify(grid)).toEqual(shape(ref));
+      invalid.push(shape(core).filter((r) => r.invalid).length);
+    }
+    expect(invalid).toEqual([0, 2, 1]);
+  });
+
+  it('a base that leaves out signals: signals [] is found and swept, in both', () => {
+    const { signals: _signals, allocations: _allocations, ...rest } = SWEEP_TEXT;
+    const text = {
+      ...rest,
+      allocations: [{ name: 'All', holdings: [{ ticker: 'X', weight: 100 }] }],
+    };
+    const grid: SweepParameter[] = [
+      { paths: [['signals']], values: [[], [SWEEP_TEXT.signals[1]]] },
+    ];
+    const core = sweep({ kind: 'draft', strategy: text }, grid, evaluate);
+    const ref = refSweep(text, grid, validate, evaluate);
+    expect(shape(core)).toEqual(shape(ref));
+    expect(core.map((v) => v.strategy !== undefined)).toEqual([true, true]);
   });
 
   it('refuses the same grids: missing paths, overlaps, repeats, empty lists', () => {
@@ -1323,9 +1420,34 @@ describe('parameter sweep: core vs reference', () => {
       ],
     ] as SweepParameter[][]) {
       bothThrow(
-        () => sweep(SWEEP_BASE, grid, evaluate),
-        () => refSweep(SWEEP_BASE, grid, validate, evaluate),
+        () => sweep(DRAFT_BASE, grid, evaluate),
+        () => refSweep(SWEEP_TEXT, grid, validate, evaluate),
         JSON.stringify(grid),
+      );
+    }
+  });
+
+  // docs/analytics.md "Parameter sweep" Variants: the run returns exactly `{ result }` (not
+  // undefined) or `{ error }` (a non-empty string); any other return fails the whole sweep.
+  it('throws on the same run returns', () => {
+    const grid: SweepParameter[] = [
+      { paths: [['allocations', 0, 'holdings', 0, 'ticker']], values: ['X', 'Y'] },
+    ];
+    for (const bad of [
+      {},
+      { result: 1, error: 'x' },
+      { error: '' },
+      { result: undefined },
+      { result: 1, extra: 1 },
+    ]) {
+      const run = (s: Strategy) =>
+        (s.allocations[0]!.holdings[0]!.ticker === 'Y' ? bad : { result: 1 }) as {
+          result: number;
+        };
+      bothThrow(
+        () => sweep(DRAFT_BASE, grid, run),
+        () => refSweep(SWEEP_TEXT, grid, validate, run),
+        JSON.stringify(bad),
       );
     }
   });

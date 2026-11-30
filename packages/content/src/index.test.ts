@@ -38,6 +38,43 @@ describe('content', () => {
       }
     }
   });
+
+  // An omitted totalReturn reads by the strategy's engine model (total return under the current
+  // one, the price only under the legacy one), and strategy check runs on drafts and on sweep
+  // variants of legacy versions alike, so no strategyCheck message may say an omitted value
+  // reads the price; one that names the reading says "in a new strategy" (docs/indicators.md
+  // "Version freeze").
+  it('no strategy check message says an omitted totalReturn reads the price', () => {
+    const rules = {
+      en: {
+        omitted: /omitted/i,
+        price: [/\bor omitted\b/i, /omitted[^.;()]*\bprice/i],
+        new: /in a new strategy/,
+      },
+      ja: { omitted: /省略/, price: [/または省略/, /省略[^。()]*価格/], new: /新しい戦略/ },
+    } as const;
+    const says = (code: 'en' | 'ja', text: string) => rules[code].price.some((r) => r.test(text));
+    // The matcher flags the texts this build replaced (so it can fail).
+    expect(says('en', 'a price-only value (totalReturn: false or omitted) is compared')).toBe(true);
+    expect(says('en', 'An omitted value reads the price only today')).toBe(true);
+    expect(says('ja', '価格のみの値(totalReturn: false または省略)が')).toBe(true);
+    expect(says('ja', '省略した場合、現在は価格のみとして読みます')).toBe(true);
+    for (const code of ['en', 'ja'] as const) {
+      const dir = new URL('../messages/', import.meta.url);
+      const check = (
+        JSON.parse(readFileSync(new URL(`${code}.json`, dir), 'utf8')) as {
+          strategyCheck: Record<string, string>;
+        }
+      ).strategyCheck;
+      expect(check, code).not.toHaveProperty('totalReturnOmitted');
+      const mentions = Object.entries(check).filter(([, t]) => rules[code].omitted.test(t));
+      expect(mentions.length, `${code}: messages naming an omitted value`).toBeGreaterThan(0);
+      for (const [key, text] of mentions) {
+        expect(says(code, text), `${code}: strategyCheck.${key}`).toBe(false);
+        expect(text, `${code}: strategyCheck.${key}`).toMatch(rules[code].new);
+      }
+    }
+  });
 });
 
 describe('benchmarkName', () => {
@@ -51,7 +88,7 @@ describe('benchmarkName', () => {
 });
 
 describe('benchmarkLabel', () => {
-  it('shows what a benchmark holds next to its name, the deposit rate by name', () => {
+  it("shows what a benchmark holds next to its name, deposits by name, in the language's form", () => {
     const mix = {
       id: 'stocks_bonds_60_40',
       holdings: [
@@ -60,11 +97,45 @@ describe('benchmarkLabel', () => {
       ],
     };
     expect(benchmarkLabel(translator('en'), mix)).toBe('Stocks and bonds (VTI 60%, AGG 40%)');
-    expect(benchmarkLabel(translator('ja'), mix)).toBe('株式と債券(VTI 60%, AGG 40%)');
+    expect(benchmarkLabel(translator('ja'), mix)).toBe('株式と債券(VTI 60%、AGG 40%)');
     const deposits = { id: 'deposits', holdings: [{ ticker: 'DEPOSIT', weight: 100 }] };
-    expect(benchmarkLabel(translator('en'), deposits)).toBe('Bank deposits (deposit rate 100%)');
+    expect(benchmarkLabel(translator('en'), deposits)).toBe('Bank deposits (deposits 100%)');
+    expect(benchmarkLabel(translator('ja'), deposits)).toBe('銀行預金(預金 100%)');
     expect(benchmarkLabel(translator('en'), { ...deposits, id: 'own' })).toBe(
-      'own (deposit rate 100%)',
+      'own (deposits 100%)',
     );
+    // An unknown language reads English texts, and its numbers are in English form too.
+    expect(translator('xx').language).toBe('en');
+    expect(benchmarkLabel(translator('xx'), mix)).toBe('Stocks and bonds (VTI 60%, AGG 40%)');
+  });
+
+  it('shows each weight with at most 2 decimals (thirds: 33.33%), never float noise', () => {
+    const third = 100 / 3;
+    expect(String(third)).toBe('33.333333333333336');
+    const thirds = {
+      id: 'own',
+      holdings: [
+        { ticker: 'AAA', weight: third },
+        { ticker: 'BBB', weight: third },
+        { ticker: 'CCC', weight: third },
+      ],
+    };
+    expect(benchmarkLabel(translator('en'), thirds)).toBe(
+      'own (AAA 33.33%, BBB 33.33%, CCC 33.33%)',
+    );
+    expect(benchmarkLabel(translator('ja'), thirds)).toBe(
+      'own(AAA 33.33%、BBB 33.33%、CCC 33.33%)',
+    );
+    // Fewer decimals stay as written; more round to 2.
+    const mix = {
+      id: 'own',
+      holdings: [
+        { ticker: 'AAA', weight: 12.5 },
+        { ticker: 'BBB', weight: 87.5 },
+      ],
+    };
+    expect(benchmarkLabel(translator('en'), mix)).toBe('own (AAA 12.5%, BBB 87.5%)');
+    const rounding = { id: 'own', holdings: [{ ticker: 'AAA', weight: 66.666 }] };
+    expect(benchmarkLabel(translator('en'), rounding)).toBe('own (AAA 66.67%)');
   });
 });

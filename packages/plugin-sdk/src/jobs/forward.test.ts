@@ -365,7 +365,8 @@ describe('forward', () => {
     expect((await forwardRecord(db, version.id)).map((e) => e.date)).toEqual([D[2], D[3]]);
   });
 
-  it('a frozen version (its model stored, model_keys 1) records the same days as a legacy one', async () => {
+  // Its operands write totalReturn out, so the two models read them alike.
+  it('a frozen version (its model stored, at the registration key set) records the same days as a legacy one', async () => {
     const { db, version, runId } = await setup();
     const frozen = await registerVersion(db, {
       modelKeys: REGISTRATION_MODEL.modelKeys,

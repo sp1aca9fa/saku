@@ -28,6 +28,10 @@ export interface RefOperand {
   ticker?: string;
   /** Left out for `drawdown` means all-time. */
   length?: number;
+  /**
+   * Left out: read by the strategy's model (`refReadsTotalReturn`); every read of an operand's
+   * series goes through it.
+   */
   totalReturn?: boolean;
   /** Volatility only; `close` when left out. */
   method?: RefVolatilityMethod;
@@ -102,6 +106,31 @@ export function refTotalReturnOf(model: RefModel, bars: RefBar[]): number[] {
       return refTotalReturn(bars);
     default:
       return refUnknownModel('totalReturnBasis', basis);
+  }
+}
+
+/**
+ * Whether an indicator operand reads the total return (requirements 05 "Signals"; docs/indicators.md
+ * "Series" *Omitted*): a written value always wins; an omitted one reads by the value of the
+ * strategy's model's `omittedTotalReturn` (`total-return` true, `price` false), never by which
+ * model or key set it is. Any other model value throws, and so does a written value that is not
+ * true or false (core's schema refuses one at parse): never read as plain or as total return
+ * under a guess. Called only for indicator operands (a threshold takes none).
+ */
+export function refReadsTotalReturn(o: RefOperand, model: RefModel): boolean {
+  const written: unknown = o.totalReturn;
+  if (written === true || written === false) return written;
+  if (written !== undefined) {
+    throw new Error(`reference: totalReturn ${JSON.stringify(written)} is not true or false`);
+  }
+  const reading = model.omittedTotalReturn;
+  switch (reading) {
+    case 'total-return':
+      return true;
+    case 'price':
+      return false;
+    default:
+      return refUnknownModel('omittedTotalReturn', reading);
   }
 }
 
@@ -530,10 +559,11 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
       if (c.right.ticker) tickers.add(c.right.ticker);
     }
   }
-  // An operand's whole array over its ticker's bars, computed once per evaluation.
-  const operandValues = (o: RefOperand): (number | undefined)[] => {
+  // An operand's whole array over its ticker's bars, computed once per evaluation. `tr` is the
+  // operand's resolved reading (refReadsTotalReturn), the one its cache key holds.
+  const operandValues = (o: RefOperand, tr: boolean): (number | undefined)[] => {
     const list = bars[o.ticker!]!;
-    const series = o.totalReturn ? refTotalReturnOf(model, list) : refPrice(list);
+    const series = tr ? refTotalReturnOf(model, list) : refPrice(list);
     switch (o.indicator) {
       case 'price':
         return refPriceValue(series);
@@ -552,7 +582,7 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
       case 'volatility': {
         const method = o.method ?? 'close';
         if (method === 'close') return refVolatility(series, o.length!);
-        const d = refOhlc(list, o.totalReturn ?? false, model);
+        const d = refOhlc(list, tr, model);
         if (method === 'parkinson') return refParkinson(d, o.length!);
         if (method === 'garman_klass') return refGarmanKlass(d, o.length!);
         return refYangZhang(d, o.length!);
@@ -561,21 +591,18 @@ export function refEvaluate(s: RefStrategy, bars: Record<string, RefBar[]>): Ref
         throw new Error(`reference: unknown indicator ${String(o.indicator)}`);
     }
   };
-  // Cache keyed by the full operand (every field that changes the array).
+  // Cache keyed by the full operand (every field that changes the array), its series by the
+  // resolved reading: under a model reading an omitted value as total return, an omitted operand
+  // and a written `true` share an entry, and never an omitted one and a written `false`.
   const cache = new Map<string, (number | undefined)[]>();
   const indexOf = new Map<string, Map<string, number>>();
   const valueOf = (o: RefOperand, date: string): number | undefined => {
     if (o.threshold !== undefined && o.indicator === undefined) return o.threshold;
-    const key = JSON.stringify([
-      o.indicator,
-      o.ticker,
-      o.length ?? null,
-      o.totalReturn ?? false,
-      o.method ?? 'close',
-    ]);
+    const tr = refReadsTotalReturn(o, model);
+    const key = JSON.stringify([o.indicator, o.ticker, o.length ?? null, tr, o.method ?? 'close']);
     let values = cache.get(key);
     if (values === undefined) {
-      values = operandValues(o);
+      values = operandValues(o, tr);
       cache.set(key, values);
     }
     let dateIndex = indexOf.get(o.ticker!);

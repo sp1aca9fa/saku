@@ -44,19 +44,26 @@ function lookup(tree: Tree, key: string): string | undefined {
   return typeof node === 'string' ? node : undefined;
 }
 
-export type Translate = (key: string, values?: Record<string, string | number>) => string;
+/**
+ * A key's text with its placeholders filled. `language` is the language the translator was made
+ * for when it is installed, else the base: numbers it shows are formatted in it.
+ */
+export type Translate = ((key: string, values?: Record<string, string | number>) => string) & {
+  readonly language: string;
+};
 
 /** A translator for one language; unknown languages and missing texts fall back to English. */
 export function translator(language: string): Translate {
   const own = languages().includes(language) ? messages(language) : undefined;
   const base = messages(BASE_LANGUAGE);
-  return (key, values = {}) => {
+  const t = (key: string, values: Record<string, string | number> = {}) => {
     const text = (own && lookup(own, key)) ?? lookup(base, key);
     if (text === undefined) throw new Error(`No text for ${key} in ${BASE_LANGUAGE}.json`);
     return text.replace(/\{(\w+)\}/g, (match, name: string) =>
       name in values ? String(values[name]) : match,
     );
   };
+  return Object.assign(t, { language: own ? language : BASE_LANGUAGE });
 }
 
 /** Keys each language lacks compared with the base (for `pnpm languages`, later). */
@@ -71,20 +78,24 @@ export function missingKeys(language: string): string[] {
 
 /**
  * A benchmark's name with what it holds, the way every benchmark is shown (a generic name alone
- * would hide the composition): `US stocks (SPY 100%)`. `DEPOSIT` is shown as the deposit rate.
+ * would hide the composition): `US stocks (SPY 100%)`. `DEPOSIT` is shown by its text
+ * `benchmarkDeposit` (bank deposits). Each weight is in `t`'s language with at most 2 decimals
+ * (a third shows 33.33, never 33.333333333333336), and the holdings are joined with the
+ * language's `benchmarkHoldingSeparator`: a label only, never a value anything computes from.
  */
 export function benchmarkLabel(
   t: Translate,
   b: { id: string; holdings: readonly { ticker: string; weight: number }[] },
 ): string {
+  const weight = new Intl.NumberFormat(t.language, { maximumFractionDigits: 2 });
   const holdings = b.holdings
     .map((h) =>
       t('benchmarkHolding', {
         ticker: h.ticker === 'DEPOSIT' ? t('benchmarkDeposit') : h.ticker,
-        weight: h.weight,
+        weight: weight.format(h.weight),
       }),
     )
-    .join(', ');
+    .join(t('benchmarkHoldingSeparator'));
   return t('benchmarkLabel', { name: benchmarkName(t, b.id), holdings });
 }
 

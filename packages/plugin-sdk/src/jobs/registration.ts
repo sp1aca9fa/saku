@@ -54,6 +54,10 @@
 //       are then no longer red either).
 // Unknown stays unknown: no pass, a stale pass or a pass that cannot be read refuses.
 //
+// Texts: the forward record not open, same_close, the range volatility and a ticker not in the
+// universe are content `registration.*`, in the install's primary language like the strategy
+// check's refusals; the full-check problem, the per-symbol and CASH_BASE problems are still English.
+//
 // Not checked here: the cash rate. Series (the cash rate, index series, FX) are graded for
 // freshness only on each run's own target date, not per date over the full history, so there is
 // no full-history grade to read; the daily run grades the series on each recorded day.
@@ -90,17 +94,8 @@ const FULL = ['bootstrap', 'weekly', 'checks'] as const;
 /** Red days listed by name; the rest are counted. */
 const LISTED = 10;
 
-export const SAME_CLOSE_REFUSAL =
-  'same_close trades at a close that is not yet known; it is for testfol parity only. Use next_open.';
-
 /** Volatility methods that read each day's open, high and low (docs/indicators.md, B1). */
 const RANGE_METHODS: readonly string[] = ['parkinson', 'garman_klass', 'yang_zhang'];
-
-export const RANGE_VOLATILITY_REFUSAL =
-  "a range volatility (parkinson, garman_klass or yang_zhang) reads each day's open, high and " +
-  'low, which are not cross-checked between sources yet (decision C32): a wrong high or low ' +
-  'would pass as a green day and move the signal. Use method close until that check exists; ' +
-  'backtests may use range methods.';
 
 /** Whether a signal reads a range volatility (refused until open/high/low are checked, C32). */
 export function readsRangeVolatility(strategy: Strategy): boolean {
@@ -167,10 +162,7 @@ export async function registrationReport(
   // Said in the install's primary language (content).
   const t = translator((await getSetting(db, 'primary_language')) ?? 'en');
   if (!(await getSetting(db, 'forward_records_from'))) {
-    problems.push(
-      'Registration starts a forward record, which opens after the A1 gate: ' +
-        'pnpm settings set forward_records_from <date> first.',
-    );
+    problems.push(t('registration.forwardRecordsNotOpen'));
   }
   const costs = await effectiveCosts(db, strategy);
   if ('problem' in costs) problems.push(costs.problem);
@@ -179,15 +171,15 @@ export async function registrationReport(
     // Refused or not.
     notes.push(t('registration.cashBaseNote'));
   }
-  if (strategy.execution === 'same_close') problems.push(SAME_CLOSE_REFUSAL);
-  if (readsRangeVolatility(strategy)) problems.push(RANGE_VOLATILITY_REFUSAL);
+  if (strategy.execution === 'same_close') problems.push(t('registration.sameCloseRefused'));
+  if (readsRangeVolatility(strategy)) problems.push(t('registration.rangeVolatilityRefused'));
   problems.push(...refusalLines(t, strategy));
 
   const known = new Map((await activeSymbols(db)).map((s) => [s.ticker, s.id]));
   const tickers = registrationTickers(strategy);
   const missing = tickers.filter((t) => !known.has(t));
   if (missing.length) {
-    problems.push(`Not in the universe: ${missing.join(', ')} (pnpm symbols import).`);
+    problems.push(t('registration.notInUniverse', { tickers: missing.join(', ') }));
   }
 
   // The latest full-history run, whatever its status: one that failed, or is still marked

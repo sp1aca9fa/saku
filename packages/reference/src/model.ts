@@ -1,6 +1,6 @@
 // The reference's own reading of a stored version's engine model, written from
-// docs/indicators.md "Version freeze" (*Storage*, *Legacy*, *What parse accepts*, *No `model`*)
-// and requirements 05 "Registering". It never imports @saku/core: integrity compares the model
+// docs/indicators.md "Version freeze" (*Storage*, *Legacy*, *Current*, *Key sets*, *What parse
+// accepts*, *No `model`*) and requirements 05 "Registering". It never imports @saku/core: integrity compares the model
 // it reads with core's, so a core fallback to the wrong model shows as a difference.
 
 /** The engine model: the rules a version is computed with. */
@@ -11,6 +11,12 @@ export interface RefModel {
   synthetic: 'saku-v0' | 'testfol';
   rebalance: 'drift';
   totalReturnBasis: 'first-day';
+  /**
+   * How an indicator operand without `totalReturn` reads (docs/indicators.md "Series"
+   * *Omitted*; requirements 05 "Signals"): `price` the plain price, `total-return` the total
+   * return. A written value always wins (`refReadsTotalReturn`).
+   */
+  omittedTotalReturn: 'price' | 'total-return';
 }
 
 /**
@@ -22,23 +28,27 @@ export const REF_LEGACY: Readonly<RefModel> = Object.freeze({
   synthetic: 'saku-v0',
   rebalance: 'drift',
   totalReturnBasis: 'first-day',
+  // *Legacy*: "an indicator operand without `totalReturn` reads the plain price".
+  omittedTotalReturn: 'price',
 });
 
 /**
  * The current model, its own constant (equal to the legacy one when the freeze was built; points
- * bands made `bands` `points`, synthetic-testfol `synthetic` `testfol`).
+ * bands made `bands` `points`, synthetic-testfol `synthetic` `testfol`, totalreturn-default added
+ * `omittedTotalReturn` `total-return`, docs/indicators.md *Current*).
  */
 export const REF_CURRENT: Readonly<RefModel> = Object.freeze({
   bands: 'points',
   synthetic: 'testfol',
   rebalance: 'drift',
   totalReturnBasis: 'first-day',
+  omittedTotalReturn: 'total-return',
 });
 
 /**
- * One row per key: [key, the key set it came in, its legacy value, the values computed]. Every
- * key came with the freeze itself, key set 1 (docs/indicators.md *Storage*: "1 when the freeze is
- * built").
+ * One row per key: [key, the key set it came in, its legacy value, the values computed]
+ * (docs/indicators.md *Key sets*: "1: `bands`, `synthetic`, `rebalance`, `totalReturnBasis` (the
+ * freeze build); 2: `omittedTotalReturn` (the totalreturn-default build)").
  */
 export type RefKeyRow = readonly [key: string, set: number, legacy: string, values: string[]];
 
@@ -49,6 +59,9 @@ export const REF_KEY_ROWS: readonly RefKeyRow[] = [
   ['synthetic', 1, 'saku-v0', ['saku-v0', 'testfol']],
   ['rebalance', 1, 'drift', ['drift']],
   ['totalReturnBasis', 1, 'first-day', ['first-day']],
+  // A new key, key set 2: a version with model_keys 0 or 1 stores none and reads `price`
+  // (*Key sets*); `total-return` added with requirements 05's default (*What parse accepts*).
+  ['omittedTotalReturn', 2, 'price', ['price', 'total-return']],
 ];
 
 /**

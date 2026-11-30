@@ -1380,6 +1380,9 @@ describe('reference parameter sweep', () => {
     },
     { paths: [['allocations', 0, 'weight']], values: [40, 60] },
   ];
+  // The parse's defaults this text leaves out, which every variant holds (docs/analytics.md
+  // "Parameter sweep", Variants); its signals have no `type`, so no tolerancePct is written.
+  const DEFAULTS = { costs: {}, execution: 'next_open' };
 
   it('the Cartesian product, first parameter outermost, paths sharing one value', () => {
     const v = refSweepVariants(strategy, grid);
@@ -1393,6 +1396,7 @@ describe('reference parameter sweep', () => {
     ]);
     expect(v[3]!.values).toEqual([50, 60]);
     expect(v[4]!.strategy).toEqual({
+      ...DEFAULTS,
       signals: [{ left: { length: 100 } }, { left: { length: 100 } }],
       allocations: [{ weight: 40 }],
     });
@@ -1408,12 +1412,291 @@ describe('reference parameter sweep', () => {
           ? { ok: false, error: 'weight below 50' }
           : { ok: true, strategy: s as typeof strategy };
       },
-      (s) => s.signals[0]!.left.length * 2,
+      (s) => ({ result: s.signals[0]!.left.length * 2 }),
     );
     expect(out).toHaveLength(6);
     expect(out[0]).toEqual({ index: [0, 0], values: [20, 40], error: 'weight below 50' });
     expect(out[5]!.result).toBe(200);
   });
+
+  // docs/analytics.md "Parameter sweep", Variants and Evaluation: a failed run keeps its error
+  // and its strategy, the later variants still run, and the run returns exactly one of
+  // { result } and { error }.
+  const valid = (s: unknown) => ({ ok: true as const, strategy: s as typeof strategy });
+  const weight = (s: typeof strategy) => s.allocations[0]!.weight;
+
+  it('a failed run is kept with its error and strategy, no result; later variants still run', () => {
+    const ran: number[][] = [];
+    const out = refSweep(
+      strategy,
+      grid,
+      (s) => {
+        const w = (s as typeof strategy).allocations[0]!.weight;
+        return w === 40 && (s as typeof strategy).signals[0]!.left.length === 20
+          ? { ok: false, error: 'invalid' }
+          : { ok: true, strategy: s as typeof strategy };
+      },
+      (s) => {
+        ran.push([s.signals[0]!.left.length, weight(s)]);
+        return s.signals[0]!.left.length === 50
+          ? { error: `no deposit rate known (${weight(s)})` }
+          : { result: s.signals[0]!.left.length + weight(s) };
+      },
+    );
+    // The variant that failed validation is never run.
+    expect(ran).toEqual([
+      [20, 60],
+      [50, 40],
+      [50, 60],
+      [100, 40],
+      [100, 60],
+    ]);
+    expect(out[0]).toEqual({ index: [0, 0], values: [20, 40], error: 'invalid' });
+    expect(out[1]).toEqual({
+      index: [0, 1],
+      values: [20, 60],
+      strategy: {
+        ...DEFAULTS,
+        signals: [{ left: { length: 20 } }, { left: { length: 20 } }],
+        allocations: [{ weight: 60 }],
+      },
+      result: 80,
+    });
+    expect(out[2]).toEqual({
+      index: [1, 0],
+      values: [50, 40],
+      strategy: {
+        ...DEFAULTS,
+        signals: [{ left: { length: 50 } }, { left: { length: 50 } }],
+        allocations: [{ weight: 40 }],
+      },
+      error: 'no deposit rate known (40)',
+    });
+    expect(Object.keys(out[2]!).sort()).toEqual(['error', 'index', 'strategy', 'values']);
+    expect(out[3]!.error).toBe('no deposit rate known (60)');
+    expect(out[3]!.strategy).toBeDefined();
+    expect(out[4]).toMatchObject({ index: [2, 0], result: 140 });
+    expect(out[5]).toMatchObject({ index: [2, 1], result: 160 });
+    expect('error' in out[5]!).toBe(false);
+  });
+
+  it('the run gets a deep copy: changing nested fields leaves the kept strategy as validated', () => {
+    // docs/analytics.md "Parameter sweep", Variants: the driver passes the function a deep copy
+    // (structuredClone) of the variant, so the kept `strategy` stays as validated, for a result
+    // and for a failed run alike. A shallow copy shares `signals` and `allocations` and fails it.
+    const out = refSweep(strategy, grid, valid, (s) => {
+      const length = s.signals[0]!.left.length;
+      s.signals[0]!.left.length = 999;
+      s.signals[1]!.left = { length: -1 };
+      s.signals.push({ left: { length: 7 } });
+      s.allocations[0]!.weight = 0;
+      return length === 50 ? { error: 'no deposit rate known' } : { result: length };
+    });
+    expect(out.map((e) => e.index)).toEqual([
+      [0, 0],
+      [0, 1],
+      [1, 0],
+      [1, 1],
+      [2, 0],
+      [2, 1],
+    ]);
+    for (const e of out) {
+      const length = [20, 50, 100][e.index[0]!]!;
+      expect(e.strategy).toEqual({
+        ...DEFAULTS,
+        signals: [{ left: { length } }, { left: { length } }],
+        allocations: [{ weight: [40, 60][e.index[1]!] }],
+      });
+    }
+    expect(out[2]).toMatchObject({ error: 'no deposit rate known' });
+    expect(out[5]).toMatchObject({ result: 100 });
+    expect(strategy).toEqual({
+      signals: [{ left: { length: 50 } }, { left: { length: 50 } }],
+      allocations: [{ weight: 60 }],
+    });
+  });
+
+  it('a throw from the run or from validation fails the whole sweep (nothing is caught)', () => {
+    expect(() =>
+      refSweep(strategy, grid, valid, (s) => {
+        if (weight(s) === 60) throw new TypeError('a fault in the code');
+        return { result: 1 };
+      }),
+    ).toThrow(TypeError);
+    expect(() =>
+      refSweep(
+        strategy,
+        grid,
+        () => {
+          throw new Error('validation fault');
+        },
+        () => ({ result: 1 }),
+      ),
+    ).toThrow('validation fault');
+  });
+
+  it.each<[string, unknown]>([
+    ['{}', {}],
+    ['both result and error', { result: 1, error: 'x' }],
+    ["error ''", { error: '' }],
+    ['error not a string', { error: 5 }],
+    ['result undefined', { result: undefined }],
+    ['result with error undefined (an own key counts)', { result: 1, error: undefined }],
+    ['error with result undefined (an own key counts)', { error: 'x', result: undefined }],
+    ['another key', { result: 1, extra: true }],
+    ['another key alone', { value: 1 }],
+    ['null', null],
+    ['undefined', undefined],
+    ['a number', 3],
+    ['an array', [{ result: 1 }]],
+    ['result only on the prototype', Object.create({ result: 1 }) as unknown],
+    // Every own key counts (Reflect.ownKeys), a Symbol key and a non-enumerable one too.
+    ['result with a Symbol key', { result: 1, [Symbol('k')]: 1 }],
+    ['error with a Symbol key', { error: 'x', [Symbol('k')]: 1 }],
+    [
+      'result with a non-enumerable key',
+      Object.defineProperty({ result: 1 }, 'k', { value: 1, enumerable: false }),
+    ],
+  ])('a run returning %s for one variant fails the whole sweep', (_name, bad) => {
+    const run = (s: typeof strategy) =>
+      (weight(s) === 60 && s.signals[0]!.left.length === 50 ? bad : { result: 1 }) as {
+        result: number;
+      };
+    expect(() => refSweep(strategy, grid, valid, run)).toThrow(/reference sweep: variant \[1,1\]/);
+  });
+
+  it('an omitted totalReturn and a written true are two values (compared as written)', () => {
+    // docs/analytics.md "Parameter sweep", Grid: the no-repeats check reads the field as written
+    // (docs/indicators.md "Series" *Omitted*).
+    const s = { signals: [{ left: { indicator: 'sma', ticker: 'X', length: 20 } }] };
+    const v = refSweepVariants(s, [
+      {
+        paths: [['signals', 0, 'left']],
+        values: [
+          { indicator: 'sma', ticker: 'X', length: 20 },
+          { indicator: 'sma', ticker: 'X', length: 20, totalReturn: true },
+        ],
+      },
+    ]);
+    expect(v).toHaveLength(2);
+    expect('totalReturn' in (v[0]!.strategy as typeof s).signals[0]!.left).toBe(false);
+  });
+
+  // docs/analytics.md "Parameter sweep", Variants: grid paths are found on the text with the
+  // parse's defaults written in wherever the text has that place but leaves the key out (today
+  // tolerancePct 0 on a compare signal and on each ensemble member, costs {}, execution next_open,
+  // signals []); a key written as null stays.
+  describe('the parse defaults written into the base', () => {
+    const member = (length: number) => ({
+      left: { indicator: 'price', ticker: 'X' },
+      op: '>',
+      right: { indicator: 'sma', ticker: 'X', length },
+    });
+    const draft = () => ({
+      signals: [
+        { id: 'a', type: 'compare', ...member(50) },
+        { id: 'e', type: 'ensemble', threshold: 0.5, members: [member(20), member(100)] },
+        { id: 'n', type: 'not', of: 'a' },
+      ],
+      allocations: [{ name: 'All', holdings: [{ ticker: 'X', weight: 100 }] }],
+    });
+
+    it('a draft without tolerancePct sweeps it: 2 variants, the defaults written in each', () => {
+      const base = draft();
+      const v = refSweepVariants(base, [
+        { paths: [['signals', 0, 'tolerancePct']], values: [0, 1] },
+      ]);
+      expect(v).toHaveLength(2);
+      expect(v.map((x) => x.values)).toEqual([[0], [1]]);
+      expect(v[1]!.strategy).toEqual({
+        costs: {},
+        execution: 'next_open',
+        signals: [
+          { id: 'a', type: 'compare', ...member(50), tolerancePct: 1 },
+          {
+            id: 'e',
+            type: 'ensemble',
+            threshold: 0.5,
+            members: [
+              { ...member(20), tolerancePct: 0 },
+              { ...member(100), tolerancePct: 0 },
+            ],
+          },
+          // A derived signal is no comparison: nothing is written.
+          { id: 'n', type: 'not', of: 'a' },
+        ],
+        allocations: [{ name: 'All', holdings: [{ ticker: 'X', weight: 100 }] }],
+      });
+      expect(base).toEqual(draft()); // the caller's text is untouched
+    });
+
+    it('finds the defaulted places: a member tolerance, costs, execution, signals', () => {
+      const v = refSweepVariants(draft(), [
+        { paths: [['signals', 1, 'members', 1, 'tolerancePct']], values: [2] },
+        { paths: [['costs']], values: [{ slippageBps: 5 }] },
+        { paths: [['execution']], values: ['next_close'] },
+      ]);
+      expect(v).toHaveLength(1);
+      const s = v[0]!.strategy as ReturnType<typeof draft> & Record<string, unknown>;
+      expect(s.costs).toEqual({ slippageBps: 5 });
+      expect(s.execution).toBe('next_close');
+      expect(
+        s.signals[1]!.members!.map((m) => (m as Record<string, unknown>).tolerancePct),
+      ).toEqual([0, 2]);
+      const none = { allocations: [{ name: 'All', holdings: [{ ticker: 'X', weight: 100 }] }] };
+      const w = refSweepVariants(none, [{ paths: [['signals']], values: [[], [{ id: 'a' }]] }]);
+      expect(w.map((x) => (x.strategy as { signals: unknown[] }).signals)).toEqual([
+        [],
+        [{ id: 'a' }],
+      ]);
+      // Still no default below a default written in: costs {} holds no slippageBps.
+      expect(() =>
+        refSweepVariants(none, [{ paths: [['costs', 'slippageBps']], values: [5] }]),
+      ).toThrow(/not in the strategy/);
+    });
+
+    it('a key written as null stays (the parse refuses it), and so does any written value', () => {
+      const base = {
+        ...draft(),
+        costs: null,
+        execution: 'same_close',
+        signals: [
+          { id: 'a', type: 'compare', ...member(50), tolerancePct: null },
+          { id: 'e', type: 'ensemble', threshold: 0.5, members: [member(20), null, 7] },
+        ],
+      };
+      const v = refSweepVariants(base, [{ paths: [['signals', 0, 'tolerancePct']], values: [3] }]);
+      const s = v[0]!.strategy as Record<string, unknown> & { signals: Record<string, unknown>[] };
+      expect(s.costs).toBeNull();
+      expect(s.execution).toBe('same_close');
+      expect(s.signals[0]!.tolerancePct).toBe(3);
+      // A member that is not an object is no place: left as written.
+      expect(s.signals[1]!.members).toEqual([{ ...member(20), tolerancePct: 0 }, null, 7]);
+      const kept = refSweepVariants(base, [{ paths: [['signals', 1, 'threshold']], values: [1] }]);
+      expect((kept[0]!.strategy as typeof s).signals[0]!.tolerancePct).toBeNull();
+      // A null key is in the text, so its path is found and set.
+      expect(
+        refSweepVariants(base, [{ paths: [['costs']], values: [{}] }])[0]!.strategy,
+      ).toMatchObject({ costs: {} });
+    });
+
+    it('a text that does not parse: only the places it has get a default', () => {
+      // `signals` not a list: no comparison is reached, and a path into it is not found.
+      const odd = { signals: 'none', allocations: [] };
+      expect(
+        refSweepVariants(odd, [{ paths: [['allocations']], values: [[]] }])[0]!.strategy,
+      ).toEqual({ signals: 'none', allocations: [], costs: {}, execution: 'next_open' });
+      expect(() => refSweepVariants(odd, [{ paths: [['signals', 0]], values: [1] }])).toThrow(
+        /not in the strategy/,
+      );
+      // A base that is not an object has no place at all.
+      expect(() => refSweepVariants([1], [{ paths: [['costs']], values: [{}] }])).toThrow(
+        /not in the strategy/,
+      );
+      expect(refSweepVariants([1], [{ paths: [[0]], values: [2] }])[0]!.strategy).toEqual([2]);
+    });
+  });
+
   it('refuses a path not in the strategy, an empty value list and repeats', () => {
     expect(() =>
       refSweepVariants(strategy, [{ paths: [['signals', 2, 'left']], values: [1] }]),

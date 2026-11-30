@@ -13,7 +13,7 @@ import {
   syntheticParams,
 } from '@saku/core';
 import type { Sessions } from '@saku/data';
-import { translator } from '@saku/content';
+import { type Translate, translator } from '@saku/content';
 import { type Db, getSetting, registerVersion } from '@saku/db';
 import { annotateStandInCorrections, recompute } from './forward';
 import { costsLine, effectiveCosts } from './costs';
@@ -61,14 +61,17 @@ interface RegistrationInput {
 
 const problemList = (problems: string[]) => problems.map((p) => `- ${p}`).join('\n');
 /** Information that does not refuse (bars on closed days, left out), printed either way. */
-const noteLines = (notes: string[]) =>
-  notes.length > 0 ? ['Note:', ...notes.map((n) => `- ${n}`)] : [];
+const noteLines = (t: Translate, notes: string[]) =>
+  notes.length > 0 ? [t('registration.notes'), ...notes.map((n) => `- ${n}`)] : [];
+/** Said in the install's primary language (content), as registration's own texts are. */
+const installTranslator = async (db: Db) =>
+  translator((await getSetting(db, 'primary_language')) ?? 'en');
 
 /**
  * The engine model registration freezes into the version (docs/indicators.md "Version freeze"),
  * with its key-set number: what `register` would store.
  */
-const modelLine = (t: ReturnType<typeof translator>) =>
+const modelLine = (t: Translate) =>
   t('registration.modelLine', {
     ...REGISTRATION_MODEL.model,
     modelKeys: REGISTRATION_MODEL.modelKeys,
@@ -81,9 +84,10 @@ const shown = (x: number) => String(Number(x.toFixed(6)) + 0);
  * One line per synthetic holding (allocations and safe state) that leaves E, SW or SP unwritten:
  * the values the frozen model computes it with (docs/indicators.md "Synthetic leverage"), E's
  * default labeled as Saku's reading of testfol's default (requirements 05). At L 1 only E is
- * named, since SW and SP do not apply.
+ * named, since SW and SP do not apply. With E written (and L not 1) the line says E is as written
+ * and names only SW's and SP's defaults as testfol's, since E's default does not apply.
  */
-const syntheticDefaultLines = (t: ReturnType<typeof translator>, strategy: Strategy) => {
+const syntheticDefaultLines = (t: Translate, strategy: Strategy) => {
   const tickers = [
     ...new Set(
       [...strategy.allocations.flatMap((a) => a.holdings), ...strategy.safeState.holdings].map(
@@ -102,8 +106,12 @@ const syntheticDefaultLines = (t: ReturnType<typeof translator>, strategy: Strat
       return [t('registration.syntheticDefaultsExpense', { ticker, expense: shown(p.expensePct) })];
     }
     if ([parsed.expensePct, parsed.swap, parsed.spreadPct].every((v) => v !== undefined)) return [];
+    const key =
+      parsed.expensePct === undefined
+        ? 'registration.syntheticDefaults'
+        : 'registration.syntheticDefaultsWrittenExpense';
     return [
-      t('registration.syntheticDefaults', {
+      t(key, {
         ticker,
         expense: shown(p.expensePct),
         swap: shown(p.swap),
@@ -123,21 +131,21 @@ export function previewRegistration(db: Db, o: RegistrationInput): Promise<Comma
       through: o.through,
       sessions: o.sessions,
     });
+    const t = await installTranslator(db);
     if (problems.length > 0 || !costs) {
       return {
-        ...refused(`Would not register:\n${problemList(problems)}`),
-        stdout: noteLines(notes),
+        ...refused(`${t('registration.wouldNotRegister')}\n${problemList(problems)}`),
+        stdout: noteLines(t, notes),
       };
     }
-    const t = translator((await getSetting(db, 'primary_language')) ?? 'en');
     return {
       exitCode: 0,
       stdout: [
-        'Ready to register.',
+        t('registration.ready'),
         costsLine(costs),
         modelLine(t),
         ...syntheticDefaultLines(t, o.strategy),
-        ...noteLines(notes),
+        ...noteLines(t, notes),
       ],
       stderr: [],
     };
@@ -159,7 +167,7 @@ export async function checkStrategy(
 ): Promise<CommandOutput> {
   const costs = await effectiveCosts(db, strategy);
   const known = !('problem' in costs);
-  const t = translator((await getSetting(db, 'primary_language')) ?? 'en');
+  const t = await installTranslator(db);
   const refusals = refusalLines(t, strategy);
   const lines = known
     ? [
@@ -203,9 +211,13 @@ export function registerStrategy(
       through: o.through,
       sessions: o.sessions,
     });
+    const t = await installTranslator(db);
     // `costs` is there whenever nothing refuses (an unknown cost is a problem); checked anyway.
     if (problems.length > 0 || !costs) {
-      return { ...refused(`Not registered:\n${problemList(problems)}`), stdout: noteLines(notes) };
+      return {
+        ...refused(`${t('registration.notRegistered')}\n${problemList(problems)}`),
+        stdout: noteLines(t, notes),
+      };
     }
     // The version freeze (docs/indicators.md "Version freeze"): the effective costs and the
     // current engine model are written into the strategy before it is hashed, and the model's
@@ -223,7 +235,7 @@ export function registerStrategy(
         `Registered ${o.strategy.name}: version ${v.id}, hash ${v.hash}.`,
         'Its forward record starts with the first close after now.',
         costsLine(costs),
-        ...noteLines(notes),
+        ...noteLines(t, notes),
       ],
       stderr: [],
     };

@@ -795,8 +795,8 @@ export const strategyVersions = sqliteTable(
      * The key-set number of the engine model the version was registered under (docs/indicators.md
      * "Version freeze", *Storage*): 0 for versions stored before the freeze (the default for the
      * rows already stored; no `model` then reads as the legacy model), CURRENT's number for a new
-     * registration (1 when the freeze is built). Read with the stored `model` by core
-     * `parseStoredStrategy`. Not part of the hashed registration text.
+     * registration (1 from the freeze build, 2 from the totalreturn-default build). Read with the
+     * stored `model` by core `parseStoredStrategy`. Not part of the hashed registration text.
      */
     modelKeys: integer('model_keys').notNull().default(0),
   },

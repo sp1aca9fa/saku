@@ -2,7 +2,14 @@
 // unknown key is refused with its path, never dropped, so a registered version is exactly what
 // its file says.
 import { describe, expect, it } from 'vitest';
-import { Strategy, derivedOrder, parseStoredStrategy } from './schema';
+import { CURRENT_MODEL, REGISTRATION_MODEL } from './engine-model';
+import {
+  PLAIN_PRICE_AGAINST_LEVEL,
+  PLAIN_PRICE_AGAINST_PERCENTAGE,
+  Strategy,
+  derivedOrder,
+  parseStoredStrategy,
+} from './schema';
 
 const full = () => ({
   name: 'Every level',
@@ -101,7 +108,9 @@ describe('Strategy schema: unknown keys', () => {
   it('the parsed output has only known keys and re-parses to itself (stored versions)', () => {
     const once = Strategy.parse(full());
     // Stored with its model (registration writes it), read back as a stored version.
-    expect(parseStoredStrategy(JSON.parse(JSON.stringify(once)), 1).data).toEqual(once);
+    expect(
+      parseStoredStrategy(JSON.parse(JSON.stringify(once)), REGISTRATION_MODEL.modelKeys).data,
+    ).toEqual(once);
   });
 });
 
@@ -127,7 +136,6 @@ describe('Strategy schema: a plain price against a fixed level', () => {
   const plainSma = { indicator: 'sma', ticker: 'AAA', length: 200, totalReturn: false };
 
   it.each([
-    ['a plain price (default) > a level', defaultPrice, level, false, ['signals', 0]],
     ['a level > a plain SMA', level, plainSma, false, ['signals', 0]],
     ['an ensemble member', plainPrice, level, true, ['signals', 1, 'members', 1]],
   ])('%s is refused, with the reason and where', (_, left, right, member, path) => {
@@ -137,6 +145,51 @@ describe('Strategy schema: a plain price against a fixed level', () => {
     expect(issue?.path).toEqual(path);
     expect(issue?.message).toMatch(/split rescales earlier plain prices/);
     expect(issue?.message).toMatch(/its own average/);
+  });
+
+  // An operand without `totalReturn` reads by the model (requirements 05 "Signals";
+  // docs/indicators.md "Series" *Omitted*): the plain price under the legacy model (a version
+  // stored with model_keys 0), refused; the total return under the current one (a draft), parsed
+  // (strategy check refuses it, trPriceAgainstLevel).
+  it.each([
+    ['a plain price (omitted) > a level', defaultPrice, level, false, ['signals', 0]],
+    ['an ensemble member (omitted)', defaultPrice, level, true, ['signals', 1, 'members', 1]],
+    [
+      'a level > a plain SMA (omitted)',
+      level,
+      { ...plainSma, totalReturn: undefined },
+      false,
+      ['signals', 0],
+    ],
+  ])('%s: refused under the legacy model, parsed under the current one', (_, l, r, m, path) => {
+    const written = JSON.parse(JSON.stringify(withComparison(l, r, m)));
+    const stored = parseStoredStrategy(written, 0);
+    expect(stored.success).toBe(false);
+    const issue = stored.error!.issues.find((i) => i.message.includes('fixed level'));
+    expect(issue?.path).toEqual(path);
+    expect(issue?.message).toMatch(/split rescales earlier plain prices/);
+    // The message names the omitted case too (the operand here has no `totalReturn`).
+    expect(issue?.message).toBe(PLAIN_PRICE_AGAINST_LEVEL);
+    expect(issue?.message).toContain(
+      "(totalReturn: false, or left out where the version's engine model reads it as the price)",
+    );
+    expect(Strategy.safeParse(written).success).toBe(true);
+  });
+
+  it('an omitted price against a percentage: refused under the legacy model, naming the omission', () => {
+    const written = JSON.parse(
+      JSON.stringify(
+        withComparison(defaultPrice, { indicator: 'return', ticker: 'AAA', length: 5 }),
+      ),
+    );
+    const stored = parseStoredStrategy(written, 0);
+    expect(stored.success).toBe(false);
+    const issue = stored.error!.issues.find((i) => i.message === PLAIN_PRICE_AGAINST_PERCENTAGE);
+    expect(issue?.path).toEqual(['signals', 0]);
+    expect(issue?.message).toContain(
+      "(totalReturn: false, or left out where the version's engine model reads it as the price)",
+    );
+    expect(Strategy.safeParse(written).success).toBe(true);
   });
 
   it.each([
@@ -151,6 +204,23 @@ describe('Strategy schema: a plain price against a fixed level', () => {
   ])('%s is allowed', (_, left, right) => {
     expect(Strategy.safeParse(withComparison(left, right)).success).toBe(true);
     expect(Strategy.safeParse(withComparison(left, right, true)).success).toBe(true);
+  });
+});
+
+// docs/indicators.md "Version freeze" *Drafts*: a draft runs with the current model, so the
+// schema of a strategy as written is built under CURRENT_MODEL only and is not exported for another
+// model (a draft parsed under a stored version's model would run under it).
+describe('Strategy schema: drafts read only the current model', () => {
+  it('exports no schema builder that takes a model', async () => {
+    const schema: Record<string, unknown> = await import('./schema');
+    expect('strategySchema' in schema).toBe(false);
+    expect(Object.keys(schema).filter((k) => /schema/i.test(k))).toEqual([]);
+  });
+
+  it('a draft parses with a copy of CURRENT_MODEL', () => {
+    const parsed = Strategy.parse(full());
+    expect(parsed.model).toEqual(CURRENT_MODEL);
+    expect(parsed.model).not.toBe(CURRENT_MODEL);
   });
 });
 
@@ -301,6 +371,18 @@ describe('ensemble members are distinct', () => {
     s.signals[1] = { id: 'calm', type: 'ensemble', members, threshold: 0.5 } as never;
     return Strategy.safeParse(s);
   };
+  /** The same as a version stored before the freeze stores it (model_keys 0: LEGACY_MODEL). */
+  const withMembersLegacy = (members: unknown[]) => {
+    const s = full();
+    s.signals[1] = { id: 'calm', type: 'ensemble', members, threshold: 0.5 } as never;
+    return parseStoredStrategy(s, 0);
+  };
+  const repeat = [
+    [
+      'signals.1.members.2',
+      'member 3 repeats member 1; each member must be a different comparison',
+    ],
+  ];
 
   it('refuses a member repeated, in any field order, at the later one', () => {
     const reordered = {
@@ -330,30 +412,40 @@ describe('ensemble members are distinct', () => {
 
   it('refuses a member that only writes out a default the other omits', () => {
     const ret = { indicator: 'return', ticker: 'AAA', length: 20 };
+    // totalReturn omitted vs `value`, on either side.
+    const omittedVs = (value: boolean): [unknown, unknown][] => [
+      [
+        { left: ret, op: '>', right: { threshold: 10 } },
+        { left: { ...ret, totalReturn: value }, op: '>', right: { threshold: 10 } },
+      ],
+      [
+        { left: { threshold: 10 }, op: '<', right: { ...ret, totalReturn: value } },
+        { left: { threshold: 10 }, op: '<', right: ret },
+      ],
+    ];
     const cases: [unknown, unknown][] = [
       // volatility method omitted vs 'close'
       [vol(25), { ...vol(25), left: { ...vol(25).left, method: 'close' } }],
       // tolerance omitted vs 0
       [vol(25), { ...vol(25), tolerancePct: 0 }],
-      // totalReturn omitted vs false, on either side
-      [
-        { left: ret, op: '>', right: { threshold: 10 } },
-        { left: { ...ret, totalReturn: false }, op: '>', right: { threshold: 10 } },
-      ],
-      [
-        { left: { threshold: 10 }, op: '<', right: { ...ret, totalReturn: false } },
-        { left: { threshold: 10 }, op: '<', right: ret },
-      ],
+      // totalReturn omitted reads total return under the current model (a draft).
+      ...omittedVs(true),
     ];
     for (const [a, b] of cases) {
       const r = withMembers([a, vol(40), b]);
       expect(r.success, JSON.stringify(b)).toBe(false);
-      expect(r.error!.issues.map((i) => [i.path.join('.'), i.message])).toEqual([
-        [
-          'signals.1.members.2',
-          'member 3 repeats member 1; each member must be a different comparison',
-        ],
-      ]);
+      expect(r.error!.issues.map((i) => [i.path.join('.'), i.message])).toEqual(repeat);
+    }
+    // Under the legacy model (model_keys 0) it reads the plain price: omitted repeats `false`,
+    // and differs from `true`; under the current model the reverse.
+    for (const [a, b] of omittedVs(false)) {
+      const legacy = withMembersLegacy([a, vol(40), b]);
+      expect(legacy.success, JSON.stringify(b)).toBe(false);
+      expect(legacy.error!.issues.map((i) => [i.path.join('.'), i.message])).toEqual(repeat);
+      expect(withMembers([a, vol(40), b]).success, JSON.stringify(b)).toBe(true);
+    }
+    for (const [a, b] of omittedVs(true)) {
+      expect(withMembersLegacy([a, vol(40), b]).success, JSON.stringify(b)).toBe(true);
     }
   });
 

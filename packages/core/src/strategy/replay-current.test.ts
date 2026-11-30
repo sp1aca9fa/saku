@@ -17,9 +17,10 @@
 // It checks the stored strategy is what registration stores today, writes the fixture and fails
 // on purpose. Then update the pinned sha256, which a review sees, and rerun without the variable.
 //
-// When registration's model changes (a new key or value), this replay fails on purpose: it still
-// guards the versions registered under its model, so keep it unchanged and add a new replay
-// fixture for the new model.
+// Registration now writes key set 2 (`omittedTotalReturn`, model_keys 2): this replay guards the
+// versions registered under key set 1, which read the new key's legacy value ('price'), and
+// stays unchanged; `replay-keyset2` guards key set 2. A later model change adds a new replay
+// fixture for the new model, never edits this one.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -28,7 +29,7 @@ import { describe, expect, it } from 'vitest';
 import { type Json, canonicalJson } from '../canonical';
 import type { RawBar, TradingDate } from '../domain';
 import { backtest } from './backtest';
-import { LEGACY_MODEL, REGISTRATION_MODEL } from './engine-model';
+import { LEGACY_MODEL } from './engine-model';
 import { evaluate } from './engine';
 import { type TickerHealth, forwardDecision } from './forward';
 import { Strategy, parseStoredStrategy } from './schema';
@@ -416,11 +417,12 @@ describe('replay of a version registered under the current model', () => {
     // written, so a run with the variable set cannot be taken for a passing replay.
     if (process.env.SAKU_REPLAY_CURRENT_WRITE !== undefined) {
       if (process.env.CI) throw new Error('SAKU_REPLAY_CURRENT_WRITE is refused in CI.');
-      // The stored strategy is what registration stores today: the parsed file with the model
-      // and key-set number it freezes.
+      // Apart from its model, the stored strategy is what registration stores today (the
+      // parsed file), and it still reads as a key-set-1 version.
       const { model: _model, ...written } = STORED;
-      expect(Strategy.parse(structuredClone(written))).toEqual(STORED);
-      expect(REGISTRATION_MODEL).toEqual({ model: STORED.model, modelKeys: MODEL_KEYS });
+      const { model: _parsedModel, ...registered } = Strategy.parse(structuredClone(written));
+      expect(registered).toEqual(written);
+      expect(parseStoredStrategy(structuredClone(STORED), MODEL_KEYS).success).toBe(true);
       mkdirSync(dirname(FIXTURE), { recursive: true });
       writeFileSync(FIXTURE, text);
       throw new Error(
@@ -446,17 +448,12 @@ describe('replay of a version registered under the current model', () => {
     expect(firstDifference(want, moved)).toMatch(`$.points[5 ${want.points[5]!.date}].equity`);
     expect(text).toBe(stored);
 
-    // Registration still freezes this replay's model. When it fails, registration's model has
-    // changed: keep this replay and its fixture unchanged (they guard the versions registered
-    // under this model) and add a new replay fixture for the new model.
-    expect(
-      REGISTRATION_MODEL,
-      "registration's model changed: keep replay-current.json unchanged (it guards versions " +
-        'registered under its model) and add a new replay fixture for the new model',
-    ).toEqual({ model: STORED.model, modelKeys: MODEL_KEYS });
-
-    // A sanity check that the fixture exercises what it guards.
-    expect(parseStoredStrategy(STORED, MODEL_KEYS).data?.model).toEqual(STORED.model);
+    // A sanity check that the fixture exercises what it guards: a key-set-1 version reads the
+    // key-set-2 key's legacy value (an omitted totalReturn reads the plain price).
+    expect(parseStoredStrategy(STORED, MODEL_KEYS).data?.model).toEqual({
+      ...STORED.model,
+      omittedTotalReturn: 'price',
+    });
     expect(
       want.days.find((x) => x.date === want.forward[SIG_TIE - FORWARD_FROM]!.date)?.ties,
     ).toEqual(['votes#0']);

@@ -19,8 +19,6 @@ import { testDb } from '@saku/db/testing';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import {
-  RANGE_VOLATILITY_REFUSAL,
-  SAME_CLOSE_REFUSAL,
   refusalLines,
   registrationProblems,
   registrationReport,
@@ -37,6 +35,9 @@ const sessions = new Sessions({
 });
 const D = ['2026-01-05', '2026-01-06', '2026-01-07', '2026-01-08'] as const;
 const LAST = D[3];
+/** Registration's own refusals, in the install's primary language (English unless set). */
+const SAME_CLOSE_REFUSAL = translator('en')('registration.sameCloseRefused');
+const RANGE_VOLATILITY_REFUSAL = translator('en')('registration.rangeVolatilityRefused');
 
 const strategy = (o: { execution?: string; ticker?: string; safe?: string } = {}) =>
   Strategy.parse({
@@ -282,12 +283,28 @@ describe('registrationProblems', () => {
   it('refuses same_close, and lists every reason at once', async () => {
     const { db } = await setup({ recordsFrom: false });
     const problems = await check(db, strategy({ execution: 'same_close', ticker: 'ZZZ' }));
-    expect(problems[0]).toMatch(/forward_records_from/);
-    expect(problems[1]).toBe(SAME_CLOSE_REFUSAL);
-    expect(problems[2]).toBe('Not in the universe: ZZZ (pnpm symbols import).');
+    expect(problems[0]).toBe(
+      "Registration starts a forward record, and forward records open only once the A1 gate (stage A's 20-trading-day data test) has passed: then run pnpm settings set forward_records_from <date>, with the date it passed. Check it with pnpm settings list before registering: once a version is registered, the date cannot be changed.",
+    );
+    expect(problems[1]).toBe(
+      'same_close trades at a close that is not yet known when the signal is computed, so it cannot be followed in practice; it exists only to compare results with testfol. Use next_open.',
+    );
+    expect(problems[2]).toBe(
+      'Not in the universe (the symbols this install tracks): ZZZ; add them with pnpm symbols import <file>.',
+    );
     // AAA (the safe state) has no pass.
     expect(problems[3]).toMatch(/^AAA: its full history has not been checked; run pnpm verify/);
     expect(problems).toHaveLength(4);
+    // Said in the install's primary language, like the strategy check's refusals.
+    await setSetting(db, 'primary_language', 'ja');
+    const ja = translator('ja');
+    expect(await check(db, strategy({ execution: 'same_close', ticker: 'ZZZ' }))).toEqual([
+      ja('registration.forwardRecordsNotOpen'),
+      ja('registration.sameCloseRefused'),
+      ja('registration.notInUniverse', { tickers: 'ZZZ' }),
+      problems[3],
+    ]);
+    expect(ja('registration.sameCloseRefused')).not.toBe(problems[1]);
   });
 
   // Decision C32: opens, highs and lows are not cross-checked yet.

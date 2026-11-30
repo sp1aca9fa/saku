@@ -223,6 +223,39 @@ function pathExists(root: unknown, path: readonly RefPathStep[]): boolean {
   return true;
 }
 
+const isPlainRecord = (x: unknown): x is Record<string, unknown> =>
+  x !== null && typeof x === 'object' && !Array.isArray(x);
+
+/**
+ * A copy of the base with the parse's defaults written in (docs/analytics.md "Parameter sweep",
+ * Variants: grid paths are found on the text with the parse's defaults written in wherever the
+ * text has that place but leaves the key out, whether or not the text parses; a key written as
+ * `null` stays and fails the parse). Today's defaults, as that bullet lists them: `tolerancePct` 0
+ * on each comparison (a signal of type `compare` and each member of a signal of type `ensemble`),
+ * `costs` {}, `execution` `next_open`, `signals` []. A key reads as left out when its value is
+ * undefined (a default fills an undefined input); null or any other written value stays as
+ * written. A place the text does not have (a strategy that is not an object, `signals` not a
+ * list, a signal or member that is not an object) gets nothing. The caller's text is untouched.
+ */
+function withRefParseDefaults(strategy: unknown): unknown {
+  const s = structuredClone(strategy);
+  if (!isPlainRecord(s)) return s;
+  if (s.costs === undefined) s.costs = {};
+  if (s.execution === undefined) s.execution = 'next_open';
+  if (s.signals === undefined) s.signals = [];
+  if (!Array.isArray(s.signals)) return s;
+  for (const signal of s.signals as unknown[]) {
+    if (!isPlainRecord(signal)) continue;
+    if (signal.type === 'compare' && signal.tolerancePct === undefined) signal.tolerancePct = 0;
+    if (signal.type === 'ensemble' && Array.isArray(signal.members)) {
+      for (const member of signal.members as unknown[]) {
+        if (isPlainRecord(member) && member.tolerancePct === undefined) member.tolerancePct = 0;
+      }
+    }
+  }
+  return s;
+}
+
 function setPath(root: unknown, path: readonly RefPathStep[], value: unknown): void {
   let here = root as Record<string | number, unknown>;
   for (let i = 0; i < path.length - 1; i++)
@@ -230,11 +263,16 @@ function setPath(root: unknown, path: readonly RefPathStep[], value: unknown): v
   here[path[path.length - 1]!] = structuredClone(value);
 }
 
-/** The grid's variants: the Cartesian product, first parameter outermost, last fastest. */
+/**
+ * The grid's variants: the Cartesian product, first parameter outermost, last fastest. `base` is
+ * taken as written; its paths are found, and each variant made, on a copy with the parse's
+ * defaults written in (`withRefParseDefaults`), so a variant holds them too.
+ */
 export function refSweepVariants(
-  strategy: unknown,
+  base: unknown,
   grid: readonly RefSweepParameter[],
 ): RefSweepVariant[] {
+  const strategy = withRefParseDefaults(base);
   grid.forEach((param, g) => {
     if (param.paths.length === 0) throw new Error(`reference sweep: parameter ${g} has no path`);
     for (const path of param.paths) {
@@ -287,29 +325,73 @@ export function refSweepVariants(
   return out;
 }
 
+/**
+ * One variant (docs/analytics.md "Parameter sweep", Evaluation): its run's result; a failed run,
+ * with its error and the strategy as validated (no result); or a variant that failed validation,
+ * with its error only.
+ */
 export type RefSweepEntry<S, R> =
   | { index: number[]; values: unknown[]; strategy: S; error?: undefined; result: R }
+  | { index: number[]; values: unknown[]; strategy: S; error: string; result?: undefined }
   | { index: number[]; values: unknown[]; strategy?: undefined; error: string; result?: undefined };
 
+/** What the caller's run of one valid variant returns: exactly one of the two keys. */
+export type RefSweepRun<R> = { result: R } | { error: string };
+
 /**
- * The sweep driver: every variant validated by the caller's `validate` (a failing one is kept
- * with its error), every valid one run by `evaluate`, in variant order.
+ * The run's return read by the rule of docs/analytics.md "Parameter sweep" (Variants): `{ result }`
+ * with `result` not undefined, or `{ error }` with `error` a non-empty string, and no other key.
+ * An own key counts whatever its value, so `{ result, error: undefined }` is two keys. Anything
+ * else is the caller's fault and throws, failing the whole sweep.
+ */
+function readRun<R>(out: unknown, at: number[]): { result: R } | { error: string } {
+  const where = `reference sweep: variant ${JSON.stringify(at)}`;
+  if (out === null || typeof out !== 'object' || Array.isArray(out)) {
+    throw new Error(`${where}: the run returned ${String(out)}, not { result } or { error }`);
+  }
+  const keys = Reflect.ownKeys(out);
+  if (keys.length !== 1) {
+    throw new Error(`${where}: the run returned ${keys.length} keys, not { result } or { error }`);
+  }
+  const value: unknown = (out as Record<PropertyKey, unknown>)[keys[0]!];
+  if (keys[0] === 'result') {
+    if (value === undefined) throw new Error(`${where}: the run's result is undefined`);
+    return { result: value as R };
+  }
+  if (keys[0] === 'error') {
+    if (typeof value !== 'string' || value.length === 0) {
+      throw new Error(`${where}: the run's error is not a non-empty string`);
+    }
+    return { error: value };
+  }
+  throw new Error(`${where}: the run returned key ${String(keys[0])}, not result or error`);
+}
+
+/**
+ * The sweep driver (docs/analytics.md "Parameter sweep", Variants and Evaluation): every variant
+ * validated by the caller's `validate` (a failing one is kept with its error and never run), every
+ * valid one run by the caller's `evaluate`, in variant order. A run returning `{ error }` is that
+ * variant's failure: kept with its error and its strategy as validated, no result, and the later
+ * variants still run. A malformed return throws; nothing is caught, so a throw from `validate` or
+ * `evaluate` fails the whole sweep. No cost logic: filling costs is the caller's run.
+ * `evaluate` gets a deep copy (`structuredClone`) of the validated strategy, so whatever the run
+ * changes in it, nested fields included, the kept `strategy` stays as validated (a retest hashes
+ * the same rules).
  */
 export function refSweep<S, R>(
   strategy: unknown,
   grid: readonly RefSweepParameter[],
   validate: (s: unknown) => { ok: true; strategy: S } | { ok: false; error: string },
-  evaluate: (s: S) => R,
+  evaluate: (s: S) => RefSweepRun<R>,
 ): RefSweepEntry<S, R>[] {
-  return refSweepVariants(strategy, grid).map((v) => {
+  return refSweepVariants(strategy, grid).map((v): RefSweepEntry<S, R> => {
     const checked = validate(v.strategy);
     if (!checked.ok) return { index: v.index, values: v.values, error: checked.error };
-    return {
-      index: v.index,
-      values: v.values,
-      strategy: checked.strategy,
-      result: evaluate(checked.strategy),
-    };
+    const run = readRun<R>(evaluate(structuredClone(checked.strategy)), v.index);
+    if ('error' in run) {
+      return { index: v.index, values: v.values, strategy: checked.strategy, error: run.error };
+    }
+    return { index: v.index, values: v.values, strategy: checked.strategy, result: run.result };
   });
 }
 

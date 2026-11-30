@@ -2,7 +2,7 @@
 // (as written and as stored), and its nearest allowed neighbor is not refused.
 import { describe, expect, it } from 'vitest';
 import { compareStep, pointsPairStep } from './engine';
-import { LEGACY_MODEL } from './engine-model';
+import { LEGACY_MODEL, REGISTRATION_MODEL, readsTotalReturn } from './engine-model';
 import { type RefusalCode, comparisonRefusalsOf, strategyRefusals } from './refusals';
 import { Strategy, parseStoredStrategy } from './schema';
 
@@ -32,21 +32,6 @@ const codes = (written: unknown): RefusalCode[] =>
 
 /** Each case: a strategy refused by exactly these codes. */
 const REFUSED: [string, unknown, RefusalCode[]][] = [
-  // An omitted totalReturn (requirements 05 "Signals"), on either side, in an ensemble too.
-  [
-    'an omitted totalReturn (left)',
-    withCompare({
-      left: { indicator: 'price', ticker: 'AAA' },
-      right: tr({ indicator: 'sma', length: 5 }),
-    }),
-    // An omitted value reads the plain price, so the pair is also plain against total return.
-    ['totalReturnOmitted', 'plainAgainstTotalReturn'],
-  ],
-  [
-    'an omitted totalReturn on a percentage',
-    withCompare({ left: { indicator: 'volatility', ticker: 'AAA', length: 20 }, right: level(25) }),
-    ['totalReturnOmitted'],
-  ],
   // C26 interim (decisions log 2026-11-11).
   [
     'a total-return price against a fixed level',
@@ -464,14 +449,6 @@ const REFUSED: [string, unknown, RefusalCode[]][] = [
     }),
     ['identicalOperands'],
   ],
-  [
-    'a plain average with totalReturn omitted against the same written false',
-    withCompare({
-      left: { indicator: 'sma', ticker: 'AAA', length: 5 },
-      right: { indicator: 'sma', ticker: 'AAA', length: 5, totalReturn: false },
-    }),
-    ['totalReturnOmitted', 'identicalOperands'],
-  ],
   // A fixed level on both sides: neither side moves (checked before the same value).
   ['two different levels', withCompare({ left: level(5), right: level(3) }), ['twoLevels']],
   [
@@ -617,6 +594,19 @@ const REFUSED: [string, unknown, RefusalCode[]][] = [
 
 /** Each case: the nearest allowed neighbor of a refusal above. */
 const ALLOWED: [string, unknown][] = [
+  // An omitted totalReturn reads the total-return series under the current model (requirements
+  // 05 "Signals"), never refused for the omission itself.
+  [
+    'an omitted totalReturn against its own total-return average',
+    withCompare({
+      left: { indicator: 'price', ticker: 'AAA' },
+      right: tr({ indicator: 'sma', length: 5 }),
+    }),
+  ],
+  [
+    'an omitted totalReturn on a percentage against a level',
+    withCompare({ left: { indicator: 'volatility', ticker: 'AAA', length: 20 }, right: level(25) }),
+  ],
   [
     'a fund against its own average, total return',
     withCompare({
@@ -846,7 +836,9 @@ describe('strategyRefusals', () => {
       expect(Strategy.safeParse(written).success).toBe(true);
       // A stored version is read with the stored schema, which knows nothing of these rules.
       const stored = JSON.parse(JSON.stringify(Strategy.parse(written)));
-      expect(parseStoredStrategy(stored, 1).data).toEqual(Strategy.parse(written));
+      expect(parseStoredStrategy(stored, REGISTRATION_MODEL.modelKeys).data).toEqual(
+        Strategy.parse(written),
+      );
     },
   );
 
@@ -949,7 +941,8 @@ describe('strategyRefusals', () => {
     });
     expect(strategyRefusals(s)).toEqual([
       { code: 'account', path: ['account'], values: { account: 'other' } },
-      { code: 'totalReturnOmitted', path: ['signals', 0, 'members', 1, 'left'], values: {} },
+      // The omitted price reads total return (the current model), its average the plain one.
+      { code: 'plainAgainstTotalReturn', path: ['signals', 0, 'members', 1], values: {} },
       {
         code: 'pointsDrawdownEdge',
         path: ['signals', 1],
@@ -987,7 +980,96 @@ describe('strategyRefusals', () => {
     const stored = parseStoredStrategy(written, 0).data!;
     const left = (stored.signals[0] as { left: { totalReturn?: boolean } }).left;
     expect(left.totalReturn).toBeUndefined();
-    expect(parseStoredStrategy(JSON.parse(JSON.stringify(stored)), 1).data).toEqual(stored);
+    expect(readsTotalReturn(left, stored.model)).toBe(false);
+    expect(strategyRefusals(stored)).toEqual([]);
+    // The parsed output (LEGACY_MODEL, every key written) re-parses to itself under key set 2,
+    // and not under key set 1, which had no `omittedTotalReturn`.
+    const copy = JSON.parse(JSON.stringify(stored));
+    expect(parseStoredStrategy(copy, 2).data).toEqual(stored);
+    expect(parseStoredStrategy(copy, 1).error?.issues.map((i) => i.path)).toEqual([
+      ['model', 'omittedTotalReturn'],
+    ]);
+  });
+
+  // An omitted totalReturn reads by the strategy's model in every rule (requirements 05
+  // "Signals"; docs/indicators.md "Series" *Omitted*): the total-return series under the current
+  // model, the plain price under the legacy one (a stored version with model_keys 0). No rule
+  // refuses the omission itself (docs/indicators.md "Series" *Omitted*: it reads by the model).
+  it.each<[string, unknown, RefusalCode[], RefusalCode[] | 'C18']>([
+    [
+      'an omitted price against a fixed level',
+      withCompare({ left: { indicator: 'price', ticker: 'AAA' }, right: level(100) }),
+      ['trPriceAgainstLevel'],
+      'C18',
+    ],
+    [
+      'an omitted price against its own total-return high (C33)',
+      withCompare({
+        left: { indicator: 'price', ticker: 'AAA' },
+        right: tr({ indicator: 'high', length: 20 }),
+      }),
+      ['ownHighLow'],
+      ['plainAgainstTotalReturn'],
+    ],
+    [
+      'an omitted price against its own total-return average',
+      withCompare({
+        left: { indicator: 'price', ticker: 'AAA' },
+        right: tr({ indicator: 'sma', length: 5 }),
+      }),
+      [],
+      ['plainAgainstTotalReturn'],
+    ],
+    [
+      'an omitted return against the same written false',
+      withCompare({
+        left: { indicator: 'return', ticker: 'AAA', length: 5 },
+        right: { indicator: 'return', ticker: 'AAA', length: 5, totalReturn: false },
+      }),
+      ['returnTotalAgainstPlain'],
+      ['identicalOperands'],
+    ],
+    [
+      'an omitted average against the same written true',
+      withCompare({
+        left: { indicator: 'sma', ticker: 'AAA', length: 5 },
+        right: tr({ indicator: 'sma', length: 5 }),
+      }),
+      ['identicalOperands'],
+      ['plainAgainstTotalReturn'],
+    ],
+    [
+      'an omitted average against the same written false',
+      withCompare({
+        left: { indicator: 'sma', ticker: 'AAA', length: 5 },
+        right: { indicator: 'sma', ticker: 'AAA', length: 5, totalReturn: false },
+      }),
+      ['plainAgainstTotalReturn'],
+      ['identicalOperands'],
+    ],
+    [
+      'an omitted volatility against a level',
+      withCompare({
+        left: { indicator: 'volatility', ticker: 'AAA', length: 20 },
+        right: level(25),
+      }),
+      [],
+      [],
+    ],
+  ])('%s: read by the model', (_, written, current, legacy) => {
+    expect(codes(written)).toEqual(current);
+    expect(comparisonRefusalsOf(Strategy.parse(written)).map((r) => r.code)).toEqual(current);
+    const stored = parseStoredStrategy(written, 0);
+    if (legacy === 'C18') {
+      expect(stored.success).toBe(false);
+      expect(stored.error?.issues.map((i) => i.path)).toEqual([['signals', 0]]);
+      expect(stored.error?.issues[0]?.message).toContain(
+        "(totalReturn: false, or left out where the version's engine model reads it as the price)",
+      );
+      return;
+    }
+    expect(strategyRefusals(stored.data!).map((r) => r.code)).toEqual(legacy);
+    expect(comparisonRefusalsOf(stored.data!).map((r) => r.code)).toEqual(legacy);
   });
 
   // The drawdown breaker (C69) and delays have no field yet: refused at parse as unknown keys,

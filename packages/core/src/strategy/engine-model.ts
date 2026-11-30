@@ -29,6 +29,12 @@ export type EngineModel = {
   rebalance: 'drift';
   /** The total-return index: `first-day` (1.0 on the first stored day). */
   totalReturnBasis: 'first-day';
+  /**
+   * How an indicator operand without `totalReturn` reads (requirements 05 "Signals";
+   * docs/indicators.md "Series" *Omitted*): `price` the plain price, `total-return` total return
+   * (as testfol). Read only through `readsTotalReturn`.
+   */
+  omittedTotalReturn: 'price' | 'total-return';
 };
 
 export type ModelKey = keyof EngineModel;
@@ -39,25 +45,28 @@ export type ModelKey = keyof EngineModel;
  * *Legacy*): relative bands; financing with SW 1 and SP 0, and E 0 unless written; no -100%
  * floor (a day whose growth is at or below 0 fails the run, except the `next_open` open value,
  * which is 0); weights that drift until the allocation changes; the total-return index at 1.0 on
- * the first stored day.
+ * the first stored day; an operand without `totalReturn` reads the plain price.
  */
 export const LEGACY_MODEL: Readonly<EngineModel> = Object.freeze({
   bands: 'relative',
   synthetic: 'saku-v0',
   rebalance: 'drift',
   totalReturnBasis: 'first-day',
+  omittedTotalReturn: 'price',
 });
 
 /**
  * The model new registrations freeze and drafts run with. A separate constant: it differs from
  * LEGACY_MODEL as each engine change is built (points bands: `bands` is `points`; synthetic-testfol:
- * `synthetic` is `testfol`), and LEGACY_MODEL never changes.
+ * `synthetic` is `testfol`; totalreturn-default: `omittedTotalReturn` is `total-return`), and
+ * LEGACY_MODEL never changes.
  */
 export const CURRENT_MODEL: Readonly<EngineModel> = Object.freeze({
   bands: 'points',
   synthetic: 'testfol',
   rebalance: 'drift',
   totalReturnBasis: 'first-day',
+  omittedTotalReturn: 'total-return',
 });
 
 /**
@@ -101,15 +110,24 @@ export const MODEL_KEY_SETS: ModelKeyTable = Object.freeze({
     legacy: LEGACY_MODEL.totalReturnBasis,
     values: ['first-day'] as const,
   }),
+  // A new key, so a new key set (docs/indicators.md "Version freeze", *Key sets*): a version with
+  // `model_keys` 0 or 1 stores none and reads `price`, what it was computed with. The legacy
+  // value is the literal, never derived from CURRENT_MODEL.
+  omittedTotalReturn: Object.freeze({
+    set: 2,
+    legacy: 'price',
+    values: ['price', 'total-return'] as const,
+  }),
 });
 
 /**
  * What registration freezes: CURRENT_MODEL with its key-set number, as one pair (the number
  * stored in `strategy_versions.model_keys`; docs/indicators.md "Version freeze", *Storage*:
- * "registration writes CURRENT's number, 1 when the freeze is built").
+ * "registration writes CURRENT and its key-set number, 1 since the freeze build, 2 since the
+ * totalreturn-default build").
  */
 export const REGISTRATION_MODEL: Readonly<{ model: Readonly<EngineModel>; modelKeys: number }> =
-  Object.freeze({ model: CURRENT_MODEL, modelKeys: 1 });
+  Object.freeze({ model: CURRENT_MODEL, modelKeys: 2 });
 
 /**
  * For the exhaustive switch where a model key is read: a value outside the type (a stored text
@@ -130,4 +148,35 @@ export function requireModel(s: { model?: EngineModel }, where: string): EngineM
     );
   }
   return s.model;
+}
+
+/**
+ * Whether an indicator operand reads total return (requirements 05 "Signals": the default is
+ * total return, as testfol; docs/indicators.md "Series" *Omitted* and "Version freeze"): the
+ * value as written when there is one, else the version's model's `omittedTotalReturn`. Keyed on
+ * that value only, never on which model or key-set number the strategy has. The model is
+ * required (no default to CURRENT_MODEL), so a caller without the version's model does not
+ * compile. Every rule that reads, keys or compares an operand's series goes through this.
+ *
+ * Only `undefined` is left out (the schema's `z.boolean().optional()`: left out, `true` or
+ * `false`). Any other written value (`null`, the text `'false'`: a strategy cast past parse)
+ * throws under every model, never reads as left out (as the reference's `refReadsTotalReturn`).
+ */
+export function readsTotalReturn(o: { totalReturn?: boolean }, model: EngineModel): boolean {
+  const written: unknown = o.totalReturn;
+  if (typeof written === 'boolean') return written;
+  if (written !== undefined) {
+    throw new Error(
+      `An operand's totalReturn is ${String(JSON.stringify(written))}, not true or false.`,
+    );
+  }
+  const omitted = model.omittedTotalReturn;
+  switch (omitted) {
+    case 'price':
+      return false;
+    case 'total-return':
+      return true;
+    default:
+      return unknownModelValue('omittedTotalReturn', omitted);
+  }
 }

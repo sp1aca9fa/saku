@@ -14,6 +14,7 @@ import {
   splitAdjusted,
   whyUndecided,
 } from './engine';
+import { REGISTRATION_MODEL } from './engine-model';
 import { forwardDecision } from './forward';
 import {
   type SeriesBar,
@@ -467,10 +468,14 @@ describe('B1 operands: schema', () => {
   it('the method is not added when left out (stored versions re-parse to themselves)', () => {
     const once = Strategy.parse(withLeft({ ticker: 'X', indicator: 'volatility', length: 20 }));
     const left = (once.signals[0] as { left: object }).left;
-    // Neither is an omitted totalReturn (strategy check refuses it, `strategyRefusals`).
+    // Neither is an omitted totalReturn (kept omitted: the model reads it, requirements 05
+    // "Signals").
     expect(left).toEqual({ indicator: 'volatility', ticker: 'X', length: 20 });
-    // Stored with its model (registration writes it), read back as a stored version.
-    expect(parseStoredStrategy(JSON.parse(JSON.stringify(once)), 1).data).toEqual(once);
+    // Stored with its model (registration writes it and its key set), read back as a stored
+    // version.
+    expect(
+      parseStoredStrategy(JSON.parse(JSON.stringify(once)), REGISTRATION_MODEL.modelKeys).data,
+    ).toEqual(once);
   });
 
   // docs/indicators.md B1 "Fixed levels" (decisions log 2026-11-01, C18 (a)).

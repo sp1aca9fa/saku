@@ -358,7 +358,7 @@ if (tool === 'sources' && command === 'list') {
     console.log(
       role
         ? `${source} is ${role.role}; pnpm verify (or the next run) checks it.`
-        : `Not used yet: pnpm sources set bars ${source} secondary (or primary while the main source is down).`,
+        : `Not used yet: pnpm sources set bars ${source} secondary (or primary while the primary source is down).`,
     );
   });
 } else {

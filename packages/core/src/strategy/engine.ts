@@ -3,7 +3,13 @@
 // trading on them is the execution model's job (next_open by default).
 import { totalReturnIndex } from '../adjusted';
 import type { RawBar, TradingDate } from '../domain';
-import { type EngineModel, POINTS_UNITS, requireModel, unknownModelValue } from './engine-model';
+import {
+  type EngineModel,
+  POINTS_UNITS,
+  readsTotalReturn,
+  requireModel,
+  unknownModelValue,
+} from './engine-model';
 import {
   type SeriesBar,
   drawdown,
@@ -129,11 +135,13 @@ export function operandBars(o: Operand): number {
 
 /**
  * Per signal ticker: the longest lookback of its operands (`operandBars`), and whether any
- * operand reads its total-return series. A signal's state can still carry an older value through
- * its tolerance band (the previous state is kept inside it); that is the state on the day before,
- * decided then.
+ * operand reads its total-return series (an omitted `totalReturn` as the strategy's model reads
+ * it, `readsTotalReturn`: the map holds the resolved value). A signal's state can still carry an
+ * older value through its tolerance band (the previous state is kept inside it); that is the state
+ * on the day before, decided then.
  */
 export function signalLookbacks(s: Strategy): Map<string, { bars: number; totalReturn: boolean }> {
+  const model = requireModel(s, 'signalLookbacks');
   const out = new Map<string, { bars: number; totalReturn: boolean }>();
   for (const c of s.signals.flatMap(comparisonsOf)) {
     for (const o of [c.left, c.right]) {
@@ -142,20 +150,25 @@ export function signalLookbacks(s: Strategy): Map<string, { bars: number; totalR
       const prev = out.get(o.ticker);
       out.set(o.ticker, {
         bars: Math.max(prev?.bars ?? 0, bars),
-        totalReturn: (prev?.totalReturn ?? false) || o.totalReturn === true,
+        totalReturn: (prev?.totalReturn ?? false) || readsTotalReturn(o, model),
       });
     }
   }
   return out;
 }
 
-const operandKey = (o: IndicatorOperand) =>
+/**
+ * An operand's cache key, its series as the model reads it: the key and the series read
+ * (`context`) use the same resolved value, so an omitted and a written operand that read
+ * different series never share an entry.
+ */
+const operandKey = (o: IndicatorOperand, model: EngineModel) =>
   [
     o.indicator,
     o.ticker,
     'length' in o ? (o.length ?? 'all') : '',
     o.indicator === 'volatility' ? (o.method ?? 'close') : '',
-    o.totalReturn ? 'tr' : 'p',
+    readsTotalReturn(o, model) ? 'tr' : 'p',
   ].join(':');
 
 /** An indicator operand's values over its ticker's bars (`series`: price or total return). */
@@ -408,10 +421,10 @@ function context(bars: Record<string, RawBar[]>, model: EngineModel) {
   };
   const lookup = (o: Operand, date: TradingDate): number | undefined => {
     if ('threshold' in o) return o.threshold;
-    const key = operandKey(o);
+    const key = operandKey(o, model);
     let byDate = values.get(key);
     if (!byDate) {
-      const v = indicatorValues(o, bars[o.ticker]!, series(o.ticker, o.totalReturn === true));
+      const v = indicatorValues(o, bars[o.ticker]!, series(o.ticker, readsTotalReturn(o, model)));
       byDate = new Map(bars[o.ticker]!.map((b, i) => [b.date, v[i]]));
       values.set(key, byDate);
     }
@@ -443,7 +456,8 @@ export function whyUndecided(
   bars: Record<string, RawBar[]>,
   date: TradingDate,
 ): string[] {
-  const { series, lookup } = context(bars, requireModel(strategy, 'whyUndecided'));
+  const model = requireModel(strategy, 'whyUndecided');
+  const { series, lookup } = context(bars, model);
   const out: string[] = [];
   const add = (code: string) => {
     if (!out.includes(code)) out.push(code);
@@ -461,7 +475,7 @@ export function whyUndecided(
         add(`${t}warm_up(${name})`);
         continue;
       }
-      const s = series(o.ticker, o.totalReturn === true);
+      const s = series(o.ticker, readsTotalReturn(o, model));
       let found = false;
       const fault = (code: string) => {
         found = true;
