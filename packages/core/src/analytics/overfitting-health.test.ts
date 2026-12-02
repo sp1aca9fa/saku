@@ -194,7 +194,8 @@ describe('statistic shapes', () => {
 
 describe('caller errors throw before any no-value reason', () => {
   // Trial 0 on days -2 .. T (days -2 and -1 are cut), trial 1 on days 0 .. T: the common days are
-  // 0 .. T. Each state is what the input gives without the caller error.
+  // 0 .. T. Each state is what the input gives without the caller error. T = 40 so that PBO with
+  // S = 2 has a value too: b = 20, S / 2 x b = 20, not below MIN_RETURNS (CSCV step 1).
   const STATES = [
     'values',
     'tooShort',
@@ -207,7 +208,7 @@ describe('caller errors throw before any no-value reason', () => {
   ] as const;
   type State = (typeof STATES)[number];
   const state = (s: State) => {
-    const T = s === 'tooShort' ? 5 : 30;
+    const T = s === 'tooShort' ? 5 : 40;
     const t0 = points(normals(1, T + 2), {}, -2);
     let t1 = points(normals(2, T));
     let at: At = zero;
@@ -227,8 +228,8 @@ describe('caller errors throw before any no-value reason', () => {
     for (const s of STATES) {
       const { t0, t1, at } = state(s);
       const o = run([trial(t0), trial(t1)], baseCash(at));
-      // 'dataHealth': trial 1 red on all 31 common days: 200 x 31 > 31, for N, the DSR and PBO
-      // (S = 2: b = 15, no row dropped, 31 dates).
+      // 'dataHealth': trial 1 red on all 41 common days: 200 x 41 > 41, for N, the DSR and PBO
+      // (S = 2: b = 20, no row dropped, 41 dates). 'tooShort': T = 5 < 20, all three.
       const expected = s === 'values' ? 'value' : s;
       expect(reasons(o), s).toEqual([expected, expected, expected]);
     }
@@ -401,8 +402,9 @@ describe('caller errors throw before any no-value reason', () => {
     // read with "health is a function giving, for a common date a_i (i >= 1)" and "The cash grade
     // is read only for a date whose at(a_i) is known": a date outside those is never asked, so an
     // odd value there is no caller error (the other reading would validate every date it asks).
-    const t0 = points(normals(1, 33), {}, -2); // days -2 .. 31
-    const t1 = points(normals(2, 30)); // days 0 .. 30: the common days are 0 .. 30
+    // T = 40 so that PBO (S = 2: b = 20, S / 2 x b = 20, not below 20) has a value too.
+    const t0 = points(normals(1, 43), {}, -2); // days -2 .. 41
+    const t1 = points(normals(2, 40)); // days 0 .. 40: the common days are 0 .. 40
     const input = (oddDays: readonly number[], at: At = zero) =>
       ({
         currency: 'USD',
@@ -414,14 +416,14 @@ describe('caller errors throw before any no-value reason', () => {
           health: (d: TradingDate) => (oddDays.map(day).includes(d) ? 'orange' : 'green'),
         },
       }) as unknown as TrialsInput;
-    // a_0 (day 0) and the cut days -2, -1 and 31.
-    const cut = input([-2, -1, 0, 31]);
+    // a_0 (day 0) and the cut days -2, -1 and 41.
+    const cut = input([-2, -1, 0, 41]);
     expect(reasons(overfitting({ ...cut, selected: 0, partitions: 2 }))).toEqual([
       'value',
       'value',
       'value',
     ]);
-    expect(commonDateHealth(cut).grades).toEqual(Array.from({ length: 31 }, () => 'green'));
+    expect(commonDateHealth(cut).grades).toEqual(Array.from({ length: 41 }, () => 'green'));
     // Day 8's cash return is unknown: its grade is not read, the result is cashRateMissing.
     const missing = input([8], (d) => (d === day(8) ? undefined : 0));
     expect(three(overfitting({ ...missing, selected: 0, partitions: 2 }))).toStrictEqual([
@@ -516,15 +518,16 @@ describe('unknown equity', () => {
   });
 
   it('unknown points outside the common dates are only cut (null is never read as equity <= 0)', () => {
-    // Trial 0 on days -3 .. 30 (unknown and red on days -3 and -1), trial 1 on days 0 .. 33
-    // (unknown on 31 and 33, no health on 32): the common days are 0 .. 30, so the results equal
-    // those of the same points cut to days 0 .. 30 (the same equity numbers).
+    // Trial 0 on days -3 .. 40 (unknown and red on days -3 and -1), trial 1 on days 0 .. 43
+    // (unknown on 41 and 43, no health on 42): the common days are 0 .. 40, so the results equal
+    // those of the same points cut to days 0 .. 40 (the same equity numbers). T = 40 so that PBO
+    // (S = 2: b = 20, S / 2 x b = 20, not below 20) has a value too.
     const t0 = unknownOn(
-      unknownOn(points(normals(1, 33), { [-3]: 'red', [-1]: 'red' }, -3), -3),
+      unknownOn(points(normals(1, 43), { [-3]: 'red', [-1]: 'red' }, -3), -3),
       -1,
     );
-    const t1 = unknownOn(unknownOn(points(normals(2, 33), { 32: 'absent' }), 31), 33);
-    const inRange = (p: TrialPoint) => p.date >= day(0) && p.date <= day(30);
+    const t1 = unknownOn(unknownOn(points(normals(2, 43), { 42: 'absent' }), 41), 43);
+    const inRange = (p: TrialPoint) => p.date >= day(0) && p.date <= day(40);
     const full = run([trial(t0), trial(t1)]);
     const cut = run([trial(t0.filter(inRange)), trial(t1.filter(inRange))]);
     expect(reasons(full)).toEqual(['value', 'value', 'value']);
@@ -961,7 +964,9 @@ describe('PBO counts the dates its rows use', () => {
     expect(b.overfittingProbability).toStrictEqual(dataHealth(0, 1));
     expect(counts(b.effectiveTrials)).toEqual({ yellowDays: 0, redDays: 1 });
     // a_(rowsDropped)'s own point counts (its whole grade).
-    expect(run(usd({ 1: 'red' })).overfittingProbability).toStrictEqual(dataHealth(0, 1));
+    expect(run(usd({ 1: 'red' }), usdCash()).overfittingProbability).toStrictEqual(
+      dataHealth(0, 1),
+    );
     // a_1: point yellow, cash red. N and the DSR: red. PBO: yellow (points only).
     const c = run(usd({ 1: 'yellow' }), usdCash({ 1: 'red' }));
     expect(counts(c.effectiveTrials)).toEqual({ yellowDays: 0, redDays: 1 });
@@ -969,7 +974,7 @@ describe('PBO counts the dates its rows use', () => {
   });
 
   it('a_0, before the rows used, is not counted by PBO', () => {
-    const a = run(usd({ 0: 'red' }));
+    const a = run(usd({ 0: 'red' }), usdCash());
     expect(counts(a.effectiveTrials)).toEqual({ yellowDays: 0, redDays: 1 });
     expect(counts(a.overfittingProbability)).toEqual({ yellowDays: 0, redDays: 0 });
     // Yellow on a_0 (point) and a_1 (cash): N 2 yellow days, PBO none.
@@ -977,7 +982,7 @@ describe('PBO counts the dates its rows use', () => {
     expect(counts(b.deflatedSharpe)).toEqual({ yellowDays: 2, redDays: 0 });
     expect(counts(b.overfittingProbability)).toEqual({ yellowDays: 0, redDays: 0 });
     // A no value carries PBO's own counts: yellow a_0, red a_5: N value (1, 1), PBO (0, 1).
-    const c = run(usd({ 0: 'yellow', 5: 'red' }));
+    const c = run(usd({ 0: 'yellow', 5: 'red' }), usdCash());
     expect(counts(c.effectiveTrials)).toEqual({ yellowDays: 1, redDays: 1 });
     expect(c.overfittingProbability).toStrictEqual(dataHealth(0, 1));
   });
@@ -1119,10 +1124,20 @@ describe('the order of reasons around dataHealth', () => {
       dataHealth(0, 2),
       dataHealth(0, 2),
     ]);
-    // Trial 1 earns exactly the cash (cash only): kept; selected, the DSR is noDispersion.
+    // Trial 1 earns exactly the cash (cash only): kept; selected, the DSR is noDispersion. PBO's
+    // own reason at T = 30, S = 2: b = 15, S / 2 x b = 15 < 20, its block tooShort.
     const flat = points(Array.from({ length: 30 }, () => 0));
     const clean = run([trial(points(normals(1, 30))), trial(flat)], baseCash(), { selected: 1 });
-    expect(reasons(clean)).toEqual(['value', 'noDispersion', 'value']);
+    expect(three(clean)[1]).toStrictEqual(plain('noDispersion'));
+    expect(three(clean)[2]).toStrictEqual(plain('tooShort'));
+    expect(reasons(clean)).toEqual(['value', 'noDispersion', 'tooShort']);
+    // The same at T = 40 (b = 20, not below 20): PBO has a value.
+    const long = run(
+      [trial(points(normals(1, 40))), trial(points(Array.from({ length: 40 }, () => 0)))],
+      baseCash(),
+      { selected: 1 },
+    );
+    expect(reasons(long)).toEqual(['value', 'noDispersion', 'value']);
     const red = run([trial(points(normals(1, 30), reds)), trial(flat)], baseCash(), {
       selected: 1,
     });
