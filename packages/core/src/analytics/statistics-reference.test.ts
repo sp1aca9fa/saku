@@ -38,7 +38,6 @@ import {
   effectiveTrials,
   isCashOnly,
   overfitting,
-  type TrialsInput,
 } from './overfitting';
 import { type CrisisWindow, crisisReplays, walkForward } from './periods';
 import type { Statistic } from './statistic';
@@ -54,13 +53,37 @@ import { Rng, createRng, splitMix64, stationaryBootstrap } from './random';
 import { nearTie } from './statistic';
 import { type SweepParameter, neighbors, sweep } from './sweep';
 
-/** Every trial in XYZ (the made-up currency of these tests). */
+/** Every trial in XYZ (the made-up currency of these tests), every point green. */
 const tr = (ts: readonly (readonly EquitySample[])[], currency = 'XYZ') =>
-  ts.map((equity) => ({ currency, equity }));
+  ts.map((equity) => ({
+    currency,
+    equity: equity.map((p) => ({ ...p, health: 'green' as const })),
+  }));
 /** A series in XYZ. */
 const cs = (equity: readonly EquitySample[], currency = 'XYZ') => ({ currency, equity });
-/** The cash return in XYZ. */
-const cr = (at: (date: string) => number | undefined, currency = 'XYZ') => ({ currency, at });
+/** The cash return in XYZ, not graded (`CASH_BASE`; walk-forward readers ignore both fields). */
+const cr = (at: (date: string) => number | undefined, currency = 'XYZ') => ({
+  currency,
+  at,
+  rate: 'CASH_BASE' as const,
+  health: 'notGraded' as const,
+});
+/** Trials input both sides take: every point green, the cash not graded. */
+type GreenTrials = {
+  currency: string;
+  trials: ReturnType<typeof tr>;
+  cashReturn: ReturnType<typeof cr>;
+};
+/**
+ * A core result from trials without the counts the reference has not built yet (data-health-build
+ * chunk 3). On green trials both are 0; counts other than 0 are kept, so the keys differ and the
+ * comparison fails.
+ */
+const green = (s: Statistic<object>): unknown => {
+  if (!s.ok) return s;
+  const { yellowDays, redDays, ...rest } = s.value as Record<string, unknown>;
+  return yellowDays === 0 && redDays === 0 ? { ok: true, value: rest } : s;
+};
 /**
  * A projection series graded all green, its calendar its bars' dates (no missing session): the
  * core vs reference comparison runs on all-green inputs (the reference has no data health yet).
@@ -391,7 +414,7 @@ type TrialFault =
   'none' | 'wiped' | 'extraInside' | 'extraOutside' | 'missingDate' | 'cashGap' | 'cashNaN';
 
 interface TrialsCase {
-  input: TrialsInput;
+  input: GreenTrials;
   selected: number;
   partitions: number;
 }
@@ -503,7 +526,7 @@ function buildTrials(seed: number): TrialsCase {
 function compareTrials(c: TrialsCase, label: string): string | undefined {
   const core = () => overfitting({ ...c.input, selected: c.selected, partitions: c.partitions });
   const dsr = compare(
-    () => core().deflatedSharpe,
+    () => green(core().deflatedSharpe),
     () => refDeflatedSharpe({ ...c.input, selected: c.selected }),
     `${label} deflatedSharpe`,
   );
@@ -513,12 +536,12 @@ function compareTrials(c: TrialsCase, label: string): string | undefined {
   return (
     dsr ??
     compare(
-      () => core().effectiveTrials,
+      () => green(core().effectiveTrials),
       () => refEffectiveTrialsOfTrials(c.input),
       `${label} effectiveTrials`,
     ) ??
     compare(
-      () => core().overfittingProbability,
+      () => green(core().overfittingProbability),
       () => refPbo({ ...c.input, partitions: c.partitions }),
       `${label} overfittingProbability`,
     )
@@ -821,7 +844,7 @@ describe('overfitting statistics: core vs reference', () => {
         return { date, equity: v };
       });
     };
-    const trials: TrialsInput = {
+    const trials: GreenTrials = {
       currency: 'XYZ',
       trials: tr([walk(), walk(), walk()]),
       cashReturn: cr(() => 0.0001),
@@ -2024,7 +2047,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       return { date, equity: e };
     });
     for (const currency of [undefined, '', 'xyz', 'XY', 'XYZW', 7]) {
-      const input = { currency, trials: tr([t, t]), cashReturn: cr(cash) } as never as TrialsInput;
+      const input = { currency, trials: tr([t, t]), cashReturn: cr(cash) } as never as GreenTrials;
       const label = `currency ${String(currency)}`;
       bothThrow(
         () => overfitting({ ...input, selected: 0 }),
@@ -2059,7 +2082,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       ['short trial in ABC', [cs(short), cs(short, 'ABC')], cr(cash)],
     ];
     for (const [label, trials, cashReturn] of trialCases) {
-      const input = { currency: 'XYZ', trials, cashReturn } as never as TrialsInput;
+      const input = { currency: 'XYZ', trials, cashReturn } as never as GreenTrials;
       bothThrow(
         () => alignTrials(input),
         () => refAlignedExcessReturns(input),
@@ -2498,14 +2521,14 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       [active, make(swing(0.001, 0.02))],
     ]) {
       for (const partitions of [2, 4]) {
-        const input: TrialsInput = {
+        const input: GreenTrials = {
           currency: 'XYZ',
           trials: tr(trials),
           cashReturn: cr(() => 0.0001),
         };
         const label = `${trials.length} trials, S ${partitions}`;
         agree(
-          () => overfitting({ ...input, selected: 0, partitions }).overfittingProbability,
+          () => green(overfitting({ ...input, selected: 0, partitions }).overfittingProbability),
           () => refPbo({ ...input, partitions }),
           label,
         );

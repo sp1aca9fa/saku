@@ -3,10 +3,15 @@
 // by hand in the comments.
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
+import type { HealthStatus } from '../domain';
 import type { EquitySample } from './metrics';
 import {
+  type Overfitting,
+  type TrialCashReturn,
+  type TrialPoint,
   alignTrials,
   backtestOverfitting,
+  commonDateHealth,
   dailySharpe,
   deflatedSharpe,
   deflatedSharpeFromMoments,
@@ -16,18 +21,26 @@ import {
   overfitting,
 } from './overfitting';
 import { createRng } from './random';
-import type { Statistic } from './statistic';
+import { type Statistic, type UnknownEquity, noValue } from './statistic';
 
 const v = <T>(s: Statistic<T>): T => {
   if (!s.ok) throw new Error(`no value: ${s.reason}`);
   return s.value;
 };
 const reason = (s: { ok: boolean; reason?: string }) => (s.ok ? 'value' : s.reason);
-/** Every trial in XYZ (the made-up currency of these tests). */
+/** Every trial in XYZ (the made-up currency of these tests), every point green. */
 const tr = (ts: readonly (readonly EquitySample[])[], currency = 'XYZ') =>
-  ts.map((equity) => ({ currency, equity }));
-/** The cash return in XYZ. */
-const cr = (at: (date: string) => number | undefined, currency = 'XYZ') => ({ currency, at });
+  ts.map((equity) => ({
+    currency,
+    equity: equity.map((p) => ({ ...p, health: 'green' as const })),
+  }));
+/** The cash return in XYZ, not graded (`CASH_BASE`). */
+const cr = (at: (date: string) => number | undefined, currency = 'XYZ') => ({
+  currency,
+  at,
+  rate: 'CASH_BASE' as const,
+  health: 'notGraded' as const,
+});
 
 const DAY = 86_400_000;
 const dates = (count: number, start = '2024-01-01') =>
@@ -416,8 +429,8 @@ describe('overfitting', () => {
     const excess = v(
       alignTrials({ currency: 'XYZ', trials: tr(trials), cashReturn: cr(() => 0) }),
     ).excess;
-    // Each value carries the common dates it covers.
-    const span = { firstDate: '2024-01-01', lastDate: '2024-03-01' };
+    // Each value carries the common dates it covers and its day counts (all green: 0).
+    const span = { firstDate: '2024-01-01', lastDate: '2024-03-01', yellowDays: 0, redDays: 0 };
     expect(v(o.effectiveTrials)).toEqual({ ...v(effectiveTrials(excess)), ...span });
     expect(v(o.deflatedSharpe)).toEqual({ ...v(deflatedSharpe(excess, 2)), ...span });
     expect(v(o.overfittingProbability)).toEqual({ ...v(backtestOverfitting(excess, 2)), ...span });
@@ -659,5 +672,263 @@ describe('one currency', () => {
     expect(() =>
       overfitting({ trials: tr([]), cashReturn: cr(() => 0), selected: 0 } as never),
     ).toThrow('currency');
+  });
+});
+
+describe('data health and unknown equity (data-health plan T1-T10)', () => {
+  /** Weekday sessions from 2020-01-02: the common dates `a_0 .. a_(n-1)`. */
+  const sessions = (n: number) => {
+    const out: string[] = [];
+    for (let t = Date.parse('2020-01-02T00:00:00Z'); out.length < n; t += DAY) {
+      const d = new Date(t);
+      if (d.getUTCDay() % 6 !== 0) out.push(d.toISOString().slice(0, 10));
+    }
+    return out;
+  };
+  /** `m` trials over `n` sessions, every point green (seeded returns: every value exists). */
+  const grid = (n: number, m = 3): TrialPoint[][] =>
+    Array.from({ length: m }, (_, j) => {
+      const r = normals(900 + j, n, 0.0003 * j, 0.01);
+      let e = 1;
+      return sessions(n).map((date, i) => {
+        if (i > 0) e *= 1 + r[i]!;
+        return { date, equity: e, health: 'green' as HealthStatus };
+      });
+    });
+  const RED = { health: 'red' } as const;
+  /** Trial `j`'s point `i` with `q` (red by default). */
+  const set = (ps: TrialPoint[][], j: number, i: number, q: Partial<TrialPoint> = RED) => {
+    ps[j]![i] = { ...ps[j]![i]!, ...q };
+    return ps;
+  };
+  const nul = (unknown: UnknownEquity) => ({ equity: null, unknown });
+  /** Trial `j` with an extra green point on `date` at position `at` (no other trial has it). */
+  const extra = (ps: TrialPoint[][], j: number, at: number, date: string) => {
+    ps[j]!.splice(at, 0, { date, equity: 1, health: 'green' });
+    return ps;
+  };
+  const input = (ps: readonly TrialPoint[][], cashReturn: TrialCashReturn = cr(() => 0)) => ({
+    currency: cashReturn.currency,
+    trials: ps.map((equity) => ({ currency: cashReturn.currency, equity })),
+    cashReturn,
+  });
+  const run = (ps: readonly TrialPoint[][], cash?: TrialCashReturn) =>
+    overfitting({ ...input(ps, cash), selected: 0 });
+  /** A `CASH_USD` cash return (trials in USD). */
+  const usd = (at: (d: string) => number | undefined, health: (d: string) => unknown) =>
+    ({ currency: 'USD', at, rate: 'CASH_USD', health }) as TrialCashReturn;
+  const zero = () => 0;
+  /** The three statistics: a value as its `[yellowDays, redDays]`, a no value whole. */
+  const days = (o: Overfitting) =>
+    [o.effectiveTrials, o.deflatedSharpe, o.overfittingProbability].map((s) =>
+      s.ok ? [s.value.yellowDays, s.value.redDays] : s,
+    );
+  /** The effective number and DSR values with `r` red days; PBO `pbo` (a value with none). */
+  const R = (r: number, pbo: unknown = [0, 0]) => [[0, r], [0, r], pbo];
+  const H = (yellowDays: number, redDays: number) => ({
+    ok: false,
+    reason: 'dataHealth',
+    yellowDays,
+    redDays,
+  });
+  const E = (unknown: UnknownEquity) => ({ ok: false, reason: 'equityUnknown', unknown });
+  const three = (s: unknown) => [s, s, s];
+  const N = (reason: string) => three({ ok: false, reason });
+  const unknownOf = (s: Statistic<unknown>) =>
+    !s.ok && s.reason === 'equityUnknown' ? s.unknown : undefined;
+  const allRed = (ps: TrialPoint[][], j: number) => {
+    ps[j] = ps[j]!.map((q) => ({ ...q, health: 'red' }));
+    return ps;
+  };
+
+  it('keeps the order of reasons (T1)', () => {
+    const u = { date: '2020-01-03', reason: 'no FX rate (USDXYZ) known for 2020-01-03' };
+    const unknownAndZero = set(set(grid(30), 1, 3, nul(u)), 2, 1, { equity: 0 });
+    expect(days(run(unknownAndZero))).toEqual(three(E(u)));
+    // A 0 point and an extra inner date (a Saturday between a_1 and a_2): not positive first.
+    const zeroAndExtra = extra(set(grid(30), 2, 1, { equity: 0 }), 0, 2, '2020-01-04');
+    expect(days(run(zeroAndExtra))).toEqual(N('equityNotPositive'));
+    expect(days(run(extra(grid(30), 0, 2, '2020-01-04')))).toEqual(N('datesDiffer'));
+    // 19 rows with a red date: tooShort before dataHealth.
+    expect(days(run(set(grid(20), 0, 4)))).toEqual(N('tooShort'));
+    // Every date red and a missing cash return: dataHealth before cashRateMissing (PBO over
+    // a_13 .. a_29: T 29, b 1).
+    const missing = cr((d) => (d === sessions(30)[5] ? undefined : 0));
+    expect(days(run(allRed(grid(30), 0), missing))).toEqual([H(0, 30), H(0, 30), H(0, 17)]);
+    // One trial with red dates: PBO tooFewTrials first, the others dataHealth.
+    expect(days(run(allRed(grid(30, 1), 0)))).toEqual([
+      H(0, 30),
+      H(0, 30),
+      { ok: false, reason: 'tooFewTrials' },
+    ]);
+  });
+
+  it('picks the earliest unknown point, then the lowest trial, its own object (T2)', () => {
+    const S = sessions(30);
+    const u5 = { date: S[5]!, reason: 'a' };
+    const u4 = { date: S[4]!, reason: 'b' };
+    const later = run(set(set(grid(30), 0, 5, nul(u5)), 1, 4, nul(u4)));
+    expect(days(later)).toEqual(three(E(u4)));
+    expect(unknownOf(later.overfittingProbability)).toBe(u4);
+    const u4b = { date: S[4]!, reason: 'c' };
+    const same = run(set(set(grid(30), 0, 4, nul(u4)), 1, 4, nul(u4b)));
+    expect(unknownOf(same.effectiveTrials)).toBe(u4);
+    // The point's own `unknown` is carried even when its date is earlier than the point's.
+    const own = { date: S[2]!, reason: 'd' };
+    const o = run(set(grid(30), 2, 6, nul(own)));
+    expect(unknownOf(o.deflatedSharpe)).toBe(own);
+    expect(alignTrials(input(set(grid(30), 2, 6, nul(own))))).toEqual(E(own));
+  });
+
+  it('cuts an unknown point before the other trials first date (T3)', () => {
+    const before = grid(60);
+    before[0]!.unshift({ date: '2019-12-31', ...nul({ date: '2019-12-31', reason: 'x' }) });
+    const o = run(grid(60));
+    expect(days(o)).toEqual(three([0, 0]));
+    expect(run(before)).toEqual(o);
+  });
+
+  it('fails on more than 0.5% red dates, each statistic over its own dates (T4)', () => {
+    const reds = (n: number, at: number[]) => run(at.reduce((ps, i) => set(ps, 0, i), grid(n)));
+    // 200 dates: PBO counts a_7 .. a_199 (T 199, b 12).
+    expect(days(reds(200, [0]))).toEqual(R(1));
+    expect(v(reds(200, [0]).overfittingProbability).firstDate).toBe(sessions(200)[7]);
+    // 199 dates: 1 red of 199 is over 0.5%; PBO counts a_6 .. a_198.
+    expect(days(reds(199, [0]))).toEqual([H(0, 1), H(0, 1), [0, 0]]);
+    // 400 dates: PBO counts a_15 .. a_399.
+    expect(days(reds(400, [0, 1]))).toEqual(R(2));
+    expect(days(reds(400, [0, 1, 2]))).toEqual([H(0, 3), H(0, 3), [0, 0]]);
+  });
+
+  it('counts a point without health as red (T5)', () => {
+    const absent = (at: number[]) => {
+      const ps = grid(200);
+      for (const i of at) delete ps[1]![i]!.health;
+      return run(ps);
+    };
+    expect(days(absent([3]))).toEqual(R(1));
+    expect(days(absent([3, 4]))).toEqual([H(0, 2), H(0, 2), [0, 0]]);
+    // The grade of a date is the worst of its points.
+    const ps = grid(30);
+    delete ps[0]![2]!.health;
+    expect(commonDateHealth(input(set(set(ps, 1, 3, { health: 'yellow' }), 2, 3)))).toEqual({
+      dates: sessions(30),
+      grades: sessions(30).map((_, i) => (i === 2 || i === 3 ? 'red' : 'green')),
+    });
+    const yellow = commonDateHealth(input(set(grid(30), 1, 3, { health: 'yellow' })));
+    expect(yellow.grades[3]).toBe('yellow');
+  });
+
+  it('throws on a malformed point, also before a no-value reason (T6)', () => {
+    const S = sessions(30);
+    const cases: Partial<TrialPoint>[] = [
+      ...['Green', null, 'orange'].map((health) => ({ health }) as never),
+      { equity: null },
+      { unknown: { date: S[3]!, reason: 'x' } },
+      { equity: null, unknown: { date: '2020-02-30', reason: 'x' } },
+      { equity: null, unknown: { date: '2020-1-3', reason: 'x' } },
+      { equity: null, unknown: { date: S[3]!, reason: '' } },
+      { equity: null, unknown: { date: S[3]!, reason: 5 as never } },
+    ];
+    for (const q of cases) {
+      for (const differ of [false, true]) {
+        const ps = set(grid(30), 1, 3, q);
+        if (differ) extra(ps, 0, 2, '2020-01-04');
+        expect(() => run(ps)).toThrow();
+        expect(() => commonDateHealth(input(ps))).toThrow();
+        expect(() => alignTrials(input(ps))).toThrow();
+      }
+    }
+  });
+
+  it('grades the cash return from a_1, where it is known (T7)', () => {
+    const S = sessions(200);
+    const calls: string[] = [];
+    const spy = (d: string) => {
+      calls.push(d);
+      return d === S[1] ? 'red' : 'green';
+    };
+    const h = commonDateHealth(input(grid(200), usd(zero, spy)));
+    expect(h.grades).toEqual(S.map((d) => (d === S[1] ? 'red' : 'green')));
+    expect(calls).toEqual(S.slice(1));
+    expect(days(run(grid(200), usd(zero, spy)))).toEqual(R(1));
+    calls.length = 0;
+    const gapAt = (d: string) => (d === S[3] ? undefined : 0);
+    const gap = run(grid(200), usd(gapAt, spy));
+    expect(calls).not.toContain(S[3]);
+    expect(calls).not.toContain(S[0]);
+    expect(days(gap)).toEqual(N('cashRateMissing'));
+    const at = zero;
+    for (const cash of [
+      usd(at, () => 'orange'),
+      { currency: 'EUR', at, rate: 'CASH_USD', health: () => 'green' },
+      { currency: 'XYZ', at, rate: 'CASH_BASE', health: () => 'green' },
+      { currency: 'USD', at, rate: 'CASH_BASE', health: 'notGraded' },
+      { currency: 'USD', at, rate: 'CASH_USD', health: 'notGraded' },
+    ] as TrialCashReturn[]) {
+      expect(() => run(grid(30), cash)).toThrow();
+      expect(() => commonDateHealth(input(grid(30), cash))).toThrow();
+    }
+    // CASH_BASE: no cash grade.
+    expect(commonDateHealth(input(grid(30))).grades).toEqual(Array(30).fill('green'));
+  });
+
+  it('counts PBO over the dates its rows use; its other reasons over every date (T8)', () => {
+    // 206 dates: T 205, b 12, rowsDropped 13: PBO counts a_13 .. a_205 (193 dates).
+    const S = sessions(206);
+    const red = (i: number) => run(set(grid(206), 0, i));
+    expect(days(red(5))).toEqual(R(1));
+    const pbo = v(red(5).overfittingProbability);
+    expect([pbo.rowsDropped, pbo.rowsUsed, pbo.firstDate]).toEqual([13, 192, S[13]]);
+    expect(days(red(100))).toEqual(R(1, H(0, 1)));
+    expect(days(red(13))).toEqual(R(1, H(0, 1)));
+    // The cash grade counts from the step ending on a_14 (the step ending on a_13 is dropped).
+    const redOn = (i: number) => (d: string) => (d === S[i] ? 'red' : 'green');
+    expect(days(run(grid(206), usd(zero, redOn(13))))).toEqual(R(1));
+    expect(days(run(grid(206), usd(zero, redOn(14))))).toEqual(R(1, H(0, 1)));
+    // On a dropped row (a_5, or a Saturday between a_6 and a_7), every reason still holds.
+    const u = { date: S[5]!, reason: 'x' };
+    expect(days(run(set(grid(206), 2, 5, nul(u))))).toEqual(three(E(u)));
+    const missing = cr((d) => (d === S[5] ? undefined : 0));
+    expect(days(run(grid(206), missing))).toEqual(N('cashRateMissing'));
+    expect(days(run(extra(grid(206), 0, 7, '2020-01-11')))).toEqual(N('datesDiffer'));
+  });
+
+  it('counts PBO over 209 dates with 220 (T8b)', () => {
+    // 220 dates: T 219, b 13, rowsDropped 11: PBO counts a_11 .. a_219.
+    const red = (i: number) => run(set(grid(220), 0, i));
+    expect(days(red(50))).toEqual(three([0, 1]));
+    expect(days(red(5))).toEqual(R(1));
+    const pbo = v(red(5).overfittingProbability);
+    expect([pbo.rowsDropped, pbo.rowsUsed]).toEqual([11, 208]);
+  });
+
+  it('counts yellow days and never fails on them (T9)', () => {
+    const ps = grid(200);
+    ps[1] = ps[1]!.map((q) => ({ ...q, health: 'yellow' }));
+    // Every date yellow: the effective number and DSR count a_0 .. a_199, PBO a_7 .. a_199.
+    expect(days(run(ps))).toEqual([
+      [200, 0],
+      [200, 0],
+      [193, 0],
+    ]);
+    expect(v(alignTrials(input(ps)))).toMatchObject({ yellowDays: 200, redDays: 0 });
+    expect(alignTrials(input(allRed(grid(30), 2)))).toEqual(H(0, 30));
+  });
+
+  it('keeps the matrix functions free of counts (T10)', () => {
+    const x = v(alignTrials(input(grid(60)))).excess;
+    const matrix: Statistic<object>[] = [
+      effectiveTrials(x),
+      deflatedSharpe(x, 0),
+      backtestOverfitting(x, 16),
+    ];
+    for (const s of matrix) {
+      expect(v(s)).not.toHaveProperty('yellowDays');
+      expect(v(s)).not.toHaveProperty('redDays');
+    }
+    // A no value with fields is never built from its reason alone.
+    expect(() => noValue('dataHealth' as never)).toThrow();
+    expect(() => noValue('equityUnknown' as never)).toThrow();
   });
 });

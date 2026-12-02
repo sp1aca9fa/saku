@@ -4,17 +4,22 @@
 // with a reason; a trial is never dropped (dropping a tried variant understates the selection).
 // A cash-only trial (every excess return within DISPERSION_FLOOR of 0) is kept with Sharpe 0 and
 // correlation 0 with every other trial (docs/analytics.md "Trials"; robustness score D5 gives it
-// M = 0); counting it independent raises N, the conservative side.
-import type { TradingDate } from '../domain';
-import {
-  DISPERSION_FLOOR,
-  type EquitySample,
-  MIN_RETURNS,
-  checkCurrency,
-  checkSeries,
-} from './metrics';
+// M = 0); counting it independent raises N, the conservative side. Data health (docs/analytics.md
+// "Trials" "Data health", docs/robustness-score.md D8): red common dates are counted, never cut;
+// more than 0.5% red gives no value (`dataHealth`).
+import { HEALTH_STATUSES, type HealthStatus, type TradingDate } from '../domain';
+import { isTradingDate } from '../time';
+import { DISPERSION_FLOOR, type EquitySample, MIN_RETURNS, checkCurrency } from './metrics';
 import { normalCdf, normalUpperQuantile } from './normal';
-import { type Statistic, nearTie, noValue, ok } from './statistic';
+import {
+  type Statistic,
+  type UnknownEquity,
+  nearTie,
+  noEquity,
+  noHealth,
+  noValue,
+  ok,
+} from './statistic';
 
 /** A series of equity in one currency (ISO 4217, three capital letters). */
 export interface CurrencySeries {
@@ -30,6 +35,42 @@ export interface CashReturn {
   at: (date: TradingDate) => number | undefined;
 }
 
+/** A trial's equity at one session ("Trials"). */
+export interface TrialPoint {
+  date: TradingDate;
+  /** Finite, or null when unknown ("Metrics" "Unknown equity"); then `unknown` is required. */
+  equity: number | null;
+  unknown?: UnknownEquity;
+  /** The session's D8 grade ("Trials" "Data health"); absent counts as red, never a throw. */
+  health?: HealthStatus;
+}
+
+/** A trial's equity per session in one currency, dates strictly ascending. */
+export interface TrialSeries {
+  currency: string;
+  equity: readonly TrialPoint[];
+}
+
+/**
+ * The cash's simple return in `currency` over each step ending on a common date ("Metrics"),
+ * undefined when unknown; `rate` and `health` pair as "Trials" "Data health" states: `CASH_USD`
+ * grades each common date `a_i` (`i >= 1`) by the worst of the values `at(a_i)` compounds;
+ * `CASH_BASE` (an admin setting until stage D, C111) is not graded.
+ */
+export type TrialCashReturn =
+  | {
+      currency: 'USD';
+      at: (date: TradingDate) => number | undefined;
+      rate: 'CASH_USD';
+      health: (date: TradingDate) => HealthStatus;
+    }
+  | {
+      currency: string;
+      at: (date: TradingDate) => number | undefined;
+      rate: 'CASH_BASE';
+      health: 'notGraded';
+    };
+
 export interface TrialsInput {
   /**
    * ISO 4217 code (three capital letters) of the inputs and the result. Every trial and the cash
@@ -39,10 +80,12 @@ export interface TrialsInput {
    */
   currency: string;
   /** Every variant tried, each its equity per session in its currency. */
-  trials: readonly CurrencySeries[];
-  /** The cash's simple return in `currency` over each session ("Metrics"). */
-  cashReturn: CashReturn;
+  trials: readonly TrialSeries[];
+  cashReturn: TrialCashReturn;
 }
+
+/** Yellow and red common dates counted ("Trials" "Data health"), shown with every result. */
+type DayCounts = { yellowDays: number; redDays: number };
 
 export interface AlignedTrials {
   /** The common dates the returns end on (`a_1 .. a_k`). */
@@ -52,6 +95,9 @@ export interface AlignedTrials {
   /** The first and the last common date (`a_0`, `a_k`). */
   firstDate: TradingDate;
   lastDate: TradingDate;
+  /** Over `a_0 .. a_k`. */
+  yellowDays: number;
+  redDays: number;
 }
 
 /** The common dates a result covers, shown with it ("Trials": a shorter trial shortens them). */
@@ -81,17 +127,144 @@ export function checkCashReturn(cash: unknown, expected: string, name: string): 
   if (typeof c.at !== 'function') throw new Error(`${name}: cashReturn.at is not a function.`);
 }
 
-/** Every caller error of a trials input, before any no-value reason ("Caller errors"). */
-function checkTrials(input: TrialsInput): void {
+/**
+ * Refuses a trials cash return that is not `{ currency, at, rate, health }` in `expected`, paired
+ * as `TrialCashReturn` (a caller error, "Trials" "Data health").
+ */
+export function checkTrialCashReturn(cash: unknown, expected: string, name: string): void {
+  checkCashReturn(cash, expected, name);
+  const c = cash as { currency: string; rate?: unknown; health?: unknown };
+  const usd = c.rate === 'CASH_USD' && c.currency === 'USD' && typeof c.health === 'function';
+  const base = c.rate === 'CASH_BASE' && c.currency !== 'USD' && c.health === 'notGraded';
+  if (!usd && !base) {
+    throw new Error(
+      `${name}: cashReturn rate ${String(c.rate)} does not pair with ${c.currency} and its health (CASH_USD: USD, a grade function; CASH_BASE: another currency, 'notGraded').`,
+    );
+  }
+}
+
+const GRADES: readonly unknown[] = HEALTH_STATUSES;
+const RANK: Record<HealthStatus, number> = { green: 0, yellow: 1, red: 2 };
+const worse = (a: HealthStatus, b: HealthStatus) => (RANK[b] > RANK[a] ? b : a);
+const real = (d: unknown) => typeof d === 'string' && isTradingDate(d);
+
+/** A malformed trial series throws ("Caller errors": Q2 of the data-health plan). */
+function checkTrialSeries(series: readonly TrialPoint[], name: string): void {
+  if (!Array.isArray(series)) throw new Error(`Trials: ${name}: equity is a list.`);
+  series.forEach((p, i) => {
+    if (typeof p !== 'object' || p === null) throw new Error(`Trials: ${name}: a point is null.`);
+    if (!real(p.date)) {
+      throw new Error(`Trials: ${name}: ${String(p.date)} is not a YYYY-MM-DD date.`);
+    }
+    if (i > 0 && p.date <= series[i - 1]!.date) {
+      throw new Error(`Trials: ${name}: dates are not strictly ascending at ${p.date}.`);
+    }
+    const at = `Trials: ${name} on ${p.date}`;
+    if (p.equity === null) {
+      const u: { date?: unknown; reason?: unknown } | undefined = p.unknown;
+      if (typeof u !== 'object' || u === null || !real(u.date)) {
+        throw new Error(`${at}: unknown equity needs unknown { date (YYYY-MM-DD), reason }.`);
+      }
+      if (typeof u.reason !== 'string' || u.reason.length === 0) {
+        throw new Error(`${at}: unknown.reason is not a non-empty text.`);
+      }
+    } else if (typeof p.equity !== 'number' || !Number.isFinite(p.equity)) {
+      throw new Error(`${at}: equity is not a finite number or null.`);
+    } else if (p.unknown !== undefined) {
+      throw new Error(`${at}: a known equity carries no unknown.`);
+    }
+    if (p.health !== undefined && !GRADES.includes(p.health)) {
+      throw new Error(`${at}: health ${String(p.health)} is not green, yellow or red.`);
+    }
+  });
+}
+
+/** A trials input past its caller errors, with the cash return and grades read once. */
+interface Prepared {
+  /** Per trial, its points by date. */
+  trials: readonly Map<TradingDate, TrialPoint>[];
+  points: readonly (readonly TrialPoint[])[];
+  /** The common dates `a_0 .. a_k`, ascending. */
+  common: TradingDate[];
+  /** Per common date, the worst point grade (absent: red). */
+  pointGrade: HealthStatus[];
+  /** Per common date, the cash grade (`CASH_USD`, `i >= 1`, `at(a_i)` known), else undefined. */
+  cashGrade: (HealthStatus | undefined)[];
+  /** `at(a_i)` for `i = 1 .. k` (index `i - 1`), as read. */
+  cash: unknown[];
+}
+
+/**
+ * Every caller error of a trials input, before any no-value reason ("Caller errors"): the common
+ * dates are computed and `at` and the cash grade read here for every `a_i` (`i >= 1`), the grade
+ * only where `at(a_i)` is known (Q1), so a bad grade throws first.
+ */
+function prepare(input: TrialsInput): Prepared {
   checkCurrency(input.currency, 'Trials');
   if (!Array.isArray(input.trials)) throw new Error('Trials: trials is a list.');
   input.trials.forEach((t, j) => {
     if (typeof t !== 'object' || t === null)
       throw new Error(`Trials: trial ${j} is not { currency, equity }.`);
     checkSameCurrency(t.currency, input.currency, `trial ${j}`, 'Trials');
-    checkSeries(t.equity, `trial ${j}`);
+    checkTrialSeries(t.equity, `trial ${j}`);
   });
-  checkCashReturn(input.cashReturn, input.currency, 'Trials');
+  const c = input.cashReturn;
+  checkTrialCashReturn(c, input.currency, 'Trials');
+  const points: readonly (readonly TrialPoint[])[] = input.trials.map((t) => t.equity);
+  const count = new Map<TradingDate, number>();
+  for (const t of points) for (const p of t) count.set(p.date, (count.get(p.date) ?? 0) + 1);
+  const common = [...count]
+    .filter(([, n]) => n === points.length)
+    .map(([d]) => d)
+    .sort();
+  const cash: unknown[] = common.slice(1).map((d) => c.at(d));
+  const cashGrade = common.map((d, i) => {
+    const r = cash[i - 1];
+    if (i === 0 || c.rate !== 'CASH_USD' || typeof r !== 'number' || !Number.isFinite(r)) {
+      return undefined;
+    }
+    const g: unknown = c.health(d);
+    if (!GRADES.includes(g)) {
+      throw new Error(`Trials: cashReturn.health(${d}) is ${String(g)}, not green, yellow or red.`);
+    }
+    return g as HealthStatus;
+  });
+  const trials = points.map((t) => new Map(t.map((q) => [q.date, q])));
+  const pointGrade = common.map((d) =>
+    trials.reduce<HealthStatus>((g, m) => worse(g, m.get(d)!.health ?? 'red'), 'green'),
+  );
+  return { trials, points, common, pointGrade, cashGrade, cash };
+}
+
+/** The grade of `a_i`: its points, and its cash grade when `i > from` (D8 per common date). */
+const gradeOf = (p: Prepared, i: number, from: number): HealthStatus => {
+  const c = i > from ? p.cashGrade[i] : undefined;
+  return c === undefined ? p.pointGrade[i]! : worse(p.pointGrade[i]!, c);
+};
+
+/**
+ * Yellow and red dates over `a_from .. a_k`, the cash grade from `a_(from + 1)` on (for PBO the
+ * step ending on `a_(rowsDropped)` is dropped); `failed` when `200 x redDays` is greater than the
+ * dates counted (more than 0.5%, D8, R8).
+ */
+function countDays(p: Prepared, from: number): DayCounts & { failed: boolean } {
+  let yellowDays = 0;
+  let redDays = 0;
+  for (let i = from; i < p.common.length; i++) {
+    const g = gradeOf(p, i, from);
+    if (g === 'red') redDays++;
+    else if (g === 'yellow') yellowDays++;
+  }
+  return { yellowDays, redDays, failed: 200 * redDays > p.common.length - from };
+}
+
+/** The common dates `a_0 .. a_k` (as `overfitting` computes them) and each one's grade. */
+export function commonDateHealth(input: TrialsInput): {
+  dates: TradingDate[];
+  grades: HealthStatus[];
+} {
+  const p = prepare(input);
+  return { dates: p.common, grades: p.common.map((_, i) => gradeOf(p, i, 0)) };
 }
 
 const mean = (x: readonly number[]) => {
@@ -121,47 +294,75 @@ export function isCashOnly(x: readonly number[]): boolean {
 const noSpread = (x: readonly number[]) =>
   !isCashOnly(x) && !(x.length >= 2 && sampleSd(x) > DISPERSION_FLOOR);
 
-/** Every trial's daily excess returns over the dates all trials have ("Trials"). */
-export function alignTrials(input: TrialsInput): Statistic<AlignedTrials> {
-  checkTrials(input);
-  const trials = input.trials.map((t) => t.equity);
+/** The reasons every result from trials shares, in order, through `tooShort` ("Trials"). */
+function sharedReason(p: Prepared): Statistic<never> | undefined {
+  const { trials, points, common } = p;
   if (trials.length === 0) return noValue('tooFewTrials');
-  if (trials.some((t) => t.some((p) => p.equity <= 0))) return noValue('equityNotPositive');
-  const count = new Map<TradingDate, number>();
-  for (const t of trials) for (const p of t) count.set(p.date, (count.get(p.date) ?? 0) + 1);
-  const common = [...count]
-    .filter(([, n]) => n === trials.length)
-    .map(([d]) => d)
-    .sort();
+  // The first unknown point on a common date: the earliest date, then the lowest trial index
+  // ("Data health inputs", a choice), its own `unknown` passed through.
+  for (const d of common) {
+    for (const m of trials) {
+      const q = m.get(d)!;
+      if (q.equity === null) return noEquity(q.unknown!);
+    }
+  }
+  // `null <= 0` is true in JavaScript: an unknown point is never "not positive", and one before or
+  // after the common dates is only cut.
+  if (points.some((t) => t.some((q) => q.equity !== null && q.equity <= 0))) {
+    return noValue('equityNotPositive');
+  }
   // A trial's own date strictly between two consecutive common dates: its return over that step
   // spans two of its sessions and another trial's one, so the rows would not compare.
   if (common.length >= 2) {
     const first = common[0]!;
     const last = common.at(-1)!;
     const shared = new Set(common);
-    for (const t of trials) {
-      if (t.some((p) => p.date > first && p.date < last && !shared.has(p.date))) {
+    for (const t of points) {
+      if (t.some((q) => q.date > first && q.date < last && !shared.has(q.date))) {
         return noValue('datesDiffer');
       }
     }
   }
   if (common.length - 1 < MIN_RETURNS) return noValue('tooShort');
+  return undefined;
+}
+
+/** The reasons after `dataHealth` (`cashRateMissing`, `noDispersion`; every common date), else the rows. */
+function excessRows(p: Prepared): Statistic<number[][]> {
+  const { trials, common } = p;
   const cash: number[] = [];
-  for (const d of common.slice(1)) {
-    const c = input.cashReturn.at(d);
+  for (const c of p.cash) {
     if (typeof c !== 'number' || !Number.isFinite(c)) return noValue('cashRateMissing');
     cash.push(c);
   }
-  const excess = trials.map((t) => {
-    const at = new Map(t.map((p) => [p.date, p.equity]));
+  const excess = trials.map((at) => {
+    const e = (i: number) => at.get(common[i]!)!.equity as number;
     const x: number[] = [];
-    for (let i = 1; i < common.length; i++) {
-      x.push(at.get(common[i]!)! / at.get(common[i - 1]!)! - 1 - cash[i - 1]!);
-    }
+    for (let i = 1; i < common.length; i++) x.push(e(i) / e(i - 1) - 1 - cash[i - 1]!);
     return x;
   });
   if (excess.some(noSpread)) return noValue('noDispersion');
-  return ok({ dates: common.slice(1), excess, firstDate: common[0]!, lastDate: common.at(-1)! });
+  return ok(excess);
+}
+
+/** Every trial's daily excess returns over the dates all trials have ("Trials"). */
+export function alignTrials(input: TrialsInput): Statistic<AlignedTrials> {
+  const p = prepare(input);
+  const early = sharedReason(p);
+  if (early) return early;
+  const days = countDays(p, 0);
+  if (days.failed) return noHealth(days);
+  const rows = excessRows(p);
+  if (!rows.ok) return rows;
+  const { common } = p;
+  return ok({
+    dates: common.slice(1),
+    excess: rows.value,
+    firstDate: common[0]!,
+    lastDate: common.at(-1)!,
+    yellowDays: days.yellowDays,
+    redDays: days.redDays,
+  });
 }
 
 /** Refuses a malformed returns matrix (a caller error, not a data state). */
@@ -526,11 +727,16 @@ export function backtestOverfitting(
   });
 }
 
-/** Each value carries the common dates it covers (`firstDate`, `lastDate`). */
+/**
+ * Each value carries the common dates it covers (`firstDate`, `lastDate`) and its yellow and red
+ * days over them ("Trials" "Data health"; PBO over the dates its rows use).
+ */
 export interface Overfitting {
-  effectiveTrials: Statistic<EffectiveTrials & DateSpan>;
-  deflatedSharpe: Statistic<DeflatedSharpe & DateSpan>;
-  overfittingProbability: Statistic<BacktestOverfitting & DateSpan>;
+  effectiveTrials: Statistic<EffectiveTrials & DateSpan & { yellowDays: number; redDays: number }>;
+  deflatedSharpe: Statistic<DeflatedSharpe & DateSpan & { yellowDays: number; redDays: number }>;
+  overfittingProbability: Statistic<
+    BacktestOverfitting & DateSpan & { yellowDays: number; redDays: number }
+  >;
 }
 
 /** The overfitting statistics of trial `selected` among every trial tried. */
@@ -540,8 +746,8 @@ export function overfitting(
   // Caller errors throw before any no-value reason (docs/analytics.md "Caller errors and the
   // order of reasons"): a malformed series, `selected` outside 0..M-1 (so no trial throws), and
   // partitions odd or below 2; a missing or malformed currency, or a trial or the cash return in
-  // another currency.
-  checkTrials(input);
+  // another currency; a malformed point, health, cash pairing or cash grade.
+  const p = prepare(input);
   if (
     !Number.isInteger(input.selected) ||
     input.selected < 0 ||
@@ -555,31 +761,43 @@ export function overfitting(
   }
   // PBO compares at least 2 trials: fewer is `tooFewTrials` before any per-trial reason.
   const pboTooFew = input.trials.length < 2 ? noValue<never>('tooFewTrials') : undefined;
-  const aligned = alignTrials(input);
-  if (!aligned.ok) {
-    const reason = noValue<never>(aligned.reason);
+  const early = sharedReason(p);
+  if (early) {
     return {
-      effectiveTrials: reason,
-      deflatedSharpe: reason,
-      overfittingProbability: pboTooFew ?? reason,
+      effectiveTrials: early,
+      deflatedSharpe: early,
+      overfittingProbability: pboTooFew ?? early,
     };
   }
-  const { excess, dates, firstDate, lastDate } = aligned.value;
-  const dated = <T>(s: Statistic<T>): Statistic<T & DateSpan> =>
-    s.ok ? ok({ ...s.value, firstDate, lastDate }) : noValue(s.reason);
-  const pbo = backtestOverfitting(excess, partitions);
-  // PBO's rows start after the dropped oldest rows: its first date is a_(rowsDropped), the start
-  // of the first row used (row i runs from a_i to a_(i+1); dates[i] is a_(i+1)).
-  const pboDated: Statistic<BacktestOverfitting & DateSpan> = pbo.ok
-    ? ok({
-        ...pbo.value,
-        firstDate: pbo.value.rowsDropped === 0 ? firstDate : dates[pbo.value.rowsDropped - 1]!,
-        lastDate,
-      })
-    : noValue(pbo.reason);
+  const { common } = p;
+  const firstDate = common[0]!;
+  const lastDate = common.at(-1)!;
+  // PBO counts the dates its rows use, a_(rowsDropped) .. a_k, with b = floor(T / S) and the drop
+  // defined before its block check (Q6: with b = 0, a_k alone); the others a_0 .. a_k. Each no
+  // value is passed through whole (its counts or its point kept).
+  const T = common.length - 1;
+  const dropped = T - partitions * Math.floor(T / partitions);
+  const all = countDays(p, 0);
+  const pboDays = countDays(p, dropped);
+  const rows = excessRows(p);
+  const head = (d: { failed: boolean } & DayCounts) =>
+    d.failed ? noHealth<never>(d) : rows.ok ? undefined : rows;
+  const excess = rows.ok ? rows.value : [];
+  const days = { yellowDays: all.yellowDays, redDays: all.redDays };
+  const dated = <V>(s: Statistic<V>): Statistic<V & DateSpan & DayCounts> =>
+    s.ok ? ok({ ...s.value, firstDate, lastDate, ...days }) : s;
+  const pbo = (): Statistic<BacktestOverfitting & DateSpan & DayCounts> => {
+    const s = backtestOverfitting(excess, partitions);
+    // PBO's first date is a_(rowsDropped), the start of the first row used (row i runs from a_i
+    // to a_(i+1)).
+    if (!s.ok) return s;
+    const { yellowDays, redDays } = pboDays;
+    const firstUsed = common[s.value.rowsDropped]!;
+    return ok({ ...s.value, firstDate: firstUsed, lastDate, yellowDays, redDays });
+  };
   return {
-    effectiveTrials: dated(effectiveTrials(excess)),
-    deflatedSharpe: dated(deflatedSharpe(excess, input.selected)),
-    overfittingProbability: pboTooFew ?? pboDated,
+    effectiveTrials: head(all) ?? dated(effectiveTrials(excess)),
+    deflatedSharpe: head(all) ?? dated(deflatedSharpe(excess, input.selected)),
+    overfittingProbability: pboTooFew ?? head(pboDays) ?? pbo(),
   };
 }

@@ -157,7 +157,7 @@ export function walkForward(input: {
     throw new Error('walkForward: folds is an integer >= 2.');
   }
   const range = commonRange(input.points.equity, input.benchmark.equity);
-  if (!range.ok) return noValue(range.reason);
+  if (!range.ok) return range;
   const { points, benchmark, firstDate, lastDate } = range.value;
   const t0 = firstDate;
   const D = calendarDays(t0, lastDate);
@@ -320,7 +320,7 @@ export function crisisReplays(input: {
     const first = out[0];
     if (!first) return noValue('notCovered');
     const m = !first.strategy.ok ? first.strategy : first.benchmark;
-    return noValue(m.ok ? 'notCovered' : m.reason);
+    return m.ok ? noValue('notCovered') : m;
   }
   return ok({
     windows: out,
