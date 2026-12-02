@@ -45,6 +45,8 @@ import type { Statistic } from './statistic';
 import {
   type GoalProjectionInput,
   type ProjectionPoint,
+  type ProjectionRate,
+  type ProjectionSeries,
   goalProjection,
   wilson95,
 } from './projection';
@@ -59,9 +61,66 @@ const tr = (ts: readonly (readonly EquitySample[])[], currency = 'XYZ') =>
 const cs = (equity: readonly EquitySample[], currency = 'XYZ') => ({ currency, equity });
 /** The cash return in XYZ. */
 const cr = (at: (date: string) => number | undefined, currency = 'XYZ') => ({ currency, at });
-/** Every projection series in XYZ. */
+/**
+ * A projection series graded all green, its calendar its bars' dates (no missing session): the
+ * core vs reference comparison runs on all-green inputs (the reference has no data health yet).
+ */
+const greenSeries = (currency: string, bars: readonly RawBar[]): ProjectionSeries => ({
+  currency,
+  bars: bars.map((b) => ({ ...b, health: 'green' as const })),
+  sessions: bars.map((b) => b.date),
+});
+/** Every projection series in XYZ, all green. */
 const xyz = (h: Record<string, readonly RawBar[]>, currency = 'XYZ') =>
-  Object.fromEntries(Object.entries(h).map(([k, bars]) => [k, { currency, bars }]));
+  Object.fromEntries(Object.entries(h).map(([k, bars]) => [k, greenSeries(currency, bars)]));
+/** A green `CASH_USD` reader from a value function (undefined: unknown). */
+const usdRate =
+  (f: (d: string) => number | undefined): ProjectionRate =>
+  (d) => {
+    const value = f(d);
+    return value === undefined ? undefined : { value, health: 'green' };
+  };
+/** A `CASH_BASE` reader (never graded) from a value function. */
+const baseRate =
+  (f: (d: string) => number): ProjectionRate =>
+  (d) => ({ value: f(d), health: 'notGraded' });
+
+/**
+ * The core projection input as the reference's, which keeps today's input and has no data health
+ * (a later task): series without `sessions` and bar `health`, each rate reader mapped to its
+ * value, no `startHealth` or `strategyRed`. Anything malformed passes through unchanged, so the
+ * reference sees the same fault.
+ */
+function asRef(x: GoalProjectionInput): RefProjectionInput {
+  const history =
+    typeof x.history === 'object' && x.history !== null
+      ? Object.fromEntries(
+          Object.entries(x.history).map(([k, s]) => {
+            if (typeof s !== 'object' || s === null || !Array.isArray(s.bars)) return [k, s];
+            const bars = s.bars.map(({ health: _health, ...b }) => b);
+            return [k, { currency: s.currency, bars }];
+          }),
+        )
+      : x.history;
+  const rates =
+    typeof x.rates === 'object' && x.rates !== null
+      ? Object.fromEntries(
+          Object.entries(x.rates).map(([k, r]) =>
+            typeof r === 'function' ? [k, (d: string) => r(d)?.value] : [k, r],
+          ),
+        )
+      : x.rates;
+  const { startHealth: _startHealth, strategyRed: _strategyRed, ...rest } = x;
+  return { ...rest, history, rates } as unknown as RefProjectionInput;
+}
+
+/** The core projection's result without the fields the reference does not have yet. */
+function coreProjection(x: GoalProjectionInput): unknown {
+  const r = goalProjection(x);
+  if (!r.ok) return r;
+  const { yellowDays: _yellow, redDays: _red, startHealth: _start, ...value } = r.value;
+  return { ok: true, value };
+}
 
 /** A small seeded generator (mulberry32) for the inputs, so failures reproduce. */
 function random(seed: number) {
@@ -1539,8 +1598,6 @@ function trendRun(leverage: number, from: string, peek: 'none' | 'equity' | 'dec
 }
 
 describe('goal projection: core vs reference', () => {
-  const asRef = (x: GoalProjectionInput) => x as unknown as RefProjectionInput;
-
   function buildProjection(seed: number): GoalProjectionInput {
     const rnd = random(seed);
     const { history, dates } = buildHistory(
@@ -1560,6 +1617,8 @@ describe('goal projection: core vs reference', () => {
       goal: pick(rnd, [1, 1000, 1100, 30000, 1e9]),
       afterTax: seed % 2 === 0,
       currency: 'XYZ',
+      startHealth: 'green' as const,
+      strategyRed: [],
       seed: rnd() < 0.2 ? pick(rnd, [0, 4294967295]) : word(rnd),
       paths: pick(rnd, [1, 2, 7, 20, 40]),
       meanBlock: pick(rnd, [1, 1.5, 5, 20, 300]),
@@ -1569,7 +1628,7 @@ describe('goal projection: core vs reference', () => {
       // A cash rate the run earns on each future session: the rate of the sampled day.
       const hole = rnd() < 0.3 ? dates[Math.floor(rnd() * dates.length)]! : undefined;
       const cash = (d: string) => (d === hole ? undefined : 0.00002 * (Number(d.slice(8)) % 7));
-      input.rates = { cash };
+      input.rates = { CASH_USD: usdRate(cash) };
       input.run = cashOnTop(input.run, future.length);
     }
     return input;
@@ -1577,7 +1636,7 @@ describe('goal projection: core vs reference', () => {
 
   /**
    * The run's future equity grown by the cash rate of each session's sampled day, read only from
-   * the rate values it is given (`rateValues.cash[t]`).
+   * the rate values it is given (`rateValues.CASH_USD[t]`).
    */
   function cashOnTop(run: GoalProjectionInput['run'], horizon: number): GoalProjectionInput['run'] {
     return (bars, sampled, rateValues) => {
@@ -1585,8 +1644,8 @@ describe('goal projection: core vs reference', () => {
       const first = out.length - horizon;
       let k = 1;
       return out.map((p, i) => {
-        if (i >= first) k *= 1 + rateValues.cash![i - first]!;
-        return { ...p, equity: p.equity * k };
+        if (i >= first) k *= 1 + rateValues.CASH_USD![i - first]!;
+        return { ...p, equity: (p.equity as number) * k };
       });
     };
   }
@@ -1600,7 +1659,7 @@ describe('goal projection: core vs reference', () => {
     for (let seed = 1; seed <= 120; seed++) {
       const input = buildProjection(4000 + seed);
       const d = compare(
-        () => goalProjection(input),
+        () => coreProjection(input),
         () => refGoalProjection(asRef(input)),
         `seed ${4000 + seed}`,
       );
@@ -1634,6 +1693,8 @@ describe('goal projection: core vs reference', () => {
       goal: 1000,
       afterTax: false,
       currency: 'XYZ',
+      startHealth: 'green' as const,
+      strategyRed: [],
       seed: 9,
       paths: 5,
     };
@@ -1642,18 +1703,20 @@ describe('goal projection: core vs reference', () => {
       { ...base, history: xyz({ A: history.A!.slice(-200) }) },
       {
         ...base,
-        run: (b) => trendRun(1, dates.at(-10)!)(b).map((p) => ({ ...p, equity: p.equity - 1 })),
+        run: (b) =>
+          trendRun(1, dates.at(-10)!)(b).map((p) => ({ ...p, equity: (p.equity as number) - 1 })),
       },
       {
         ...base,
-        run: (b) => trendRun(1, dates.at(-10)!)(b).map((p) => ({ ...p, equity: -p.equity })),
+        run: (b) =>
+          trendRun(1, dates.at(-10)!)(b).map((p) => ({ ...p, equity: -(p.equity as number) })),
       },
     ];
     for (const [k, input] of cases.entries()) {
       const r = goalProjection(input);
       expect(r.ok, `case ${k}`).toBe(false);
       agree(
-        () => goalProjection(input),
+        () => coreProjection(input),
         () => refGoalProjection(asRef(input)),
         `case ${k}`,
       );
@@ -1708,32 +1771,34 @@ describe('goal projection: core vs reference', () => {
       goal: 5600,
       afterTax: false,
       currency: 'XYZ',
+      startHealth: 'green' as const,
+      strategyRed: [],
       seed: 99,
       paths: 60,
       meanBlock: 6,
     };
     const converting: GoalProjectionInput = {
       ...common,
-      history: { X: { currency: 'USD', bars: xd }, FX: { currency: 'XYZ', bars: fxBars } },
+      history: { X: greenSeries('USD', xd), FX: greenSeries('XYZ', fxBars) },
       fx: { USD: 'FX' },
       run: holdIn('FX'),
     };
     const pre: GoalProjectionInput = { ...common, history: xyz({ X: conv }), run: holdIn() };
     agree(
-      () => goalProjection(converting),
+      () => coreProjection(converting),
       () => refGoalProjection(asRef(converting)),
       'converting with FX bars',
     );
     // The same values as the pre-converted input, within the 1e-9 of compare().
     agree(
-      () => goalProjection(converting),
+      () => coreProjection(converting),
       () => refGoalProjection(asRef(pre)),
       'converting vs pre-converted',
     );
     expect(goalProjection(converting).ok).toBe(true);
     // fx: null is refused by both, even when every series is in the base.
     bothThrow(
-      () => goalProjection({ ...pre, fx: null as never }),
+      () => coreProjection({ ...pre, fx: null as never }),
       () => refGoalProjection(asRef({ ...pre, fx: null as never })),
       'fx null',
     );
@@ -1752,6 +1817,8 @@ describe('goal projection: core vs reference', () => {
       goal: 1,
       afterTax: false,
       currency: 'XYZ',
+      startHealth: 'green' as const,
+      strategyRed: [],
       seed: 12,
       paths: 30,
       meanBlock: 3,
@@ -1759,7 +1826,7 @@ describe('goal projection: core vs reference', () => {
     const r = goalProjection(input);
     expect(r.ok && r.value.reached < r.value.paths && r.value.endValues.p5).toBe(0);
     agree(
-      () => goalProjection(input),
+      () => coreProjection(input),
       () => refGoalProjection(asRef(input)),
       'wiped out',
     );
@@ -1778,13 +1845,15 @@ describe('goal projection: core vs reference', () => {
       goal: 1000,
       afterTax: false,
       currency: 'XYZ',
+      startHealth: 'green' as const,
+      strategyRed: [],
       seed: 3,
       paths: 6,
     };
     for (const peek of ['equity', 'decision'] as const) {
       const input = { ...base, run: trendRun(1, dates.at(-10)!, peek) };
       bothThrow(
-        () => goalProjection(input),
+        () => coreProjection(input),
         () => refGoalProjection(asRef(input)),
         `peek ${peek}`,
       );
@@ -1805,13 +1874,15 @@ describe('goal projection: core vs reference', () => {
       goal: 1000,
       afterTax: false,
       currency: 'XYZ',
+      startHealth: 'green' as const,
+      strategyRed: [],
       seed: 3,
       paths: 4,
     });
     const bar = (x: GoalProjectionInput, i: number) => x.history.A!.bars[i] as RawBar;
     const faults: ((x: GoalProjectionInput) => void)[] = [
       (x) => (x.history = {}),
-      (x) => (x.history.A = { currency: 'XYZ', bars: [] }),
+      (x) => (x.history.A = { ...x.history.A!, bars: [] }),
       (x) => (bar(x, 5).date = '2021-02-30'),
       (x) => (bar(x, 5).date = bar(x, 4).date),
       (x) => (bar(x, 5).close = 0),
@@ -1820,7 +1891,7 @@ describe('goal projection: core vs reference', () => {
       (x) => (bar(x, 5).divCash = Number.NaN),
       (x) => (bar(x, 5).open = Infinity),
       (x) => (bar(x, 5).low = Number.NaN),
-      (x) => (x.history.A = { currency: 'XYZ', bars: x.history.A!.bars.slice(0, -1) }),
+      (x) => (x.history.A = { ...x.history.A!, bars: x.history.A!.bars.slice(0, -1) }),
       (x) => (x.future = []),
       (x) => (x.future = [h, ...x.future]),
       (x) => (x.future = [x.future[1]!, x.future[0]!, ...x.future.slice(2)]),
@@ -1840,7 +1911,7 @@ describe('goal projection: core vs reference', () => {
       (x) => (x.sampleFrom = '2021-13-01'),
       (x) => ((x as { afterTax: unknown }).afterTax = undefined),
       (x) => ((x as { afterTax: unknown }).afterTax = 'true'),
-      (x) => (x.rates = { cash: 0.01 as never }),
+      (x) => (x.rates = { CASH_USD: 0.01 as never }),
       (x) => (x.rates = null as never),
       (x) => (x.run = (b) => trendRun(1, dates.at(-10)!)(b).slice(0, -1)),
       (x) =>
@@ -1854,7 +1925,7 @@ describe('goal projection: core vs reference', () => {
       const input = base();
       fault(input);
       bothThrow(
-        () => goalProjection(input),
+        () => coreProjection(input),
         () => refGoalProjection(asRef(input)),
         `fault ${k}`,
       );
@@ -2097,10 +2168,11 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       goal: 1000,
       afterTax: false,
       currency: 'XYZ',
+      startHealth: 'green' as const,
+      strategyRed: [],
       seed: 5,
       paths: 3,
     };
-    const asRef = (x: GoalProjectionInput) => x as unknown as RefProjectionInput;
     const withBar = (change: (b: RawBar) => void): GoalProjectionInput => {
       const h = structuredClone(history);
       change(h.B![100]!);
@@ -2110,7 +2182,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
     it('a negative divCash throws', () => {
       const input = withBar((b) => (b.divCash = -0.1));
       bothThrow(
-        () => goalProjection(input),
+        () => coreProjection(input),
         () => refGoalProjection(asRef(input)),
         'negative divCash',
       );
@@ -2122,7 +2194,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
           (b as { closeIsSplitAdjusted: unknown }).closeIsSplitAdjusted = flag;
         });
         bothThrow(
-          () => goalProjection(input),
+          () => coreProjection(input),
           () => refGoalProjection(asRef(input)),
           `closeIsSplitAdjusted ${String(flag)}`,
         );
@@ -2146,7 +2218,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       expect(goalProjection(counted)).toEqual({ ok: false, reason: 'tooShort' });
       expect(runs).toBe(0);
       agree(
-        () => goalProjection(counted),
+        () => coreProjection(counted),
         () => refGoalProjection(asRef(counted)),
         '251 sample days',
       );
@@ -2159,7 +2231,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
         },
       };
       agree(
-        () => goalProjection(broken),
+        () => coreProjection(broken),
         () => refGoalProjection(asRef(broken)),
         'tooShort, run never called',
       );
@@ -2169,24 +2241,24 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       const long = { ...base, future: sessions(random(6004), addDays(hd.at(-1)!, 1), 300) };
       expect(goalProjection(long)).toEqual({ ok: false, reason: 'tooShort' });
       agree(
-        () => goalProjection(long),
+        () => coreProjection(long),
         () => refGoalProjection(asRef(long)),
         'horizon over the sample',
       );
       const hole = hd[150]!;
-      const rates = { cash: (d: string) => (d === hole ? undefined : 0) };
+      const rates = { CASH_USD: usdRate((d: string) => (d === hole ? undefined : 0)) };
       const dead = (b: Record<string, readonly RawBar[]>) =>
         base.run(b as Record<string, RawBar[]>, [], {}).map((p) => ({ ...p, equity: -1 }));
       const cases: [string, GoalProjectionInput][] = [
         ['short and a hole', { ...base, history: xyz({ B: history.B!.slice(-252) }), rates }],
         ['dead and a hole', { ...base, run: dead, rates }],
         ['a hole', { ...base, rates, seed: 4294967295 }],
-        ['a NaN rate', { ...base, rates: { cash: () => Number.NaN } }],
-        ['all known', { ...base, rates: { cash: () => 0.0001 }, afterTax: true }],
+        ['a NaN rate', { ...base, rates: { CASH_USD: usdRate(() => Number.NaN) } }],
+        ['all known', { ...base, rates: { CASH_USD: usdRate(() => 0.0001) }, afterTax: true }],
       ];
       for (const [name, input] of cases) {
         agree(
-          () => goalProjection(input),
+          () => coreProjection(input),
           () => refGoalProjection(asRef(input)),
           name,
         );
@@ -2210,7 +2282,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       }
       for (const [name, input] of cases) {
         bothThrow(
-          () => goalProjection(input),
+          () => coreProjection(input),
           () => refGoalProjection(asRef(input)),
           name,
         );
@@ -2222,7 +2294,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       const deposit = (d: string) => (Number(d.slice(8)) % 5) / 1e4;
       const record = (into: unknown[]) => ({
         ...base,
-        rates: { cash, deposit },
+        rates: { CASH_USD: usdRate(cash), CASH_BASE: baseRate(deposit) },
         run: (
           b: Record<string, RawBar[]>,
           d: readonly string[],
@@ -2235,19 +2307,21 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       const c: { d: readonly string[]; rv: Record<string, number[]> }[] = [];
       const r: typeof c = [];
       agree(
-        () => goalProjection(record(c)),
+        () => coreProjection(record(c)),
         () => refGoalProjection(asRef(record(r))),
         'rate values',
       );
       expect(c).toEqual(r);
       expect(c.length).toBeGreaterThan(0);
-      for (const { d, rv } of c) expect(rv).toEqual({ cash: d.map(cash), deposit: d.map(deposit) });
+      for (const { d, rv } of c) {
+        expect(rv).toEqual({ CASH_USD: d.map(cash), CASH_BASE: d.map(deposit) });
+      }
       // {} gives {} on both.
       const none = (into: unknown[]) => ({ ...record(into), rates: {} });
       const n1: { rv: object }[] = [];
       const n2: { rv: object }[] = [];
       agree(
-        () => goalProjection(none(n1)),
+        () => coreProjection(none(n1)),
         () => refGoalProjection(asRef(none(n2))),
         'no rates',
       );
@@ -2264,12 +2338,12 @@ describe('caller errors and the order of reasons: core vs reference', () => {
         splitFactor: 1,
       }));
       const usd = {
-        B: { currency: 'USD', bars: history.B! },
-        FX: { currency: 'XYZ', bars: fxBars },
+        B: greenSeries('USD', history.B!),
+        FX: greenSeries('XYZ', fxBars),
       };
       const ok: GoalProjectionInput = { ...base, history: usd, fx: { USD: 'FX' } };
       agree(
-        () => goalProjection(ok),
+        () => coreProjection(ok),
         () => refGoalProjection(asRef(ok)),
         'USD with FX',
       );
@@ -2277,13 +2351,13 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       expect(goalProjection(ok)).toEqual(goalProjection(plain));
       const at = (f: (b: RawBar) => RawBar) => ({
         ...usd,
-        FX: { currency: 'XYZ', bars: fxBars.map((b, i) => (i === 9 ? f(b) : b)) },
+        FX: greenSeries(
+          'XYZ',
+          fxBars.map((b, i) => (i === 9 ? f(b) : b)),
+        ),
       });
       const cases: [string, GoalProjectionInput][] = [
-        [
-          'malformed series currency',
-          { ...base, history: { B: { currency: 'usd', bars: history.B! } } },
-        ],
+        ['malformed series currency', { ...base, history: { B: greenSeries('usd', history.B!) } }],
         ['no fx entry', { ...base, history: usd }],
         ['malformed fx key', { ...base, history: usd, fx: { USD: 'FX', usd: 'FX' } }],
         ['fx key is the base', { ...base, history: usd, fx: { USD: 'FX', XYZ: 'B' } }],
@@ -2292,7 +2366,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
           'fx series not in the base',
           {
             ...base,
-            history: { ...usd, FX: { currency: 'USD', bars: fxBars } },
+            history: { ...usd, FX: greenSeries('USD', fxBars) },
             fx: { USD: 'FX' },
           },
         ],
@@ -2300,7 +2374,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
           'fx series for two currencies',
           {
             ...base,
-            history: { ...usd, C: { currency: 'ABC', bars: history.B! } },
+            history: { ...usd, C: greenSeries('ABC', history.B!) },
             fx: { USD: 'FX', ABC: 'FX' },
           },
         ],
@@ -2323,7 +2397,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
       ];
       for (const [name, input] of cases) {
         bothThrow(
-          () => goalProjection(input),
+          () => coreProjection(input),
           () => refGoalProjection(asRef(input)),
           name,
         );
@@ -2345,7 +2419,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
         };
       };
       bothThrow(
-        () => goalProjection(breaking()),
+        () => coreProjection(breaking()),
         () => refGoalProjection(asRef(breaking())),
         'dead, then a look-ahead',
       );
@@ -2356,7 +2430,7 @@ describe('caller errors and the order of reasons: core vs reference', () => {
         base.run(b as Record<string, RawBar[]>, [], {}).map((p) => ({ ...p, equity: -1 }));
       const missing = { ...base, run: (b: Record<string, RawBar[]>) => dead(b).slice(0, -1) };
       bothThrow(
-        () => goalProjection(missing),
+        () => coreProjection(missing),
         () => refGoalProjection(asRef(missing)),
         'missing session, dead at h',
       );
@@ -2366,14 +2440,14 @@ describe('caller errors and the order of reasons: core vs reference', () => {
           dead(b).map((p, i, all) => (i === all.length - 1 ? { ...p, equity: Number.NaN } : p)),
       };
       bothThrow(
-        () => goalProjection(nan),
+        () => coreProjection(nan),
         () => refGoalProjection(asRef(nan)),
         'NaN equity, dead at h',
       );
       const deadOnly = { ...base, run: dead };
       expect(goalProjection(deadOnly)).toEqual({ ok: false, reason: 'equityNotPositive' });
       agree(
-        () => goalProjection(deadOnly),
+        () => coreProjection(deadOnly),
         () => refGoalProjection(asRef(deadOnly)),
         'dead at h',
       );

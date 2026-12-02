@@ -3,29 +3,57 @@
 // the stationary bootstrap, the caller re-runs the strategy on each simulated path, and the
 // share of paths reaching the goal is reported with its Wilson interval and end-value ranges.
 // float64 analytics: a projection, never a booked amount; amounts carry their currency.
-import type { RawBar, TradingDate } from '../domain';
+// Data health ("Sample days", "Statistics" "Data health inputs", "Assumed (statistics)" item 11):
+// the caller passes every grade (bars, rates, the strategy's start and its strategy-level reds);
+// the projection grades no lag itself, it only aggregates them per common date.
+import { HEALTH_STATUSES, type HealthStatus, type RawBar, type TradingDate } from '../domain';
 import { isTradingDate } from '../time';
-import { type MetricsPoint, checkCurrency } from './metrics';
+import { checkCurrency } from './metrics';
 import { DEFAULT_MEAN_BLOCK, createRng, stationaryBootstrap } from './random';
-import { type Statistic, noValue, ok } from './statistic';
+
+/** A bar of the projection's history with its data health. */
+export interface ProjectionBar extends RawBar {
+  /** The bar's latest stored grade. Absent: counts as red. Present and not one of the three: throws. */
+  health?: HealthStatus;
+}
 
 /**
- * One date of the caller's run: its equity, and optionally the weights held at the close (as
- * metrics reads them) and the decision made at the close (target shares by ticker, traded later
- * per the strategy's execution). The look-ahead guard compares all three on the history dates.
+ * One date of the caller's run: its equity (null when unknown, C49, then `unknown` says from
+ * when and why), and optionally the weights held at the close (as metrics reads them) and the
+ * decision made at the close (target shares by ticker, traded later per the strategy's
+ * execution). The look-ahead guard compares all of them on the history dates.
  */
-export interface ProjectionPoint extends MetricsPoint {
+export interface ProjectionPoint {
+  date: TradingDate;
+  /** null when unknown; then `unknown` is required. */
+  equity: number | null;
+  unknown?: { date: TradingDate; reason: string };
+  weights?: Record<string, number>;
+  traded?: boolean;
   decision?: Record<string, number>;
 }
 
-/** A rate the run reads, as known before a date (asOf); undefined when unknown. */
-export type ProjectionRate = (date: TradingDate) => number | undefined;
+/**
+ * A rate's grade from its reader: `CASH_USD` green, yellow or red (the worse of its lag grade
+ * and any stored grade, computed by the caller); `CASH_BASE` always `'notGraded'` (until C111).
+ */
+export type RateHealth = HealthStatus | 'notGraded';
 
-/** One series of the projection's history: the currency it is priced in and its raw bars. */
+/** A rate as known before date's open: undefined when no value is known. */
+export type ProjectionRate = (
+  date: TradingDate,
+) => { value: number; health: RateHealth } | undefined;
+
+/** One series of the projection's history: the currency it is priced in, its bars and calendar. */
 export interface ProjectionSeries {
   /** ISO 4217 code (three capital letters). */
   currency: string;
-  bars: readonly RawBar[];
+  bars: readonly ProjectionBar[];
+  /**
+   * Required. The sessions of the series' own calendar from its first bar to h (for an FX series,
+   * those of the series it converts). A session with no bar is red on the next common date.
+   */
+  sessions: readonly TradingDate[];
 }
 
 export interface GoalProjectionInput {
@@ -61,12 +89,13 @@ export interface GoalProjectionInput {
     rateValues: Readonly<Record<string, readonly number[]>>,
   ) => readonly ProjectionPoint[];
   /**
-   * Required (`{}` when the run reads none): every interest rate the run reads, by name (the
-   * cash rate, a `CASH_BASE` deposit rate; never FX, which is a series), each as known before a
-   * date. Each is read on every sample day before any path is drawn; one unknown or not finite
-   * makes the projection no value (`cashRateMissing`), never 0 and never a throw.
+   * Required (`{}` when the run reads none): every interest rate the run reads, keyed `CASH_USD`
+   * (the USD cash rate) or `CASH_BASE` (the deposit rate; never FX, which is a series), each as
+   * known before a date. Each is read on every common date before any path is drawn: its grade
+   * counts there (`CASH_USD` only), and one unknown or not finite on a sample day makes the
+   * projection no value (`cashRateMissing`), never 0 and never a throw. Any other key throws.
    */
-  rates: Record<string, ProjectionRate>;
+  rates: Partial<Record<'CASH_USD' | 'CASH_BASE', ProjectionRate>>;
   /** Whether the run's equity is after tax; repeated in the result (labeled before tax if not). */
   afterTax: boolean;
   /**
@@ -83,6 +112,10 @@ export interface GoalProjectionInput {
   meanBlock?: number;
   /** The first date a sample day may have. */
   sampleFrom?: TradingDate;
+  /** Required: the strategy's grade at h (requirements 04), from the caller. */
+  startHealth: HealthStatus;
+  /** Required ([] when none): dates up to h with a strategy-level red, strictly ascending. */
+  strategyRed: readonly TradingDate[];
 }
 
 export interface GoalProjection {
@@ -104,7 +137,27 @@ export interface GoalProjection {
   currency: string;
   /** From the input: whether the amounts are after tax (before tax until stage C's engine). */
   afterTax: boolean;
+  /** Candidate days graded yellow and red (shown with a warning when not 0). */
+  yellowDays: number;
+  redDays: number;
+  /** The worse of the passed `startHealth` and h's common date's grade (yellow: a warning). */
+  startHealth: HealthStatus;
 }
+
+/** No value, returned (never thrown), with the fields its reason carries. */
+export type ProjectionNoValue =
+  | { ok: false; reason: 'tooShort' | 'cashRateMissing' | 'equityNotPositive' }
+  | {
+      ok: false;
+      reason: 'dataHealth';
+      yellowDays: number;
+      redDays: number;
+      startHealth: HealthStatus;
+      failed: 'redShare' | 'start';
+    }
+  | { ok: false; reason: 'equityUnknown'; unknown: { date: TradingDate; reason: string } };
+
+export type ProjectionResult = { ok: true; value: GoalProjection } | ProjectionNoValue;
 
 export const PROJECTION_PATHS = 10_000;
 /**
@@ -115,6 +168,20 @@ export const PROJECTION_PATHS = 10_000;
 export const MIN_SAMPLE_DAYS = 252;
 /** PhiInv(0.975). */
 export const Z95 = 1.959963984540054;
+/**
+ * More than 0.5% red candidate days is no value (`dataHealth`): `200 x redDays > candidate days`
+ * (docs/robustness-score.md D8's limit, a choice, "Sample days").
+ */
+const RED_SHARE_DIVISOR = 200;
+/** The rate keys the run may read ("Input": never FX, which is a series). */
+const RATE_KEYS = ['CASH_USD', 'CASH_BASE'] as const;
+type RateKey = (typeof RATE_KEYS)[number];
+
+const RANK: Record<HealthStatus, number> = { green: 0, yellow: 1, red: 2 };
+const worse = (a: HealthStatus, b: HealthStatus): HealthStatus => (RANK[b] > RANK[a] ? b : a);
+const isHealth = (v: unknown): v is HealthStatus =>
+  (HEALTH_STATUSES as readonly unknown[]).includes(v);
+const isDate = (v: unknown): v is TradingDate => typeof v === 'string' && isTradingDate(v);
 
 /** Wilson score interval at 95% for `k` successes in `n` trials (Wilson 1927). */
 export function wilson95(k: number, n: number): { low: number; high: number } {
@@ -180,6 +247,12 @@ function checkInput(input: GoalProjectionInput): void {
       ) {
         throw new Error(`goalProjection: ${name}: a field on ${b.date} is not a finite number.`);
       }
+      // Absent counts as red (never a throw); present, it is one of the three.
+      if (b.health !== undefined && !isHealth(b.health)) {
+        throw new Error(
+          `goalProjection: ${name}: the health on ${b.date} is not green, yellow or red.`,
+        );
+      }
     });
     const last = bars.at(-1)!.date;
     if (end !== undefined && last !== end) {
@@ -226,11 +299,59 @@ function checkInput(input: GoalProjectionInput): void {
     throw new Error('goalProjection: rates is required (an object of rate readers, {} when none).');
   }
   for (const [name, rate] of Object.entries(input.rates)) {
+    if (!(RATE_KEYS as readonly string[]).includes(name)) {
+      throw new Error(`goalProjection: the rate key ${name} is not CASH_USD or CASH_BASE.`);
+    }
     if (typeof rate !== 'function') {
       throw new Error(`goalProjection: the rate ${name} is not a reader.`);
     }
   }
   checkFx(input);
+  const h = end!;
+  for (const name of names) checkSessions(name, input.history[name]!, h);
+  if (!isHealth(input.startHealth)) {
+    throw new Error('goalProjection: startHealth is required (green, yellow or red).');
+  }
+  const red = input.strategyRed;
+  if (!Array.isArray(red)) {
+    throw new Error('goalProjection: strategyRed is required (an array of dates, [] when none).');
+  }
+  red.forEach((d: unknown, i) => {
+    if (!isDate(d)) throw new Error(`goalProjection: strategyRed: ${String(d)} is not a date.`);
+    if (i > 0 && d <= red[i - 1]!) {
+      throw new Error(`goalProjection: strategyRed is not strictly ascending at ${d}.`);
+    }
+    if (d > h) throw new Error(`goalProjection: strategyRed holds ${d}, after the start ${h}.`);
+  });
+}
+
+/**
+ * A series' `sessions` ("Input"; "Statistics", caller errors): an array of real dates, strictly
+ * ascending, none before the series' first bar or after h, holding every bar's date (a bar is on
+ * a session of its own calendar).
+ */
+function checkSessions(name: string, series: ProjectionSeries, h: TradingDate): void {
+  const sessions = series.sessions;
+  if (!Array.isArray(sessions)) {
+    throw new Error(`goalProjection: ${name}: sessions is required (an array of dates).`);
+  }
+  sessions.forEach((d: unknown, i) => {
+    if (!isDate(d)) throw new Error(`goalProjection: ${name}: session ${String(d)} is not a date.`);
+    if (i > 0 && d <= sessions[i - 1]!) {
+      throw new Error(`goalProjection: ${name}: sessions are not strictly ascending at ${d}.`);
+    }
+  });
+  const bars = series.bars;
+  if (sessions.length > 0 && (sessions[0]! < bars[0]!.date || sessions.at(-1)! > h)) {
+    throw new Error(`goalProjection: ${name}: a session is before its first bar or after ${h}.`);
+  }
+  let k = 0;
+  for (const b of bars) {
+    while (k < sessions.length && sessions[k]! < b.date) k++;
+    if (sessions[k] !== b.date) {
+      throw new Error(`goalProjection: ${name}: the bar on ${b.date} is not one of its sessions.`);
+    }
+  }
 }
 
 /**
@@ -285,40 +406,106 @@ function checkFx(input: GoalProjectionInput): void {
 }
 
 /**
- * Every rate's value on every sample day ("Future cash rate"), or undefined when any is unknown
- * or not finite (`cashRateMissing`: never 0, never a throw).
+ * One rate read ("Sample days"): undefined when no value is known before the date's open (or the
+ * value is not finite: unknown, never 0), else the finite value and its grade. A return that is
+ * neither undefined nor an object with a `health`, a `CASH_USD` grade other than green, yellow
+ * or red, or a `CASH_BASE` grade other than `'notGraded'` is a caller error. The grade is checked
+ * before the value is read.
  */
-function rateValuesByDay(
-  rates: GoalProjectionInput['rates'],
-  days: readonly TradingDate[],
-): Record<string, number[]> | undefined {
-  const out: Record<string, number[]> = {};
-  for (const [name, rate] of Object.entries(rates)) {
-    const values: number[] = [];
-    for (const d of days) {
-      const r = rate(d);
-      if (typeof r !== 'number' || !Number.isFinite(r)) return undefined;
-      values.push(r);
-    }
-    out[name] = values;
+function readRate(
+  key: RateKey,
+  rate: ProjectionRate,
+  date: TradingDate,
+): { value: number; health: RateHealth } | undefined {
+  const r: unknown = rate(date);
+  if (r === undefined) return undefined;
+  if (typeof r !== 'object' || r === null || !('health' in r)) {
+    throw new Error(
+      `goalProjection: the rate ${key} on ${date} is not undefined or { value, health }.`,
+    );
   }
-  return out;
+  const { health, value } = r as { health: unknown; value: unknown };
+  const allowed = key === 'CASH_USD' ? isHealth(health) : health === 'notGraded';
+  if (!allowed) {
+    throw new Error(
+      `goalProjection: the rate ${key} on ${date} has the health ${String(health)} (${key === 'CASH_USD' ? 'green, yellow or red' : "'notGraded'"}).`,
+    );
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return { value, health: health as RateHealth };
 }
 
-/** The sample days ("Sample days"): every series has them, and its own previous bar is the previous common date. */
-function sample(input: GoalProjectionInput, names: readonly string[]) {
-  const index = names.map((n) => new Map(input.history[n]!.bars.map((b, i) => [b.date, i])));
+/**
+ * The grade of every common date (the dates every series has a bar on), and every rate read on
+ * each ("Sample days", item 11). A common date is the worst of: each series' bar on it (an absent
+ * health red); each `CASH_USD` value read for it (an unknown value grades nothing; `CASH_BASE` is
+ * not graded until C111); and, counted on the next common date, what falls after the previous
+ * common date through it: a series' bar on a date that is not common (its own grade), a session
+ * with no bar (red) and a `strategyRed` date (red). Anything before the first common date is not
+ * counted (warm-up). The caller computes every grade (lags, C49, strategy-level reds).
+ */
+function grading(
+  input: GoalProjectionInput,
+  names: readonly string[],
+  index: readonly Map<TradingDate, number>[],
+) {
   const common = [...index[0]!.keys()].filter((d) => index.every((m) => m.has(d)));
-  const days: TradingDate[] = [];
+  const grades: HealthStatus[] = common.map(() => 'green');
+  /** The first common date at or after `d`; undefined before the first common date. */
+  const place = (d: TradingDate): number | undefined => {
+    if (d < common[0]!) return undefined;
+    let lo = 0;
+    let hi = common.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (common[mid]! < d) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const count = (d: TradingDate, g: HealthStatus) => {
+    const j = place(d);
+    if (j !== undefined) grades[j] = worse(grades[j]!, g);
+  };
+  names.forEach((n, s) => {
+    const series = input.history[n]!;
+    for (const b of series.bars) count(b.date, b.health ?? 'red');
+    for (const d of series.sessions) if (!index[s]!.has(d)) count(d, 'red');
+  });
+  for (const d of input.strategyRed) count(d, 'red');
+  const rateValues: Partial<Record<RateKey, (number | undefined)[]>> = {};
+  for (const [key, rate] of Object.entries(input.rates) as [RateKey, ProjectionRate][]) {
+    rateValues[key] = common.map((d, j) => {
+      const r = readRate(key, rate, d);
+      if (r !== undefined && r.health !== 'notGraded') grades[j] = worse(grades[j]!, r.health);
+      return r?.value;
+    });
+  }
+  return { common, grades, rateValues };
+}
+
+/**
+ * The sample days ("Sample days"): candidate days (common dates >= sampleFrom with a previous
+ * common date) that are not red, whose previous common date is not red, and where every series'
+ * own previous bar is the previous common date (no skipped bar, so no dividend or split is lost).
+ */
+function sample(
+  input: GoalProjectionInput,
+  names: readonly string[],
+  index: readonly Map<TradingDate, number>[],
+  common: readonly TradingDate[],
+  grades: readonly HealthStatus[],
+  candidates: readonly number[],
+) {
+  const at: number[] = [];
   const rows: Relative[][] = [];
-  for (let j = 1; j < common.length; j++) {
-    const d = common[j]!;
-    if (input.sampleFrom !== undefined && d < input.sampleFrom) continue;
+  for (const j of candidates) {
+    if (grades[j] === 'red' || grades[j - 1] === 'red') continue;
     const row: Relative[] = [];
     let usable = true;
     names.forEach((n, s) => {
       const bars = input.history[n]!.bars;
-      const i = index[s]!.get(d)!;
+      const i = index[s]!.get(common[j]!)!;
       if (i === 0 || bars[i - 1]!.date !== common[j - 1]) {
         usable = false;
         return;
@@ -336,11 +523,11 @@ function sample(input: GoalProjectionInput, names: readonly string[]) {
       });
     });
     if (usable) {
-      days.push(d);
+      at.push(j);
       rows.push(row);
     }
   }
-  return { days, rows };
+  return { at, rows };
 }
 
 const monthOf = (date: TradingDate) => date.slice(0, 7);
@@ -353,12 +540,43 @@ function sameShares(a: Record<string, number> | undefined, b: Record<string, num
   return ka.length === kb.length && ka.every((k, i) => k === kb[i] && a[k] === b[k]);
 }
 
-/** One history date of the run is the same on two paths (the look-ahead guard). */
+/** The same unknown (date and reason), or both known. */
+const sameUnknown = (a: ProjectionPoint['unknown'], b: ProjectionPoint['unknown']) =>
+  a === undefined || b === undefined ? a === b : a.date === b.date && a.reason === b.reason;
+
+/** One history date of the run is the same on two paths (the look-ahead guard; null === null). */
 const samePoint = (a: ProjectionPoint, b: ProjectionPoint) =>
   a.date === b.date &&
   a.equity === b.equity &&
+  sameUnknown(a.unknown, b.unknown) &&
   sameShares(a.weights, b.weights) &&
   sameShares(a.decision, b.decision);
+
+/**
+ * A run point's equity is a finite number without `unknown`, or null with `unknown`: an object
+ * with a `YYYY-MM-DD` date and a string reason ("Money", C49). Anything else is a caller error.
+ */
+function checkPoint(e: ProjectionPoint): void {
+  if (e.equity === null) {
+    const u: unknown = e.unknown;
+    if (
+      typeof u !== 'object' ||
+      u === null ||
+      !isDate((u as { date: unknown }).date) ||
+      typeof (u as { reason: unknown }).reason !== 'string'
+    ) {
+      throw new Error(
+        `goalProjection: the run's unknown equity on ${String(e.date)} has no { date, reason }.`,
+      );
+    }
+  } else if (typeof e.equity !== 'number' || !Number.isFinite(e.equity)) {
+    throw new Error(
+      `goalProjection: the run's equity on ${String(e.date)} is not a finite number or null.`,
+    );
+  } else if (e.unknown !== undefined) {
+    throw new Error(`goalProjection: the run's equity on ${String(e.date)} is known and unknown.`);
+  }
+}
 
 /** The nearest-rank percentile: the ceil(q x n / 100)-th smallest. */
 function nearestRank(sorted: readonly number[], q: number): number {
@@ -369,25 +587,70 @@ function nearestRank(sorted: readonly number[], q: number): number {
 /**
  * The probability of reaching `goal` by the last future session, with contributions, over
  * bootstrapped paths (path p draws from the generator seeded with (seed, p)).
+ *
+ * Order of reasons ("Sample days"): `tooShort` on the candidate days, `dataHealth` (`redShare`
+ * first, then `start`), `tooShort` on the sample days left, `cashRateMissing`, `equityUnknown`,
+ * `equityNotPositive`. Every caller error throws before any of them (the last two only after
+ * every path ran, so a caller error on a later path throws first).
  */
-export function goalProjection(input: GoalProjectionInput): Statistic<GoalProjection> {
+export function goalProjection(input: GoalProjectionInput): ProjectionResult {
   checkInput(input);
   const paths = input.paths ?? PROJECTION_PATHS;
   const meanBlock = input.meanBlock ?? DEFAULT_MEAN_BLOCK;
   const names = Object.keys(input.history).sort();
-  const { days, rows } = sample(input, names);
+  const index = names.map((n) => new Map(input.history[n]!.bars.map((b, i) => [b.date, i])));
+  // Every rate is read on every common date here, so a malformed reader throws before any no value.
+  const { common, grades, rateValues: rateAt } = grading(input, names, index);
   const L = input.future.length;
-  if (days.length < Math.max(MIN_SAMPLE_DAYS, L)) return noValue('tooShort');
+  const minimum = Math.max(MIN_SAMPLE_DAYS, L);
+  const candidates: number[] = [];
+  for (let j = 1; j < common.length; j++) {
+    if (input.sampleFrom === undefined || common[j]! >= input.sampleFrom) candidates.push(j);
+  }
+  if (candidates.length < minimum) return { ok: false, reason: 'tooShort' };
+  const redDays = candidates.filter((j) => grades[j] === 'red').length;
+  const yellowDays = candidates.filter((j) => grades[j] === 'yellow').length;
+  // h is the last common date (every series ends on it). Its grade raises the passed one, so a
+  // red there is no value and a yellow there is shown, whatever startHealth says (item 11).
+  const startHealth = worse(input.startHealth, grades.at(-1)!);
+  if (RED_SHARE_DIVISOR * redDays > candidates.length) {
+    return {
+      ok: false,
+      reason: 'dataHealth',
+      yellowDays,
+      redDays,
+      startHealth,
+      failed: 'redShare',
+    };
+  }
+  if (startHealth === 'red') {
+    return { ok: false, reason: 'dataHealth', yellowDays, redDays, startHealth, failed: 'start' };
+  }
+  const { at, rows } = sample(input, names, index, common, grades, candidates);
+  if (at.length < minimum) return { ok: false, reason: 'tooShort' };
   // Checked before any path is drawn, so the answer does not depend on the seed.
-  const byDay = rateValuesByDay(input.rates, days);
-  if (byDay === undefined) return noValue('cashRateMissing');
-  const h = input.history[names[0]!]!.bars.at(-1)!.date;
+  const byDay: Record<string, number[]> = {};
+  for (const [key, values] of Object.entries(rateAt)) {
+    const known: number[] = [];
+    for (const j of at) {
+      const value = values[j];
+      if (value === undefined) return { ok: false, reason: 'cashRateMissing' };
+      known.push(value);
+    }
+    byDay[key] = known;
+  }
+  const days = at.map((j) => common[j]!);
+  // A sample day and the common date before it are never red: its grade is green or yellow.
+  const dayHealth = at.map((j) => grades[j]!);
+  const h = common.at(-1)!;
   const ends: number[] = [];
   let reached = 0;
   let firstPast: readonly ProjectionPoint[] = [];
   // The equity at h is the same on every path (the look-ahead guard); its no-value reason is
   // returned only after every path has run, so a caller error on a later path throws first.
   let notPositiveAtH = false;
+  // The first unknown point at h or later: the earliest by date, then the lowest path index.
+  let firstUnknown: ProjectionPoint | undefined;
   for (let p = 0; p < paths; p++) {
     const draw = stationaryBootstrap(createRng(input.seed, p), days.length, L, meanBlock);
     const bars: Record<string, RawBar[]> = {};
@@ -395,15 +658,17 @@ export function goalProjection(input: GoalProjectionInput): Statistic<GoalProjec
       const history = input.history[n]!.bars;
       const adjusted = history.at(-1)!.closeIsSplitAdjusted;
       let P = history.at(-1)!.close;
-      const synthetic: RawBar[] = draw.map((i, t) => {
+      const synthetic: ProjectionBar[] = draw.map((i, t) => {
         const r = rows[i]![s]!;
         const scale = (v: number | undefined) => (v === undefined ? undefined : v * P);
-        const bar: RawBar = {
+        // Each synthesized bar carries its sampled day's grade (the common date's, item 11).
+        const bar: ProjectionBar = {
           date: input.future[t]!,
           close: r.c * P,
           closeIsSplitAdjusted: adjusted,
           divCash: r.y * P,
           splitFactor: 1,
+          health: dayHealth[i]!,
         };
         const open = scale(r.o);
         const high = scale(r.hi);
@@ -424,8 +689,10 @@ export function goalProjection(input: GoalProjectionInput): Statistic<GoalProjec
       draw.map((i) => days[i]!),
       rateValues,
     );
-    const equity = new Map(output.map((e) => [e.date, e.equity]));
-    // Look-ahead guard: the run's past (dates up to h) must not change with the simulated future.
+    for (const e of output) checkPoint(e);
+    const byDate = new Map(output.map((e) => [e.date, e]));
+    // Look-ahead guard: the run's past (dates up to h, an unknown point included, as null with
+    // its unknown date and reason) must not change with the simulated future.
     const past = output.filter((e) => e.date <= h);
     if (p === 0) firstPast = past;
     else if (
@@ -436,17 +703,27 @@ export function goalProjection(input: GoalProjectionInput): Statistic<GoalProjec
         `goalProjection: path ${p} changes the run's equity, weights or decisions on or before ${h}: the run reads simulated bars before they happen.`,
       );
     }
-    const at = (date: TradingDate) => {
-      const e = equity.get(date);
-      if (typeof e !== 'number' || !Number.isFinite(e)) {
-        throw new Error(`goalProjection: the run has no finite equity on ${date}.`);
+    const pointOn = (date: TradingDate) => {
+      const e = byDate.get(date);
+      if (e === undefined) {
+        throw new Error(`goalProjection: the run has no finite equity on ${date} (no point).`);
       }
       return e;
     };
-    // A session missing from the run, or a non-finite equity, is a caller error and throws
-    // before the no-value reason of an equity at h <= 0.
-    const future = input.future.map(at);
-    let previous = at(h);
+    // A session missing from the run is a caller error and throws before any no-value reason.
+    const points = [pointOn(h), ...input.future.map(pointOn)];
+    // An unknown equity at h or later is no value (equityUnknown, C49), returned after every
+    // path ran; one before h is allowed (the money starts at h). Points are in date order, so
+    // the first null is this path's earliest; on an equal date the lower path, seen first, stays.
+    const unknownHere = points.find((e) => e.equity === null);
+    if (unknownHere !== undefined) {
+      if (firstUnknown === undefined || unknownHere.date < firstUnknown.date) {
+        firstUnknown = unknownHere;
+      }
+      continue;
+    }
+    const future = points.slice(1).map((e) => e.equity!);
+    let previous = points[0]!.equity!;
     if (previous <= 0) {
       notPositiveAtH = true;
       continue;
@@ -470,28 +747,37 @@ export function goalProjection(input: GoalProjectionInput): Statistic<GoalProjec
     ends.push(wealth);
     if (!lost && wealth >= input.goal) reached++;
   }
-  if (notPositiveAtH) return noValue('equityNotPositive');
+  if (firstUnknown !== undefined) {
+    return { ok: false, reason: 'equityUnknown', unknown: firstUnknown.unknown! };
+  }
+  if (notPositiveAtH) return { ok: false, reason: 'equityNotPositive' };
   const sorted = [...ends].sort((a, b) => a - b);
   const { low, high } = wilson95(reached, paths);
-  return ok({
-    reached,
-    paths,
-    probability: reached / paths,
-    low,
-    high,
-    endValues: {
-      p5: nearestRank(sorted, 5),
-      p25: nearestRank(sorted, 25),
-      p50: nearestRank(sorted, 50),
-      p75: nearestRank(sorted, 75),
-      p95: nearestRank(sorted, 95),
+  return {
+    ok: true,
+    value: {
+      reached,
+      paths,
+      probability: reached / paths,
+      low,
+      high,
+      endValues: {
+        p5: nearestRank(sorted, 5),
+        p25: nearestRank(sorted, 25),
+        p50: nearestRank(sorted, 50),
+        p75: nearestRank(sorted, 75),
+        p95: nearestRank(sorted, 95),
+      },
+      sampleDays: days.length,
+      sampleStart: days[0]!,
+      sampleEnd: days.at(-1)!,
+      meanBlock,
+      seed: input.seed,
+      currency: input.currency,
+      afterTax: input.afterTax,
+      yellowDays,
+      redDays,
+      startHealth,
     },
-    sampleDays: days.length,
-    sampleStart: days[0]!,
-    sampleEnd: days.at(-1)!,
-    meanBlock,
-    seed: input.seed,
-    currency: input.currency,
-    afterTax: input.afterTax,
-  });
+  };
 }

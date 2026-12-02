@@ -5,14 +5,16 @@ import type { RawBar } from '../domain';
 import type { EquitySample } from './metrics';
 import {
   type GoalProjectionInput,
+  type ProjectionBar,
   type ProjectionPoint,
+  type ProjectionResult,
+  type ProjectionSeries,
   goalProjection,
   wilson95,
 } from './projection';
 import { createRng, stationaryBootstrap } from './random';
-import type { Statistic } from './statistic';
 
-const v = <T>(s: Statistic<T>): T => {
+const v = (s: ProjectionResult) => {
   if (!s.ok) throw new Error(`no value: ${s.reason}`);
   return s.value;
 };
@@ -22,7 +24,7 @@ const addDays = (date: string, n: number) =>
   new Date(Date.parse(`${date}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
 const days = (start: string, count: number) =>
   Array.from({ length: count }, (_, i) => addDays(start, i));
-const bar = (date: string, close: number, extra: Partial<RawBar> = {}): RawBar => ({
+const bar = (date: string, close: number, extra: Partial<ProjectionBar> = {}): ProjectionBar => ({
   date,
   close,
   open: close,
@@ -31,10 +33,11 @@ const bar = (date: string, close: number, extra: Partial<RawBar> = {}): RawBar =
   closeIsSplitAdjusted: false,
   divCash: 0,
   splitFactor: 1,
+  health: 'green',
   ...extra,
 });
 /** Bars ending on `end`, closes from day ratios. */
-const series = (end: string, ratios: readonly number[], start = 100): RawBar[] => {
+const series = (end: string, ratios: readonly number[], start = 100): ProjectionBar[] => {
   const ds = days(addDays(end, -ratios.length), ratios.length + 1);
   let c = start;
   return ds.map((d, i) => {
@@ -56,11 +59,27 @@ const hold =
       return { date: x.date, equity: e };
     });
   };
+/** A series in `currency` whose calendar is its bars' dates (no missing session). */
+const ser = (currency: string, bars: readonly ProjectionBar[]): ProjectionSeries => ({
+  currency,
+  bars,
+  sessions: bars.map((b) => b.date),
+});
 /** Every series in XYZ (the made-up base currency of these tests). */
-const xyz = (h: Record<string, readonly RawBar[]>, currency = 'XYZ') =>
-  Object.fromEntries(Object.entries(h).map(([k, bars]) => [k, { currency, bars }]));
+const xyz = (h: Record<string, readonly ProjectionBar[]>, currency = 'XYZ') =>
+  Object.fromEntries(Object.entries(h).map(([k, bars]) => [k, ser(currency, bars)]));
 const varied = (count: number) =>
   Array.from({ length: count }, (_, i) => 1 + 0.001 * (((i * 7) % 11) - 5));
+/** A green `CASH_USD` reader from a value function (undefined: unknown). */
+const usdRate = (f: (d: string) => unknown) => (d: string) => {
+  const value = f(d);
+  return value === undefined ? undefined : { value: value as number, health: 'green' as const };
+};
+/** A `CASH_BASE` reader (never graded) from a value function. */
+const baseRate = (f: (d: string) => number) => (d: string) => ({
+  value: f(d),
+  health: 'notGraded' as const,
+});
 
 const base = (over: Partial<GoalProjectionInput> = {}): GoalProjectionInput => ({
   history: xyz({
@@ -79,6 +98,8 @@ const base = (over: Partial<GoalProjectionInput> = {}): GoalProjectionInput => (
   rates: {},
   seed: 1,
   paths: 50,
+  startHealth: 'green',
+  strategyRed: [],
   ...over,
 });
 
@@ -326,21 +347,21 @@ describe('goal projection', () => {
     };
     const gap = addDays('2024-01-31', -200);
     const rates = {
-      cash: (d: string) => (d === gap ? undefined : 0.0001),
-      deposit: () => 0.00005,
+      CASH_USD: usdRate((d: string) => (d === gap ? undefined : 0.0001)),
+      CASH_BASE: baseRate(() => 0.00005),
     };
     for (const seed of [1, 2, 3, 4294967295]) {
       expect(reason(goalProjection(base({ run: counted, rates, seed })))).toBe('cashRateMissing');
     }
     expect(runs).toBe(0);
     for (const bad of [Number.NaN, Infinity, '0.01']) {
-      const r = goalProjection(base({ rates: { cash: () => bad as never } }));
+      const r = goalProjection(base({ rates: { CASH_USD: usdRate(() => bad) } }));
       expect(reason(r)).toBe('cashRateMissing');
     }
     // A gap on a day that is not a sample day (before sampleFrom) is not read.
     const old = addDays('2024-01-31', -400);
     const history = xyz({ X: series('2024-01-31', varied(500)) });
-    const oldGap = { cash: (d: string) => (d === old ? undefined : 0.0001) };
+    const oldGap = { CASH_USD: usdRate((d: string) => (d === old ? undefined : 0.0001)) };
     expect(reason(goalProjection(base({ history, rates: oldGap })))).toBe('cashRateMissing');
     expect(
       reason(goalProjection(base({ history, rates: oldGap, sampleFrom: addDays(old, 1) }))),
@@ -351,7 +372,7 @@ describe('goal projection', () => {
     const dead = (bars: Record<string, RawBar[]>) =>
       hold('X')(bars).map((e) => ({ ...e, equity: 0 }));
     expect(reason(goalProjection(base({ run: dead, rates })))).toBe('cashRateMissing');
-    expect(reason(goalProjection(base({ run: dead, rates: { cash: () => 0 } })))).toBe(
+    expect(reason(goalProjection(base({ run: dead, rates: { CASH_USD: usdRate(() => 0) } })))).toBe(
       'equityNotPositive',
     );
   });
@@ -389,7 +410,9 @@ describe('goal projection', () => {
         return { date: b.date, equity: e };
       });
     };
-    const p = v(goalProjection(base({ history, run, rates: { cash }, paths: 5, seed: 8 })));
+    const p = v(
+      goalProjection(base({ history, run, rates: { CASH_USD: usdRate(cash) }, paths: 5, seed: 8 })),
+    );
     expect(p.endValues.p95).toBeGreaterThan(1000);
     // The latest day (2024-01-31, odd) has rate 0: a run using it would end at exactly 1000.
     expect(p.endValues.p95).not.toBe(1000);
@@ -447,7 +470,7 @@ describe('goal projection', () => {
     throws({ paths: 0 }, 'paths');
     throws({ meanBlock: 0.5 }, 'meanBlock');
     throws({ sampleFrom: '2024-13-01' }, 'sampleFrom');
-    throws({ rates: { cash: 0.01 as never } }, 'rate');
+    throws({ rates: { CASH_USD: 0.01 as never } }, 'rate');
     throws({ rates: null as never }, 'rates');
     const bad = series('2024-01-31', varied(300));
     bad[5] = { ...bad[5]!, close: 0 };
@@ -489,13 +512,15 @@ describe('goal projection: rates, currency, FX', () => {
       calls.push({ sampled, rv });
       return hold('X')(bars);
     };
-    v(goalProjection(base({ history, run, rates: { cash, deposit }, paths: 4, seed: 12 })));
+    const rates = { CASH_USD: usdRate(cash), CASH_BASE: baseRate(deposit) };
+    v(goalProjection(base({ history, run, rates, paths: 4, seed: 12 })));
     expect(calls).toHaveLength(4);
     for (const { sampled, rv } of calls) {
-      expect(Object.keys(rv).sort()).toEqual(['cash', 'deposit']);
-      expect(rv.cash).toEqual(sampled.map(cash));
-      expect(rv.deposit).toEqual(sampled.map(deposit));
-      expect(rv.cash).toHaveLength(30);
+      // Plain numbers (the readers' values), without their health.
+      expect(Object.keys(rv).sort()).toEqual(['CASH_BASE', 'CASH_USD']);
+      expect(rv.CASH_USD).toEqual(sampled.map(cash));
+      expect(rv.CASH_BASE).toEqual(sampled.map(deposit));
+      expect(rv.CASH_USD).toHaveLength(30);
     }
   });
 
@@ -530,7 +555,7 @@ describe('goal projection: rates, currency, FX', () => {
     const x = series('2024-01-31', varied(300));
     const rate = (b: RawBar): RawBar => ({ ...b, closeIsSplitAdjusted: true });
     const fxBars = series('2024-01-31', varied(300), 150).map(rate);
-    const usd = { X: { currency: 'USD', bars: x }, FX: { currency: 'XYZ', bars: fxBars } };
+    const usd = { X: ser('USD', x), FX: ser('XYZ', fxBars) };
 
     it('a series in another currency with its FX series gives the same result as in the base', () => {
       const run = hold('X');
@@ -587,8 +612,8 @@ describe('goal projection: rates, currency, FX', () => {
           });
         };
       const history = {
-        X: { currency: 'USD', bars: xd },
-        FX: { currency: 'XYZ', bars: moving },
+        X: ser('USD', xd),
+        FX: ser('XYZ', moving),
       };
       const common = { paths: 200, seed: 7, monthly: 50 };
       const converting = v(
@@ -612,7 +637,7 @@ describe('goal projection: rates, currency, FX', () => {
 
     it('refuses what the FX rules do not allow', () => {
       const cases: [Partial<GoalProjectionInput>, string][] = [
-        [{ history: { X: { currency: 'usd', bars: x } } }, 'currency'],
+        [{ history: { X: ser('usd', x) } }, 'currency'],
         [{ history: { X: x as never } }, 'currency, bars'],
         [{ history: usd }, 'fx names no series'],
         // Only an omitted fx means none: null is refused, even when every series is in the base.
@@ -623,14 +648,14 @@ describe('goal projection: rates, currency, FX', () => {
         [{ history: usd, fx: { USD: 'NOPE' } }, 'not in history'],
         [
           {
-            history: { ...usd, FX: { currency: 'USD', bars: fxBars } },
+            history: { ...usd, FX: ser('USD', fxBars) },
             fx: { USD: 'FX' },
           },
           'is in USD, not XYZ',
         ],
         [
           {
-            history: { ...usd, Y: { currency: 'ABC', bars: x } },
+            history: { ...usd, Y: ser('ABC', x) },
             fx: { USD: 'FX', ABC: 'FX' },
           },
           'two currencies',
@@ -640,7 +665,10 @@ describe('goal projection: rates, currency, FX', () => {
       const broken = (f: (b: RawBar) => RawBar) => ({
         history: {
           ...usd,
-          FX: { currency: 'XYZ', bars: fxBars.map((b, i) => (i === 7 ? f(b) : b)) },
+          FX: ser(
+            'XYZ',
+            fxBars.map((b, i) => (i === 7 ? f(b) : b)),
+          ),
         },
         fx: { USD: 'FX' },
       });
@@ -657,5 +685,347 @@ describe('goal projection: rates, currency, FX', () => {
         'dividend, a split',
       );
     });
+  });
+});
+
+describe('goal projection: data health (docs/analytics.md item 11)', () => {
+  const H = '2024-01-31';
+  /** X with `n` daily bars after its first, ending on h (n candidate days). */
+  const xBars = (n = 300) =>
+    series(
+      H,
+      Array.from({ length: n }, () => 1.001),
+    );
+  const D = xBars().map((b) => b.date);
+  /** X's bars with some re-graded ('none': health removed). */
+  const graded = (marks: Record<string, ProjectionBar['health'] | 'none'>, n = 300) =>
+    xBars(n).map((b): ProjectionBar => {
+      const m = marks[b.date];
+      if (m === undefined) return b;
+      if (m === 'none') {
+        const { health: _health, ...rest } = b;
+        return rest;
+      }
+      return { ...b, health: m };
+    });
+  const withX = (bars: readonly ProjectionBar[], sessions = bars.map((b) => b.date)) => ({
+    history: { X: { currency: 'XYZ', bars, sessions } },
+  });
+  const health = (r: ProjectionResult) => {
+    const p = v(r);
+    return { redDays: p.redDays, yellowDays: p.yellowDays, start: p.startHealth, n: p.sampleDays };
+  };
+  const refused = (redDays: number, startHealth: string, failed: string) => ({
+    ok: false,
+    reason: 'dataHealth',
+    yellowDays: 0,
+    redDays,
+    startHealth,
+    failed,
+  });
+  const allGreen = { redDays: 0, yellowDays: 0, start: 'green', n: 300 };
+
+  it('all green: no yellow or red days, a green start', () => {
+    expect(health(goalProjection(base()))).toEqual(allGreen);
+  });
+
+  it('exactly 0.5% red candidate days gives a value; just over is no value (redShare)', () => {
+    const E = xBars(400).map((b) => b.date);
+    const two = goalProjection(base(withX(graded({ [E[100]!]: 'red', [E[200]!]: 'red' }, 400))));
+    // Each red day and the day after it leave the sample: 400 - 4.
+    expect(health(two)).toEqual({ redDays: 2, yellowDays: 0, start: 'green', n: 396 });
+    const marks = { [E[100]!]: 'red', [E[200]!]: 'red', [E[300]!]: 'red' } as const;
+    expect(goalProjection(base(withX(graded(marks, 400))))).toStrictEqual(
+      refused(3, 'green', 'redShare'),
+    );
+    // 1 of 300 is under the limit, 2 of 300 over it; yellow days never count toward it.
+    const yellow = Object.fromEntries(D.slice(1, 200).map((d) => [d, 'yellow' as const]));
+    expect(health(goalProjection(base(withX(graded({ ...yellow, [D[250]!]: 'red' })))))).toEqual({
+      redDays: 1,
+      yellowDays: 199,
+      start: 'green',
+      n: 298,
+    });
+    expect(
+      goalProjection(base(withX(graded({ [D[100]!]: 'red', [D[250]!]: 'red' })))),
+    ).toStrictEqual(refused(2, 'green', 'redShare'));
+  });
+
+  it('a red at h is a red start whatever startHealth says: bar, rate or strategyRed', () => {
+    expect(goalProjection(base(withX(graded({ [H]: 'red' }))))).toStrictEqual(
+      refused(1, 'red', 'start'),
+    );
+    const rate = (d: string) => ({
+      value: 0,
+      health: d === H ? ('red' as const) : ('green' as const),
+    });
+    expect(goalProjection(base({ rates: { CASH_USD: rate } }))).toStrictEqual(
+      refused(1, 'red', 'start'),
+    );
+    expect(goalProjection(base({ strategyRed: [H] }))).toStrictEqual(refused(1, 'red', 'start'));
+    expect(goalProjection(base({ startHealth: 'red' }))).toStrictEqual(refused(0, 'red', 'start'));
+    // Both fail: redShare is checked first.
+    const both = base({ ...withX(graded({ [D[100]!]: 'red' })), strategyRed: [H] });
+    expect(goalProjection(both)).toStrictEqual(refused(2, 'red', 'redShare'));
+  });
+
+  it("the start is the worse of startHealth and h's grade; yellow is shown, not refused", () => {
+    const yellowAtH = withX(graded({ [H]: 'yellow' }));
+    expect(health(goalProjection(base(yellowAtH)))).toEqual({
+      ...allGreen,
+      yellowDays: 1,
+      start: 'yellow',
+    });
+    expect(health(goalProjection(base({ startHealth: 'yellow' })))).toEqual({
+      ...allGreen,
+      start: 'yellow',
+    });
+    expect(goalProjection(base({ ...yellowAtH, startHealth: 'red' }))).toMatchObject({
+      reason: 'dataHealth',
+      startHealth: 'red',
+      failed: 'start',
+    });
+  });
+
+  it('a red day and the common date after it are left out of the sample', () => {
+    const seen = new Set<string>();
+    const run: GoalProjectionInput['run'] = (bars, sampled) => {
+      for (const d of sampled) seen.add(d);
+      return hold('X')(bars);
+    };
+    const r = goalProjection(base({ ...withX(graded({ [D[150]!]: 'red' })), run, paths: 500 }));
+    expect(health(r)).toEqual({ redDays: 1, yellowDays: 0, start: 'green', n: 298 });
+    expect([D[149], D[150], D[151], D[152]].map((d) => seen.has(d!))).toEqual([
+      true,
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it('a session without a bar is red on the next common date', () => {
+    const bars = xBars().filter((b) => b.date !== D[150]);
+    // Without the session nothing is missing: D[150] is simply not a trading date.
+    expect(health(goalProjection(base(withX(bars))))).toMatchObject({ redDays: 0, n: 299 });
+    // With it: D[151] is red, so D[152] leaves the sample too.
+    expect(health(goalProjection(base(withX(bars, D))))).toMatchObject({ redDays: 1, n: 297 });
+  });
+
+  it('a non-common bar or strategyRed date counts on the next common date', () => {
+    const x = xBars().filter((b) => b.date !== D[150]);
+    const two = (g: 'yellow' | 'red') => ({
+      history: {
+        X: { currency: 'XYZ', bars: x, sessions: x.map((b) => b.date) },
+        Y: { currency: 'XYZ', bars: graded({ [D[150]!]: g }), sessions: D },
+      },
+    });
+    // D[151] is unusable either way (Y's bar before it is not common); a red also drops D[152].
+    expect(health(goalProjection(base(two('yellow'))))).toEqual({
+      ...allGreen,
+      yellowDays: 1,
+      n: 298,
+    });
+    expect(health(goalProjection(base(two('red'))))).toMatchObject({ redDays: 1, n: 297 });
+    expect(health(goalProjection(base({ ...withX(x), strategyRed: [D[150]!] })))).toMatchObject({
+      redDays: 1,
+      n: 297,
+    });
+  });
+
+  it('reds before the first common date are not counted (warm-up)', () => {
+    const x = graded({ [D[3]!]: 'red', [D[4]!]: 'none' }).filter((b) => b.date !== D[5]);
+    const r = goalProjection(
+      base({
+        history: {
+          X: { currency: 'XYZ', bars: x, sessions: D },
+          Y: { currency: 'XYZ', bars: xBars().slice(10), sessions: D.slice(10) },
+        },
+        strategyRed: [D[2]!, D[7]!],
+      }),
+    );
+    expect(health(r)).toEqual({ ...allGreen, n: 290 });
+  });
+
+  it('a bar without health is red', () => {
+    expect(health(goalProjection(base(withX(graded({ [D[150]!]: 'none' })))))).toMatchObject({
+      redDays: 1,
+      n: 298,
+    });
+    const undef = graded({}).map((b) =>
+      b.date === D[150] ? ({ ...b, health: undefined } as unknown as ProjectionBar) : b,
+    );
+    expect(health(goalProjection(base(withX(undef))))).toMatchObject({ redDays: 1, n: 298 });
+  });
+
+  it('CASH_BASE is not graded; a CASH_USD grade counts; an unknown rate grades nothing', () => {
+    const notGraded = goalProjection(base({ rates: { CASH_BASE: baseRate(() => 0) } }));
+    expect(health(notGraded)).toEqual(allGreen);
+    const usd = (at150: unknown) => (d: string) =>
+      d === D[150]
+        ? (at150 as { value: number; health: 'red' } | undefined)
+        : { value: 0, health: d === D[60] ? ('yellow' as const) : ('green' as const) };
+    const red150 = usd({ value: 0, health: 'red' });
+    const known = goalProjection(base({ rates: { CASH_USD: red150 } }));
+    expect(health(known)).toEqual({ redDays: 1, yellowDays: 1, start: 'green', n: 298 });
+    // D[149] red keeps D[150] out of the sample, so its unknown rate is never needed; a known red
+    // there would be a second red day (over the limit).
+    const x = withX(graded({ [D[149]!]: 'red' }));
+    expect(goalProjection(base({ ...x, rates: { CASH_USD: red150 } }))).toMatchObject({
+      failed: 'redShare',
+    });
+    for (const unknown of [undefined, { value: Number.NaN, health: 'red' }]) {
+      const r = goalProjection(base({ ...x, rates: { CASH_USD: usd(unknown) } }));
+      expect(health(r)).toEqual({ redDays: 1, yellowDays: 1, start: 'green', n: 298 });
+    }
+  });
+
+  it("each synthesized bar carries its sampled day's grade", () => {
+    const yellow = new Set(D.filter((_, i) => i > 0 && i % 10 === 0));
+    const marks = Object.fromEntries([...yellow].map((d) => [d, 'yellow' as const]));
+    let hits = 0;
+    const run: GoalProjectionInput['run'] = (bars, sampled) => {
+      sampled.forEach((d, t) => {
+        const want = yellow.has(d) ? 'yellow' : 'green';
+        expect((bars.X![301 + t] as ProjectionBar).health).toBe(want);
+        if (want === 'yellow') hits++;
+      });
+      return hold('X')(bars);
+    };
+    const r = goalProjection(base({ ...withX(graded(marks)), run }));
+    expect(health(r)).toMatchObject({ yellowDays: 30, start: 'yellow' });
+    expect(hits).toBeGreaterThan(0);
+  });
+
+  describe('unknown equity', () => {
+    type Unknown = { date: string; reason: string };
+    const u = (date: string, reason: string): Unknown => ({ date, reason });
+    /** hold('X') with one point made unknown on the paths `pick` names (paths run in order). */
+    const nulled = (
+      pick: (path: number) => { date: string; unknown: Unknown } | undefined,
+      edit = (e: ProjectionPoint) => e,
+    ): GoalProjectionInput['run'] => {
+      let path = -1;
+      return (bars) => {
+        const k = pick(++path);
+        return hold('X')(bars).map((e): ProjectionPoint => {
+          const p = edit(e);
+          return k !== undefined && p.date === k.date
+            ? { date: p.date, equity: null, unknown: k.unknown }
+            : p;
+        });
+      };
+    };
+    const F = days('2024-02-01', 30);
+
+    it("at h or on a future session is no value, with the point's own unknown", () => {
+      for (const date of [H, F[5]!, F[29]!]) {
+        const unknown = u(D[200]!, 'no price');
+        const r = goalProjection(base({ run: nulled(() => ({ date, unknown })) }));
+        expect(r).toStrictEqual({ ok: false, reason: 'equityUnknown', unknown });
+        expect(!r.ok && r.reason === 'equityUnknown' && r.unknown).toBe(unknown);
+      }
+    });
+
+    it('the earliest by date wins, then the lowest path', () => {
+      const plan: Record<number, { date: string; unknown: Unknown }> = {
+        1: { date: F[10]!, unknown: u(F[10]!, 'p1') },
+        2: { date: F[3]!, unknown: u(F[3]!, 'p2') },
+        3: { date: F[3]!, unknown: u(F[3]!, 'p3') },
+        4: { date: F[20]!, unknown: u(F[20]!, 'p4') },
+      };
+      const r = goalProjection(base({ run: nulled((p) => plan[p]) }));
+      expect(r).toStrictEqual({ ok: false, reason: 'equityUnknown', unknown: u(F[3]!, 'p2') });
+    });
+
+    it('an unknown point before h is allowed (the money starts at h)', () => {
+      const unknown = u(D[100]!, 'warm-up');
+      const r = goalProjection(base({ run: nulled(() => ({ date: D[100]!, unknown })) }));
+      expect(v(r)).toEqual(v(goalProjection(base())));
+    });
+
+    it('comes after cashRateMissing and before equityNotPositive', () => {
+      const atH = nulled(() => ({ date: H, unknown: u(H, 'x') }));
+      const hole = usdRate((d) => (d === D[150] ? undefined : 0));
+      const both = base({ run: atH, rates: { CASH_USD: hole } });
+      expect(reason(goalProjection(both))).toBe('cashRateMissing');
+      // Equity 0 at h on every path, and unknown later on path 2 only.
+      const zeroAtH = (e: ProjectionPoint) => (e.date === H ? { ...e, equity: 0 } : e);
+      const later = nulled(
+        (p) => (p === 2 ? { date: F[3]!, unknown: u(F[3]!, 'y') } : undefined),
+        zeroAtH,
+      );
+      expect(reason(goalProjection(base({ run: later })))).toBe('equityUnknown');
+      const none = nulled(() => undefined, zeroAtH);
+      expect(reason(goalProjection(base({ run: none })))).toBe('equityNotPositive');
+    });
+  });
+
+  it('refuses malformed health input (caller errors throw)', () => {
+    const x = xBars();
+    const fault = (over: Partial<GoalProjectionInput>) => () => goalProjection(base(over));
+    const rate = (r: unknown) => ({ CASH_USD: (() => r) as never });
+    const without150 = D.filter((d) => d !== D[150]);
+    const greenBase = { CASH_BASE: (() => ({ value: 0, health: 'green' })) as never };
+    const cases: [string, Partial<GoalProjectionInput>][] = [
+      ['startHealth missing', { startHealth: undefined as never }],
+      ['startHealth not a grade', { startHealth: 'blue' as never }],
+      ['strategyRed missing', { strategyRed: undefined as never }],
+      ['strategyRed not an array', { strategyRed: D[5] as never }],
+      ['strategyRed not a date', { strategyRed: ['2024-1-5'] }],
+      ['strategyRed repeated', { strategyRed: [D[5]!, D[5]!] }],
+      ['strategyRed descending', { strategyRed: [D[6]!, D[5]!] }],
+      ['strategyRed after h', { strategyRed: ['2024-02-01'] }],
+      ['sessions missing', { history: { X: { currency: 'XYZ', bars: x } as never } }],
+      ['sessions not an array', withX(x, 'x' as never)],
+      ['a session not a date', withX(x, [...D.slice(0, -1), '2024-1-31'])],
+      ['sessions not ascending', withX(x, [D[0]!, D[2]!, D[1]!, ...D.slice(3)])],
+      ['a session repeated', withX(x, [D[0]!, ...D])],
+      ['a session before the first bar', withX(x, [addDays(D[0]!, -1), ...D])],
+      ['a session after h', withX(x, [...D, '2024-02-01'])],
+      ["sessions lacking a bar's date", withX(x, without150)],
+      ['a bar health not a grade', withX(graded({ [D[150]!]: 'blue' as never }))],
+      ['another rate key', { rates: { cash: usdRate(() => 0) } as never }],
+      ['a reader returning a number', { rates: rate(0.01) }],
+      ['a reader returning null', { rates: rate(null) }],
+      ['a reader returning no health', { rates: rate({ value: 0 }) }],
+      ['a CASH_USD health notGraded', { rates: rate({ value: 0, health: 'notGraded' }) }],
+      ['a CASH_USD health not a grade', { rates: rate({ value: 0, health: 'blue' }) }],
+      ['a CASH_USD health undefined', { rates: rate({ value: 0, health: undefined }) }],
+      ['a NaN value with a bad health', { rates: rate({ value: Number.NaN, health: 'blue' }) }],
+      ['a CASH_BASE health green', { rates: greenBase }],
+    ];
+    for (const [name, over] of cases) expect(fault(over), name).toThrow();
+
+    const at100 =
+      (f: (e: ProjectionPoint) => unknown): GoalProjectionInput['run'] =>
+      (bars) =>
+        hold('X')(bars).map((e) => (e.date === D[100] ? (f(e) as ProjectionPoint) : e));
+    const runs: [string, (e: ProjectionPoint) => unknown][] = [
+      ['equity NaN', (e) => ({ ...e, equity: Number.NaN })],
+      ['equity Infinity', (e) => ({ ...e, equity: Number.POSITIVE_INFINITY })],
+      ['equity missing', (e) => ({ date: e.date })],
+      ['equity a string', (e) => ({ ...e, equity: '1' })],
+      ['null without unknown', (e) => ({ ...e, equity: null })],
+      ['unknown without a date', (e) => ({ ...e, equity: null, unknown: { reason: 'r' } })],
+      ['unknown with a bad date', (e) => ({ ...e, equity: null, unknown: u2('2024-1-1') })],
+      ['unknown without a reason', (e) => ({ ...e, equity: null, unknown: { date: D[100] } })],
+      ['unknown not an object', (e) => ({ ...e, equity: null, unknown: 'x' })],
+      ['a finite equity with unknown', (e) => ({ ...e, unknown: u2(D[100]!) })],
+    ];
+    function u2(date: string) {
+      return { date, reason: 'r' };
+    }
+    for (const [name, f] of runs) expect(fault({ run: at100(f) }), name).toThrow();
+    // The look-ahead guard compares unknown too: a reason before h that changes with the path.
+    let path = 0;
+    const drifting = at100((e) => ({
+      date: e.date,
+      equity: null,
+      unknown: { date: e.date, reason: `r${path++}` },
+    }));
+    expect(fault({ run: drifting })).toThrow();
+    // The same run with a fixed reason passes the guard.
+    const fixed = at100((e) => ({ date: e.date, equity: null, unknown: u2(e.date) }));
+    expect(reason(goalProjection(base({ run: fixed })))).toBe('value');
   });
 });
