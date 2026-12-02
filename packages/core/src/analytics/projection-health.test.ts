@@ -657,6 +657,19 @@ describe('order of reasons', () => {
     expect(run({ rates, startHealth: 'red' })).toStrictEqual(dataHealth(0, 0, 'red', 'start'));
   });
 
+  it('dataHealth returns before any path runs', () => {
+    let calls = 0;
+    const r = (bars: Record<string, RawBar[]>) => {
+      calls++;
+      return hold('X')(bars);
+    };
+    expect(run({ run: r, history: X({ grades: reds(100, 200, 300) }) })).toStrictEqual(
+      dataHealth(0, 3, 'green', 'redShare'),
+    );
+    expect(run({ run: r, startHealth: 'red' })).toStrictEqual(dataHealth(0, 0, 'red', 'start'));
+    expect(calls).toBe(0);
+  });
+
   it('cashRateMissing comes before equityUnknown (no path runs)', () => {
     let calls = 0;
     const r = (bars: Record<string, RawBar[]>) => {

@@ -358,7 +358,8 @@ describe('goal projection', () => {
       const r = goalProjection(base({ rates: { CASH_USD: usdRate(() => bad) } }));
       expect(reason(r)).toBe('cashRateMissing');
     }
-    // A gap on a day that is not a sample day (before sampleFrom) is not read.
+    // A gap on a day that is not a sample day (before sampleFrom) is read for its grade but is not
+    // cashRateMissing.
     const old = addDays('2024-01-31', -400);
     const history = xyz({ X: series('2024-01-31', varied(500)) });
     const oldGap = { CASH_USD: usdRate((d: string) => (d === old ? undefined : 0.0001)) };
@@ -980,6 +981,21 @@ describe('goal projection: data health (docs/analytics.md item 11)', () => {
       ['a session not a date', withX(x, [...D.slice(0, -1), '2024-1-31'])],
       ['sessions not ascending', withX(x, [D[0]!, D[2]!, D[1]!, ...D.slice(3)])],
       ['a session repeated', withX(x, [D[0]!, ...D])],
+      // The same faults on sessions with no bar, so the bar-date check cannot throw first.
+      [
+        'a session not a date, no bar on it',
+        withX(
+          x.filter((b) => b.date !== D[150]),
+          [...D.slice(0, 150), `${D[150]!}x`, ...D.slice(151)],
+        ),
+      ],
+      [
+        'sessions not ascending, no bars on them',
+        withX(
+          x.filter((b) => b.date !== D[150] && b.date !== D[151]),
+          [...D.slice(0, 150), D[151]!, D[150]!, ...D.slice(152)],
+        ),
+      ],
       ['a session before the first bar', withX(x, [addDays(D[0]!, -1), ...D])],
       ['a session after h', withX(x, [...D, '2024-02-01'])],
       ["sessions lacking a bar's date", withX(x, without150)],
