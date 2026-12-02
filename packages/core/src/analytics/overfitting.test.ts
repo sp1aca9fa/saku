@@ -829,6 +829,8 @@ describe('data health and unknown equity (data-health plan T1-T10)', () => {
       { equity: null, unknown: { date: '2020-1-3', reason: 'x' } },
       { equity: null, unknown: { date: S[3]!, reason: '' } },
       { equity: null, unknown: { date: S[3]!, reason: 5 as never } },
+      // A bad grade on an unknown point is still a caller error.
+      { equity: null, unknown: { date: S[3]!, reason: 'x' }, health: 'orange' as never },
     ];
     for (const q of cases) {
       for (const differ of [false, true]) {
@@ -858,6 +860,20 @@ describe('data health and unknown equity (data-health plan T1-T10)', () => {
     expect(calls).not.toContain(S[3]);
     expect(calls).not.toContain(S[0]);
     expect(days(gap)).toEqual(N('cashRateMissing'));
+    // NaN and Infinity are not known either: a red grade there is never read.
+    for (const bad of [NaN, Infinity]) {
+      calls.length = 0;
+      const redOn3 = (d: string) => {
+        calls.push(d);
+        return d === S[3] ? 'red' : 'green';
+      };
+      const o = run(
+        grid(200),
+        usd((d) => (d === S[3] ? bad : 0), redOn3),
+      );
+      expect(calls).not.toContain(S[3]);
+      expect(days(o)).toEqual(N('cashRateMissing'));
+    }
     const at = zero;
     for (const cash of [
       usd(at, () => 'orange'),
@@ -865,6 +881,8 @@ describe('data health and unknown equity (data-health plan T1-T10)', () => {
       { currency: 'XYZ', at, rate: 'CASH_BASE', health: () => 'green' },
       { currency: 'USD', at, rate: 'CASH_BASE', health: 'notGraded' },
       { currency: 'USD', at, rate: 'CASH_USD', health: 'notGraded' },
+      // The same pairing where no grade would ever be read: refused by its shape, not by a call.
+      { currency: 'USD', at: () => undefined, rate: 'CASH_USD', health: 'notGraded' },
     ] as TrialCashReturn[]) {
       expect(() => run(grid(30), cash)).toThrow();
       expect(() => commonDateHealth(input(grid(30), cash))).toThrow();
@@ -914,6 +932,10 @@ describe('data health and unknown equity (data-health plan T1-T10)', () => {
     ]);
     expect(v(alignTrials(input(ps)))).toMatchObject({ yellowDays: 200, redDays: 0 });
     expect(alignTrials(input(allRed(grid(30), 2)))).toEqual(H(0, 30));
+    // Its no value keeps both counts: trial 0 red on even dates, yellow on odd ones.
+    const mixed = grid(41);
+    mixed[0] = mixed[0]!.map((q, i) => ({ ...q, health: i % 2 === 0 ? 'red' : 'yellow' }));
+    expect(alignTrials(input(mixed))).toEqual(H(20, 21));
   });
 
   it('keeps the matrix functions free of counts (T10)', () => {
