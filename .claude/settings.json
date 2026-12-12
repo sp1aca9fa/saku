@@ -75,9 +75,8 @@
     },
     "filesystem": {
       "allowWrite": [
-        "~/.cache",
-        "~/.local/share/pnpm",
-        "~/.npm",
+        "~/.cache/claude-session",
+        "~/.cache/claude-go",
         "~/.local/share/saku",
         "~/.local/state/saku",
         "~/code/sp1aca9fa/selfhost-blueprint/private/global-actions.md",
