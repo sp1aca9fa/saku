@@ -20,9 +20,12 @@ export default defineConfig([
     },
   },
   {
-    // The actions index tool, copied byte for byte from the blueprint's templates/ops/; after the
-    // general rules, so its unused loop variable is not flagged.
-    files: ['ops/actions-index*.mjs'],
+    // The actions index tool and its VM filer, copied byte for byte from the blueprint's
+    // templates/ops/; after the general rules, so its unused loop variable is not flagged.
+    files: ['ops/actions-index*.mjs', 'ops/actions-ingest*.mjs'],
+    languageOptions: {
+      globals: { Buffer: 'readonly', TextDecoder: 'readonly', setTimeout: 'readonly' },
+    },
     rules: { '@typescript-eslint/no-unused-vars': 'off' },
   },
 ]);

@@ -1,6 +1,6 @@
 // Tests of the actions index: node --test ops/actions-index.test.mjs. Temp folders only.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -8,8 +8,8 @@ import process from 'node:process';
 import { test } from 'node:test';
 import { URL, fileURLToPath } from 'node:url';
 import {
-  DEFAULT_CONFIG, END, START, build, check, doneItem, formatItem, headerProblems, loadConfig, newItem, ownerWroteLast, parseItem,
-  split, titleOf,
+  DEFAULT_CONFIG, END, LOCK_WAIT_ENV, START, build, testHooks, check, doneItem, formatItem, headerProblems, loadConfig, newItem, ownerWroteLast, parseItem,
+  split, stepWarnings, titleOf,
 } from './actions-index.mjs';
 
 function setup(items, config) {
@@ -470,6 +470,18 @@ test('a reopened item done again keeps its first entry below the new one', () =>
   assert.equal(readFileSync(done, 'utf8').match(/^- \d{4}-\d{2}-\d{2}: W23 \(/gm).length, 3);
 });
 
+// The lock's wait limit for the runs inside fn (the env var the tool reads at each lock).
+function lockWaitMs(ms, fn) {
+  const was = process.env[LOCK_WAIT_ENV];
+  process.env[LOCK_WAIT_ENV] = String(ms);
+  try {
+    return fn();
+  } finally {
+    if (was === undefined) delete process.env[LOCK_WAIT_ENV];
+    else process.env[LOCK_WAIT_ENV] = was;
+  }
+}
+
 const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 test('a rerun after a stop keeps its one entry, though a stop or a reply added a copy in detail', () => {
@@ -568,28 +580,30 @@ test('done refuses before any write: no heading, no done file, no item, a bad or
     [DONE_FILE, '../W23', /bad id/],
     // As on a disk that ignores case, where w23.md opens W23.md.
     [DONE_FILE, 'w23', /actions\/w23\.md holds id W23/, (d) => writeFileSync(join(d, 'w23.md'), item('W23', 'waiting'))],
-    [DONE_FILE, 'W23', /another done runs \(actions\/\.lock\)/, (d) => writeFileSync(join(d, '.lock'), '1\n')],
+    [DONE_FILE, 'W23', /nothing written: another run holds actions\/\.lock \(pid 1\)/, (d) => writeFileSync(join(d, '.lock'), '1\n')],
   ]) {
     const { root, dir, index } = doneSetup(doneText);
     prep?.(dir);
     edited(index, (t) => t.replace(/(- \[W23\].*)\n/, '$1\n> owner: not yet moved\n'));
     const before = snapshot(root);
-    assert.throws(() => doneItem(index, id, 'x', { today: '2026-11-28' }), msg);
+    lockWaitMs(200, () => assert.throws(() => doneItem(index, id, 'x', { today: '2026-11-28' }), msg));
     assert.deepEqual(snapshot(root), before, String(msg));
   }
   const { index } = doneSetup();
   assert.throws(() => doneItem(index, 'W23', '  ', { today: '2026-11-28' }), /needs a text/);
 });
 
-test('the lock: a stopped run\'s is taken over after a minute; only our own is released; a vanished one hides nothing', () => {
+test('the lock: a stopped run\'s is taken over after two minutes; only our own is released; a vanished one hides nothing', () => {
   const { dir, index } = doneSetup();
   const lock = join(dir, '.lock');
-  // A run killed after step 1 leaves its lock: refused while under a minute old, then taken over.
+  // A run killed after step 1 leaves its lock: refused while under two minutes old, then taken over.
   const tool = new URL('./actions-index.mjs', import.meta.url).href;
   const kill = `import { doneItem } from ${JSON.stringify(tool)}; doneItem(${JSON.stringify(index)}, 'W23', 'built', { after: (n) => { if (n === 1) process.kill(process.pid, 'SIGTERM'); } });`;
   assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', kill]).signal, 'SIGTERM');
-  assert.throws(() => doneItem(index, 'W23', 'built'), /another done runs \(actions\/\.lock\): wait a minute, then rerun/);
-  const old = new Date(Date.now() - 61e3);
+  const now = new Date();
+  utimesSync(lock, now, now);
+  lockWaitMs(200, () => assert.throws(() => doneItem(index, 'W23', 'built'), /nothing written: another run holds actions\/\.lock \(pid \d+\), waited 0\.2 s: rerun when it ends/));
+  const old = new Date(Date.now() - 121e3);
   utimesSync(lock, old, old);
   assert.match(doneItem(index, 'W23', 'built'), /^- \d{4}-\d{2}-\d{2}: W23 \(/);
   assert.ok(!existsSync(lock) && !existsSync(join(dir, 'W23.md')));
@@ -661,4 +675,467 @@ test('split keeps each kind of pasted output in its step, and a true intro after
   assert.equal(parsed(n + 2).header.group, 'Only after step 2 works');
   assert.equal(parsed(n + 1).header.group, undefined);
   assert.deepEqual(check(index), []);
+});
+
+// ---- the lock (W39): every writing command waits for actions/.lock ----
+
+const TOOL = fileURLToPath(new URL('./actions-index.mjs', import.meta.url));
+// The tool from the command line, as another session runs it; `running()` is true until it exits.
+function cli(args, env = {}) {
+  let exited = false;
+  const child = spawn(process.execPath, [TOOL, ...args], { env: { ...process.env, ...env } });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { err += d; });
+  const done = new Promise((ok) => child.on('close', (status) => { exited = true; ok({ status, out, err }); }));
+  return Object.assign(done, { running: () => !exited });
+}
+const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+function wholeSetup() { // a whole-text file for split, its folder holding only a lock
+  const root = mkdtempSync(join(tmpdir(), 'actions-split-'));
+  const index = join(root, 'actions.md');
+  writeFileSync(index, '# Actions\n\n## A. Steps to run\n\n- [ ] 1. Run it.\n');
+  mkdirSync(join(root, 'actions'));
+  return { root, dir: join(root, 'actions'), index };
+}
+
+test('processes running new at the same moment never get the same id', async () => {
+  for (const stale of [false, true]) { // also when they all find a stale lock and take it over at once
+    const { dir, index } = doneSetup();
+    if (stale) {
+      writeFileSync(join(dir, '.lock'), '999999\n');
+      const old = new Date(Date.now() - 121e3);
+      utimesSync(join(dir, '.lock'), old, old);
+    }
+    const runs = await Promise.all(Array.from({ length: 8 }, (_, k) => cli(['new', index, 'waiting', 'W', `new ${k}`])));
+    for (const r of runs) assert.equal(r.status, 0, r.err);
+    const paths = runs.map((r) => r.out.trim()).sort();
+    assert.deepEqual(paths, Array.from({ length: 8 }, (_, k) => join(dir, `W${24 + k}.md`)).sort(), `stale ${stale}`);
+    assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith('.lock')), [], `stale ${stale}: a lock left`);
+    build(index);
+    assert.deepEqual(check(index), []);
+  }
+});
+
+test('builds running at the same moment never lose an owner tick or reply written before them', async () => {
+  const ids = ['C1', 'C2', 'C3', 'C4', 'C5'];
+  const { dir, index } = setup(Object.fromEntries([...ids.map((id) => [`${id}.md`, item(id, 'decision')]),
+    ...['S1', 'S2', 'S3'].map((id) => [`${id}.md`, item(id, 'step')])]));
+  build(index);
+  for (const round of [1, 2, 3]) {
+    let text = readFileSync(index, 'utf8');
+    for (const id of ids) text = text.replace(new RegExp(`(- \\[${id}\\].*)\\n`), `$1\n> owner: round ${round} for ${id}\n`);
+    text = text.replace(round === 2 ? '- [x] [S1]' : '- [ ] [S1]', round === 2 ? '- [ ] [S1]' : '- [x] [S1]');
+    writeFileSync(index, text);
+    const runs = await Promise.all(Array.from({ length: 6 }, () => cli(['build', index])));
+    for (const r of runs) assert.equal(r.status, 0, `round ${round}: ${r.err}`);
+    for (const id of ids) assert.equal(read(dir, `${id}.md`).match(new RegExp(`> owner: round ${round} for ${id}$`, 'gm'))?.length, 1, `round ${round}, ${id}`);
+    assert.equal(parseItem(read(dir, 'S1.md')).header.status, round === 2 ? undefined : 'done', `round ${round}`);
+    assert.doesNotMatch(region(index), /> owner/);
+    for (const id of ids) edited(join(dir, `${id}.md`), (t) => `${t}\nClaude (2026-11-28): answered round ${round}.\n`);
+    build(index);
+    assert.deepEqual(check(index), []);
+  }
+  assert.ok(!existsSync(join(dir, '.lock')));
+});
+
+test('a held lock makes build, new, done and split wait, then run once it is released', async () => {
+  const cases = [
+    ['build', () => {
+      const s = doneSetup();
+      edited(s.index, (t) => t.replace(/(- \[W22\].*)\n/, '$1\n> owner: waited\n'));
+      return { ...s, args: ['build', s.index], ok: () => assert.match(read(s.dir, 'W22.md'), /> owner: waited\n$/) };
+    }],
+    ['new', () => {
+      const s = doneSetup();
+      return { ...s, args: ['new', s.index, 'waiting', 'W', 'waited'], ok: () => assert.ok(existsSync(join(s.dir, 'W24.md'))) };
+    }],
+    ['done', () => {
+      const s = doneSetup();
+      return { ...s, args: ['done', s.index, 'W22', 'built'], ok: () => assert.ok(!existsSync(join(s.dir, 'W22.md')) && existsSync(join(s.dir, 'detail', 'W22.md'))) };
+    }],
+    ['split', () => {
+      const s = wholeSetup();
+      return { ...s, args: ['split', s.index], ok: () => assert.ok(existsSync(join(s.dir, '1.md'))) };
+    }],
+  ];
+  for (const [name, make] of cases) {
+    const { root, dir, args, ok } = make();
+    writeFileSync(join(dir, '.lock'), '999999\n');
+    const before = snapshot(root);
+    const run = cli(args, { [LOCK_WAIT_ENV]: '20000' });
+    await pause(400);
+    assert.ok(run.running(), `${name}: did not wait`);
+    assert.deepEqual(snapshot(root), before, `${name}: wrote while waiting`);
+    rmSync(join(dir, '.lock'));
+    const r = await run;
+    assert.equal(r.status, 0, `${name}: ${r.err}`);
+    ok();
+    assert.ok(!existsSync(join(dir, '.lock')), `${name}: lock left`);
+  }
+});
+
+test('a lock held past the wait limit: an error naming it, and nothing written', () => {
+  const cases = [
+    ['build', () => { const s = doneSetup(); edited(s.index, (t) => t.replace(/(- \[W22\].*)\n/, '$1\n> owner: not yet\n')); return { ...s, go: () => build(s.index) }; }],
+    ['new', () => { const s = doneSetup(); return { ...s, go: () => newItem(s.index, 'waiting', 'W', 'x', '2026-11-28') }; }],
+    ['done', () => { const s = doneSetup(); return { ...s, go: () => doneItem(s.index, 'W22', 'built', { today: '2026-11-28' }) }; }],
+    ['split', () => { const s = wholeSetup(); return { ...s, go: () => split(s.index, '2026-11-28') }; }],
+  ];
+  for (const [name, make] of cases) {
+    const { root, dir, go } = make();
+    writeFileSync(join(dir, '.lock'), '999999\n');
+    const before = snapshot(root);
+    const start = Date.now();
+    lockWaitMs(300, () => assert.throws(go, /^Error: nothing written: another run holds actions\/\.lock \(pid 999999\), waited 0\.3 s: rerun when it ends/, name));
+    assert.ok(Date.now() - start >= 300, `${name}: did not wait`);
+    assert.deepEqual(snapshot(root), before, `${name}: wrote`);
+  }
+});
+
+test('a stale lock is taken over once; a young one never, whatever the wait; check takes none', () => {
+  const { dir, index } = doneSetup();
+  const lock = join(dir, '.lock');
+  edited(index, (t) => t.replace(/(- \[W22\].*)\n/, '$1\n> owner: after a crash\n'));
+  writeFileSync(lock, '999999\n');
+  const old = new Date(Date.now() - 121e3);
+  utimesSync(lock, old, old);
+  lockWaitMs(300, () => build(index));
+  assert.match(read(dir, 'W22.md'), /> owner: after a crash\n$/);
+  assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith('.lock')), []);
+  // With no wait, a lock under two minutes old is still another run's: refused at once, never taken over.
+  writeFileSync(lock, '999999\n');
+  const start = Date.now();
+  lockWaitMs(0, () => assert.throws(() => newItem(index, 'waiting', 'W', 'x', '2026-11-28'), /nothing written: another run holds actions\/\.lock/));
+  assert.ok(Date.now() - start < 1000);
+  assert.equal(read(dir, '.lock'), '999999\n');
+  // Over the default wait but under two minutes: still waited for, whatever the wait set.
+  const mid = new Date(Date.now() - 61e3);
+  utimesSync(lock, mid, mid);
+  lockWaitMs(300, () => assert.throws(() => newItem(index, 'waiting', 'W', 'x', '2026-11-28'), /waited 0\.3 s/));
+  assert.equal(read(dir, '.lock'), '999999\n');
+  // check and a build that does not write read only: no lock, no wait (the default limit is a minute).
+  const t0 = Date.now();
+  assert.deepEqual(check(index), []);
+  assert.equal(build(index, { write: false }), readFileSync(index, 'utf8'));
+  assert.ok(Date.now() - t0 < 1000);
+  lockWaitMs('soon', () => assert.throws(() => build(index), /ACTIONS_INDEX_LOCK_WAIT_MS must be a whole number of milliseconds/));
+  assert.equal(read(dir, '.lock'), '999999\n');
+});
+
+test('done from the command line builds inside its own lock without waiting on it', () => {
+  const { dir, index } = doneSetup();
+  const start = Date.now();
+  const r = spawnSync(process.execPath, [TOOL, 'done', index, 'W22', 'built'], { encoding: 'utf8', env: { ...process.env, [LOCK_WAIT_ENV]: '20000' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(Date.now() - start < 10000);
+  assert.ok(!existsSync(join(dir, 'W22.md')) && !existsSync(join(dir, '.lock')));
+});
+
+// ---- linked section files (W46) ----
+
+const LINKED_CONFIG = {
+  sections: [
+    { kind: 'step', heading: 'A. Steps to run', checkbox: true },
+    { kind: 'waiting', heading: 'B. Built by Claude (no action)', intro: 'Claude\'s own queue.', file: 'claude.md' },
+    { kind: 'check', heading: 'D. Checks', checkbox: true, file: 'claude.md' },
+    { kind: 'idea', heading: 'E. Ideas' },
+  ],
+  doneHeadings: { step: 'A. Steps done', waiting: 'B. Built' },
+};
+
+function linkedSetup() {
+  const s = setup({ 'S1.md': item('S1', 'step'), 'W1.md': item('W1', 'waiting'), 'W2.md': item('W2', 'waiting', 'blocks: S1\n'), 'K1.md': item('K1', 'check') }, LINKED_CONFIG);
+  writeFileSync(join(s.root, 'actions-done.md'), DONE_FILE);
+  build(s.index);
+  return { ...s, linked: join(s.root, 'claude.md') };
+}
+
+test('a section with a file is built into that file, and the index keeps one line linking it', () => {
+  const { root, dir, index, linked } = linkedSetup();
+  assert.match(region(index), /## A\. Steps to run\n\n- \[ \] \[S1\]\(actions\/S1\.md\) Title S1 \(2026-11-28\)\n\n## B\. Built by Claude \(no action\)\n\n- 2 items in \[claude\.md\]\(claude\.md\)\n\n## D\. Checks\n\n- 1 item in \[claude\.md\]\(claude\.md\)\n\n## E\. Ideas\n\nNone open\.\n/);
+  assert.doesNotMatch(readFileSync(index, 'utf8'), /W1|K1|own queue/);
+  assert.equal(readFileSync(linked, 'utf8'), ['# claude', '',
+    'Linked from [actions.md](actions.md); built by actions-index.mjs from the item files in actions/: answer in an item, or with a `> owner:` line under its line here.',
+    '', START, '', '## B. Built by Claude (no action)', '', 'Claude\'s own queue.', '',
+    '- [W1](actions/W1.md) Title W1 (2026-11-28)', '- [W2](actions/W2.md) Title W2 (blocks S1; 2026-11-28)', '',
+    '## D. Checks', '', '- [ ] [K1](actions/K1.md) Title K1 (2026-11-28)', '', END, ''].join('\n'));
+  // The links work from the linked file: it sits beside the index.
+  for (const m of readFileSync(linked, 'utf8').matchAll(/\]\((actions\/[^)]+)\)/g)) assert.ok(existsSync(join(root, m[1])), m[1]);
+  assert.ok(existsSync(join(dir, '.last-claude')));
+  assert.deepEqual(check(index), []);
+  const before = snapshot(root);
+  build(index);
+  assert.deepEqual(snapshot(root), before);
+  // The text outside its markers is the owner's: kept as written.
+  edited(linked, (t) => t.replace('# claude\n', '# Claude\'s queue\n\nMy note.\n').replace(`${END}\n`, `${END}\n\nNotes after.\n`));
+  build(index);
+  assert.match(readFileSync(linked, 'utf8'), /^# Claude's queue\n\nMy note\.\n[\s\S]*\n<!-- actions-index:end -->\n\nNotes after\.\n$/);
+});
+
+test('owner edits in a linked file move into the items, with its own record of the last build', () => {
+  const { dir, index, linked } = linkedSetup();
+  edited(linked, (t) => t.replace(/(- \[W1\].*)\n/, '$1\n> owner: why this one?\n').replace('- [ ] [K1]', '- [x] [K1]'));
+  assert.deepEqual(check(index), ['owner edits wait in actions/W1.md, actions/K1.md: run build']);
+  build(index);
+  assert.match(read(dir, 'W1.md'), /Body\.\n\n> owner: why this one\?\n$/);
+  assert.match(read(dir, 'K1.md'), /status: done/);
+  assert.doesNotMatch(region(linked), /> owner/);
+  assert.match(readFileSync(linked, 'utf8'), /- \[W1\].*\*\*\(your reply waits\)\*\*\n/);
+  assert.match(region(index), /- 2 items in \[claude\.md\]\(claude\.md\) \*\*\(your reply waits in 1\)\*\*\n/);
+  assert.deepEqual(check(index), []);
+  // With its record lost, a reply still moves (only lines this build would not write are the owner's).
+  rmSync(join(dir, '.last-claude'));
+  edited(linked, (t) => t.replace(/(- \[W2\].*)\n/, '$1\nyes, later\n'));
+  build(index);
+  assert.match(read(dir, 'W2.md'), /> owner: yes, later\n$/);
+  // Text the build cannot place in a linked file stops it, named, before anything is written.
+  edited(linked, (t) => t.replace('## D. Checks\n', '## D. Checks\nstray\n').replace(/(- \[W1\].*)\n/, '$1\n> owner: more\n'));
+  const w1 = read(dir, 'W1.md');
+  assert.throws(() => build(index), /nothing written:\nclaude\.md: text between the markers under no item line: stray/);
+  assert.equal(read(dir, 'W1.md'), w1);
+});
+
+test('check: a linked file missing, stale or over 200 lines; bad file names refused', () => {
+  const { dir, index, linked } = linkedSetup();
+  // Gone since its last build, it may have held owner lines: refused until restored, or its record deleted.
+  const text = readFileSync(linked, 'utf8');
+  rmSync(linked);
+  assert.match(check(index).join('\n'), /claude\.md: missing, though built before \(actions\/\.last-claude\): restore it/);
+  assert.throws(() => build(index), /claude\.md: missing, though built before/);
+  assert.ok(!existsSync(linked));
+  writeFileSync(linked, text);
+  assert.deepEqual(check(index), []);
+  rmSync(linked);
+  rmSync(join(dir, '.last-claude'));
+  assert.deepEqual(check(index), ['claude.md: missing: run build']);
+  build(index);
+  assert.equal(readFileSync(linked, 'utf8'), text);
+  assert.deepEqual(check(index), []);
+  edited(join(dir, 'W1.md'), (t) => t.replace('Title W1', 'New title'));
+  assert.deepEqual(check(index), ['claude.md: stale, or owner text waits in it: run build']);
+  build(index);
+  edited(linked, (t) => `${t}${'x\n'.repeat(200)}`);
+  assert.match(check(index).join('\n'), /^claude\.md: \d+ lines, over 200 /);
+  // Text under the index's link line has no item to go to: refused, not lost.
+  edited(linked, (t) => t.replace(/(x\n)+$/, ''));
+  edited(index, (t) => t.replace(/(- 2 items in .*)\n/, '$1\n> owner: all of them?\n'));
+  assert.throws(() => build(index), /under no item line: > owner: all of them\?/);
+  for (const file of ['sub/x.md', 'x.txt', '../x.md', 'index.md', 'actions.md', 'actions-done.md']) {
+    writeFileSync(join(dir, '_config.json'), JSON.stringify({ ...LINKED_CONFIG, sections: LINKED_CONFIG.sections.map((s) => (s.kind === 'waiting' ? { ...s, file } : s)) }));
+    assert.match(check(index).join('\n'), /"file"/, file);
+    assert.throws(() => build(index), /"file"/, file);
+  }
+});
+
+test('a linked section\'s item leaves only through done, and new holds back ids named in the linked file', () => {
+  const { dir, index, linked } = linkedSetup();
+  const w2 = read(dir, 'W2.md');
+  rmSync(join(dir, 'W2.md'));
+  assert.throws(() => build(index), /actions\/W2\.md deleted by hand/);
+  writeFileSync(join(dir, 'W2.md'), w2);
+  assert.match(doneItem(index, 'W2', 'built', { today: '2026-11-28' }), /^- 2026-11-28: W2 \(/);
+  assert.doesNotMatch(readFileSync(linked, 'utf8'), /\[W2\]/);
+  assert.match(region(index), /- 1 item in \[claude\.md\]\(claude\.md\)\n/);
+  edited(linked, (t) => `${t}\nW9 was dropped by hand long ago.\n`);
+  assert.equal(newItem(index, 'waiting', 'W', 'next', '2026-11-28'), join(dir, 'W10.md'));
+  assert.deepEqual(check(index), ['actions.md: stale, or owner text waits in it: run build', 'claude.md: stale, or owner text waits in it: run build']);
+  build(index);
+  assert.deepEqual(check(index), []);
+});
+
+test('the work log replaced by one link line under the end marker stays as written', () => {
+  const { dir, index } = setup({ 'C1.md': item('C1', 'decision') });
+  build(index);
+  edited(index, (t) => t.replace(/<!-- actions-index:end -->\n[\s\S]*$/, `${END}\n\nThe work log: [actions-log.md](actions-log.md).\n`));
+  assert.deepEqual(check(index), []);
+  build(index);
+  assert.match(readFileSync(index, 'utf8'), /<!-- actions-index:end -->\n\nThe work log: \[actions-log\.md\]\(actions-log\.md\)\.\n$/);
+  // No file keys: the build writes only the index and its one record, as before.
+  assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith('.')), ['.last-index']);
+});
+
+// ---- fix round 1 ----
+
+test('a takeover never deletes a lock another run took after it looked; one takeover at a time', () => {
+  const { dir, index } = doneSetup();
+  const lock = join(dir, '.lock');
+  const stale = () => { writeFileSync(lock, '999999\n'); const old = new Date(Date.now() - 121e3); utimesSync(lock, old, old); };
+  edited(index, (t) => t.replace(/(- \[W22\].*)\n/, '$1\n> owner: after a crash\n'));
+  stale();
+  // Between the look at the stale lock and its delete, its run ends and another takes the lock.
+  testHooks.beforeTakeover = () => { rmSync(lock); writeFileSync(lock, '888888\n'); delete testHooks.beforeTakeover; };
+  try {
+    lockWaitMs(300, () => assert.throws(() => build(index), /another run holds actions\/\.lock \(pid 888888\), waited 0\.3 s/));
+  } finally {
+    delete testHooks.beforeTakeover;
+  }
+  assert.equal(read(dir, '.lock'), '888888\n');
+  assert.ok(!existsSync(`${lock}.takeover`));
+  assert.doesNotMatch(read(dir, 'W22.md'), /after a crash/);
+  // Another run's takeover under way: no second one meanwhile; a takeover lock left by a stopped run is cleared.
+  stale();
+  writeFileSync(`${lock}.takeover`, '777777\n');
+  lockWaitMs(300, () => assert.throws(() => build(index), /\(pid 999999\), waited 0\.3 s/));
+  assert.equal(read(dir, '.lock'), '999999\n');
+  const old = new Date(Date.now() - 61e3);
+  utimesSync(`${lock}.takeover`, old, old);
+  lockWaitMs(300, () => build(index));
+  assert.match(read(dir, 'W22.md'), /> owner: after a crash\n$/);
+  assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith('.lock')), []);
+});
+
+test('a linked file no section names any more stops the build while it is there', () => {
+  const { root, dir, index, linked } = linkedSetup();
+  const noFile = { ...LINKED_CONFIG, sections: LINKED_CONFIG.sections.map(({ file, ...s }) => s) };
+  edited(linked, (t) => t.replace(/(- \[W1\].*)\n/, '$1\n> owner: keep W1\n'));
+  writeFileSync(join(dir, '_config.json'), JSON.stringify(noFile));
+  const before = snapshot(root);
+  assert.throws(() => build(index), /^Error: nothing written:\nclaude\.md was a linked file \(actions\/\.last-claude\) and no section names it now, so owner lines in it would be lost: build once more with its "file" key/);
+  assert.match(check(index).join('\n'), /claude\.md was a linked file/);
+  assert.deepEqual(snapshot(root), before);
+  // Built once more with its key, its lines reach the items; with the file deleted, its record goes at the next clean build.
+  writeFileSync(join(dir, '_config.json'), JSON.stringify(LINKED_CONFIG));
+  build(index);
+  assert.match(read(dir, 'W1.md'), /> owner: keep W1\n$/);
+  writeFileSync(join(dir, '_config.json'), JSON.stringify(noFile));
+  rmSync(linked);
+  assert.ok(existsSync(join(dir, '.last-claude')));
+  build(index);
+  assert.ok(!existsSync(join(dir, '.last-claude')));
+  assert.match(region(index), /- \[W1\]\(actions\/W1\.md\)/);
+  assert.deepEqual(check(index), []);
+});
+
+test('each file\'s record is written right after that file: a build stopped between the index and a linked file applies each reply once on the rerun', () => {
+  const { dir, index, linked } = linkedSetup();
+  edited(index, (t) => t.replace(/(- \[ \] \[S1\].*)\n/, '$1\n> owner: S1 now\n'));
+  edited(linked, (t) => t.replace(/(- \[W1\].*)\n/, '$1\n> owner: W1 later\n'));
+  testHooks.afterFile = (name) => { if (name === 'actions.md') throw new Error('stop'); };
+  try {
+    assert.throws(() => build(index), /^Error: stop$/);
+  } finally {
+    delete testHooks.afterFile;
+  }
+  assert.match(region(linked), /> owner: W1 later/);
+  assert.ok(!existsSync(join(dir, '.lock')));
+  build(index);
+  assert.equal(read(dir, 'S1.md').match(/> owner: S1 now/g).length, 1);
+  assert.equal(read(dir, 'W1.md').match(/> owner: W1 later/g).length, 1);
+  assert.deepEqual(check(index), []);
+});
+
+test('split refused at its lock leaves no folder it made, and keeps one that was there', () => {
+  const root = mkdtempSync(join(tmpdir(), 'actions-split-'));
+  const index = join(root, 'actions.md');
+  writeFileSync(index, '# Actions\n\n## A. Steps to run\n\n- [ ] 1. Run it.\n');
+  lockWaitMs('soon', () => assert.throws(() => split(index, '2026-11-28'), /whole number/));
+  assert.deepEqual(readdirSync(root), ['actions.md']);
+  mkdirSync(join(root, 'actions'));
+  lockWaitMs('soon', () => assert.throws(() => split(index, '2026-11-28'), /whole number/));
+  assert.ok(existsSync(join(root, 'actions')));
+});
+
+test('done writes in place when the sandbox refuses the rename (EBUSY, W90), and rethrows other errors', async () => {
+  const fs = (await import('node:fs')).default;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const real = fs.renameSync;
+  const refuse = (code) => { fs.renameSync = () => { throw Object.assign(new Error(code), { code }); }; syncBuiltinESMExports(); };
+  try {
+    const { dir, index } = setup({ 'C2.md': item('C2', 'comment') });
+    writeFileSync(join(dir, '..', 'actions-done.md'), '# Done\n\n## Comments read\n');
+    build(index);
+    refuse('EBUSY');
+    doneItem(index, 'C2', 'read', { today: '2026-11-28' });
+    assert.match(readFileSync(join(dir, '..', 'actions-done.md'), 'utf8'), /^- 2026-11-28: C2 \(.*\): read; detail:/m);
+    assert.ok(!existsSync(join(dir, 'C2.md')));
+    assert.deepEqual(readdirSync(join(dir, '..')).filter((n) => n.includes('.tmp-')), []);
+    assert.deepEqual(readdirSync(join(dir, 'detail')).filter((n) => n.includes('.tmp-')), []);
+    const second = setup({ 'C3.md': item('C3', 'comment') });
+    writeFileSync(join(second.dir, '..', 'actions-done.md'), '# Done\n\n## Comments read\n');
+    build(second.index);
+    refuse('EACCES');
+    assert.throws(() => doneItem(second.index, 'C3', 'read', { today: '2026-11-28' }), /EACCES/);
+    const tmps = (d) => readdirSync(d, { recursive: true }).filter((n) => String(n).includes('.tmp-'));
+    assert.deepEqual(tmps(join(second.dir, '..')), [], 'no temporary file after a refused rename');
+    const third = setup({ 'C4.md': item('C4', 'comment') });
+    writeFileSync(join(third.dir, '..', 'actions-done.md'), '# Done\n\n## Comments read\n');
+    build(third.index);
+    refuse('EXDEV');
+    doneItem(third.index, 'C4', 'read', { today: '2026-11-28' });
+    assert.match(readFileSync(join(third.dir, '..', 'actions-done.md'), 'utf8'), /: C4 \(/);
+    assert.deepEqual(tmps(join(third.dir, '..')), []);
+  } finally { fs.renameSync = real; syncBuiltinESMExports(); }
+});
+
+test('W132: check warns on a numbered line of an open step item with no command, exit unchanged', () => {
+  const body = [
+    '- [ ] Do the thing:',
+    '  1. Stop the app and back up its database.',
+    '  2. ```bash',
+    '     1. not a step, inside the block',
+    '     ```',
+    '     Expected: `ok`',
+    '  3. Paste `box-status` in a WSL terminal.',
+    '  4. Claude checks the result.',
+    '  5. Close every other window (No command)',
+    '  6. Write repos.json by hand',
+    '     as usual.',
+    '> owner: 1. my note, not a step',
+    '7. Open Claude Code and log in',
+    '8. Do:',
+    '   1. open the folder',
+    '   2. `ls`',
+    '9) Paste `x`',
+    '10. Back up the db by hand',
+    '',
+    'See the Claude checks below, `cp` is fine.',
+  ].join('\n');
+  const { dir, index } = setup({
+    'S1.md': item('S1', 'step', '', body),
+    'S2.md': item('S2', 'step', 'status: done\n', '1. Done, so not checked.'),
+    'C1.md': item('C1', 'decision', '', '1. Not a step item.'),
+  }, { sections: [
+    { kind: 'step', heading: 'A. Steps', checkbox: true },
+    { kind: 'decision', heading: 'C. Decisions' },
+  ] });
+  build(index);
+  assert.deepEqual(check(index), []);
+  const w = stepWarnings(readdirSync(dir).filter((f) => f.endsWith('.md')).map((f) => ({ file: f, ...parseItem(read(dir, f)) })));
+  assert.deepEqual(w.map((x) => x.match(/step "(\d+)/)[1]), ['1', '6', '7', '10']);
+  assert.match(w[0], /^S1\.md: step "1\. Stop the app/);
+  assert.match(w[1], /^S1\.md: step "6\. Write repos\.json/);
+  const one = (b) => stepWarnings([{ file: 'X.md', ...parseItem(item('X', 'step', '', b)) }]);
+  assert.equal(one('1. Run\n   ~~~\n   ls\n   ~~~').length, 0, 'a ~~~ block is a command');
+  assert.deepEqual(one('1. Run\n   ```\n   ls\n2. Write a file by hand').map((x) => /not closed/.test(x)), [true], 'an open block is named');
+  const run = spawnSync(process.execPath, [TOOL, 'check', index], { encoding: 'utf8' });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout.split('\n').filter((l) => l.startsWith('warning: S1.md: step')).length, 4);
+  writeFileSync(join(dir, 'C1.md'), item('C1', 'decision', '', '1. Changed after the build.').replace('title: ', 'title: new '));
+  const stale = spawnSync(process.execPath, [TOOL, 'check', index], { encoding: 'utf8' });
+  assert.equal(stale.status, 1, 'a real problem still fails check');
+  assert.equal(stale.stdout.split('\n').filter((l) => l.startsWith('warning: S1.md: step')).length, 4);
+});
+
+test('W135 2b: without actions-ingest.mjs beside it, check, new, done and split run; build prints one line and goes on', () => {
+  const bare = mkdtempSync(join(tmpdir(), 'actions-bare-'));
+  const tool = join(bare, 'actions-index.mjs');
+  writeFileSync(tool, readFileSync(TOOL)); // a project copy with only this script refreshed
+  const run = (...args) => spawnSync(process.execPath, [tool, ...args], { encoding: 'utf8' });
+  const { index, dir } = doneSetup();
+  for (const on of [false, true]) {
+    writeFileSync(join(dir, '_config.json'), JSON.stringify({ ...DONE_CONFIG, ...(on ? { vmIngest: true } : {}) }));
+    const b = run('build', index);
+    assert.equal(b.status, 0, b.stderr);
+    assert.equal(b.stdout, on ? 'ingest: actions-ingest.mjs is not beside actions-index.mjs: VM entries not filed\n' : 'ingest: off\n');
+  }
+  assert.equal(run('new', index, 'step', 'A', 'A new one').status, 0);
+  assert.equal(run('build', index).status, 0);
+  assert.equal(run('done', index, 'W22', 'built').status, 0);
+  const c = run('check', index);
+  assert.equal(c.status, 0, c.stdout + c.stderr);
+  const whole = wholeSetup();
+  assert.equal(run('split', whole.index).status, 0);
 });
