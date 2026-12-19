@@ -24,7 +24,12 @@ export default defineConfig([
     // templates/ops/; after the general rules, so its unused loop variable is not flagged.
     files: ['ops/actions-index*.mjs', 'ops/actions-ingest*.mjs'],
     languageOptions: {
-      globals: { Buffer: 'readonly', TextDecoder: 'readonly', setTimeout: 'readonly' },
+      globals: {
+        Buffer: 'readonly',
+        TextDecoder: 'readonly',
+        URL: 'readonly',
+        setTimeout: 'readonly',
+      },
     },
     rules: { '@typescript-eslint/no-unused-vars': 'off' },
   },

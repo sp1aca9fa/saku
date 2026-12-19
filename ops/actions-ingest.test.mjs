@@ -1,7 +1,7 @@
 // Tests of the VM filer (W135 2b): node --test ops/actions-ingest.test.mjs. Temp git repos only.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { URL, fileURLToPath } from 'node:url';
 import { DEFAULT_CONFIG, END, START, VM_GROUP, build, doneItem, formatItem, highestId, ownerWroteLast, parseItem, stepWarnings } from './actions-index.mjs';
 import * as ING from './actions-ingest.mjs';
-import { LEDGER, ingest, parseEntry, quoted } from './actions-ingest.mjs';
+import { LEDGER, MARK, ingest, parseEntry, quoted, subjectOf } from './actions-ingest.mjs';
 
 const TOOL = fileURLToPath(new URL('./actions-index.mjs', import.meta.url));
 const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
@@ -21,16 +21,16 @@ const lines = (r) => r.lines.join('\n');
 
 // The one fixture: a private list repo (items W1 step, W5 comment; A3 done), committed on main, with an
 // entry maker writing vm/todo-<key> commits by plumbing and pointing refs/remotes/<remote>/vm/todo-<key> at them.
-function fixture({ on = true, config = {} } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'actions-ingest-'));
-  const repo = join(root, 'list');
+// W159: root, name, index and items make the global list and its project repos side by side; `global` marks an entry.
+function fixture({ on = true, config = {}, root = mkdtempSync(join(tmpdir(), 'actions-ingest-')), name = 'list', index: indexName = 'actions.md', items = [['W1', 'step'], ['W5', 'comment']] } = {}) {
+  const repo = join(root, name);
   const dir = join(repo, 'actions');
   mkdirSync(join(dir, 'detail'), { recursive: true });
   G(repo, ['init', '-q']);
   writeFileSync(join(dir, '_config.json'), JSON.stringify({ ...DEFAULT_CONFIG, ...(on ? { vmIngest: true } : {}), ...config }));
-  for (const [id, kind] of [['W1', 'step'], ['W5', 'comment']]) writeFileSync(join(dir, `${id}.md`), formatItem({ id, kind, title: `Item ${id}`, date: '2026-12-01' }, 'Body.'));
+  for (const [id, kind] of items) writeFileSync(join(dir, `${id}.md`), formatItem({ id, kind, title: `Item ${id}`, date: '2026-12-01' }, 'Body.'));
   writeFileSync(join(dir, 'detail', 'A3.md'), '# A3: done\n');
-  const index = join(repo, 'actions.md');
+  const index = join(repo, indexName);
   writeFileSync(index, `# Actions\n\n${START}\n${END}\n`);
   build(index);
   G(repo, ['add', '.']);
@@ -49,8 +49,8 @@ function fixture({ on = true, config = {} } = {}) {
   const prefixOf = (o) => o.prefix ?? (o.note ? /^[A-Za-z-]+/.exec(o.note)[0] : 'W');
   const titleOf = (key, o) => o.title ?? `Entry ${key.slice(6, 10)}`;
   const text = (key, o = {}) => o.raw ?? ['vm-todo 1', `key: ${key}`, `kind: ${kindOf(o)}`, `prefix: ${prefixOf(o)}`,
-    o.note ? `note: ${o.note}` : `title: ${titleOf(key, o)}`, 'from: saku', '---', o.body ?? 'Do the thing.', ''].join('\n');
-  const subject = (key, o = {}) => (o.note ? `vm-todo: note on ${o.note}` : `vm-todo: ${kindOf(o)} ${prefixOf(o)}: ${titleOf(key, o)}`);
+    o.note ? `note: ${o.note}` : `title: ${titleOf(key, o)}`, 'from: saku', ...(o.global ? ['for: global'] : []), '---', o.body ?? 'Do the thing.', ''].join('\n');
+  const subject = (key, o = {}) => `${o.global ? MARK : 'vm-todo: '}${o.note ? `note on ${o.note}` : `${kindOf(o)} ${prefixOf(o)}: ${titleOf(key, o)}`}`;
   const entry = (n, o = {}) => {
     const key = KEY(n);
     let c = o.commit;
@@ -435,4 +435,356 @@ test('triage 2 fix 4: a refusal notice with no open comment item: its prefix fro
   const t = ingest(g.index);
   assert.ok(t.lines.includes(`ingest: notice W6 for vm/todo-${k2}`), lines(t));
   for (const x of [f, h, g]) { build(x.index); const c = spawnSync(process.execPath, [TOOL, 'check', x.index], { encoding: 'utf8' }); assert.equal(c.status, 0, c.stdout); }
+});
+
+// --- W159 (`todo-file ... --for global`) ---
+const ING_CLI = fileURLToPath(new URL('./actions-ingest.mjs', import.meta.url));
+// The global list (private/global-actions.md: W1 step, W5 comment, I2 idea) beside two project repos, kanri (W1, K1)
+// and saku; todo.conf and the pc-box-sync conf naming them, as the PC's are.
+function globalFixture() {
+  const root = mkdtempSync(join(tmpdir(), 'actions-ingest-g-'));
+  const g = fixture({ root, name: 'private', index: 'global-actions.md', config: { vmGlobal: true, vmGlobalRepos: ['../kanri', '../saku'] }, items: [['W1', 'step'], ['W5', 'comment'], ['I2', 'idea']] });
+  const k = fixture({ root, name: 'kanri', items: [['W1', 'step'], ['K1', 'step']] });
+  const s = fixture({ root, name: 'saku' });
+  const todoConf = join(root, 'todo.conf');
+  writeFileSync(todoConf, '# rows\ngpriv global-actions.md actions\nkanri actions.md actions\nsaku actions.md actions\n');
+  const conf = join(root, 'pc-box-sync.conf');
+  writeFileSync(conf, `BOX=1.2.3.4\ngpriv ${g.repo} ${g.repo}/.git\nkanri ${k.repo} ${k.repo}/.git\nsaku ${s.repo} ${s.repo}/.git\n`);
+  return { root, g, k, s, conf, todoConf, run: (o = {}) => ingest(g.index, { conf, todoConf, ...o }) };
+}
+const MSG = 'its commit message is not the entry\'s own line (what the owner approved)';
+
+test('W159: a project list forwards a marked entry (ledger line, no item, no notice); a file-only mark and an oversize one are refused with a notice (F2, F4, F6, F7)', () => {
+  const f = fixture();
+  const a = f.entry(1, { global: true, title: 'Setup idea' });
+  const n = f.entry(2, { global: true, note: 'W99' }); // its target is the global list's to check
+  const u = f.entry(3);
+  const fo = f.entry(4, { global: true, msg: f.subject(KEY(4)) });
+  const big = f.entry(5, { msg: `${MARK}${'m'.repeat(5000)}` });
+  const r = ingest(f.index);
+  assert.deepEqual(r.lines.filter((l) => / forwarded /.test(l) || l.startsWith('ingest: 1 filed')), [`ingest: forwarded vm/todo-${a.key} to the global list`,
+    `ingest: forwarded vm/todo-${n.key} to the global list`, 'ingest: 1 filed, 2 refused, 0 waiting, 2 forwarded to the global list']);
+  assert.ok(r.lines.includes(`ingest: filed W6 (vm/todo-${u.key})`), lines(r));
+  assert.ok(r.lines.includes(`ingest: refused vm/todo-${fo.key}: ${MSG}`) && r.lines.includes(`ingest: notice W7 for vm/todo-${fo.key}`), lines(r));
+  assert.ok(r.lines.includes(`ingest: refused vm/todo-${big.key}: commit over 4096 bytes`) && r.lines.includes(`ingest: notice W8 for vm/todo-${big.key}`), lines(r));
+  for (const e of [a, n]) assert.match(f.ledger(), new RegExp(`^${e.key} - ${e.commit} forwarded global \\d{4}-\\d{2}-\\d{2}$`, 'm'));
+  assert.deepEqual(f.files().filter((x) => /^W\d+\.md$/.test(x)), ['W1.md', 'W5.md', 'W6.md', 'W7.md', 'W8.md']);
+  assert.ok(f.files().every((x) => !/\.md$/.test(x) || !f.item(x.slice(0, -3)).includes('Setup idea')));
+  assert.deepEqual(ingest(f.index).lines, ['ingest: nothing new']);
+});
+
+test('W159: the global list files the marked entries of the vmGlobalRepos repos from their refs, checked against its own kinds, prefixes and ids; their unmarked ones untouched; its own repo as today (F3, F5, F7, F9, F14)', () => {
+  const { g, k, s, run } = globalFixture();
+  const kn = k.entry(1, { global: true, kind: 'idea', prefix: 'I', title: 'Global idea', body: 'line one\n\nline three' });
+  const kno = k.entry(2, { global: true, note: 'W5', body: 'Done on the phone.' });
+  const ku = k.entry(3, { title: 'Kanri own' });
+  const ksub = k.entry(4, { msg: k.subject(KEY(4)).replace('vm-todo: ', MARK) });
+  const kk = k.entry(5, { global: true, prefix: 'K' });
+  const kfo = k.entry(6, { global: true, msg: k.subject(KEY(6)) });
+  const kbig = k.entry(7, { msg: `${MARK}${'m'.repeat(5000)}` });
+  const kempty = k.entry(8, { global: true, note: 'W1', body: '' });
+  const kw = k.entry(9, { global: true, kind: 'waiting' });
+  const kmiss = k.entry(10, { global: true, note: 'W404' });
+  const ss = s.entry(11, { global: true, kind: 'idea', prefix: 'I', title: 'From saku', remotes: ['box', 'origin'] });
+  const own = g.entry(12, { title: 'Own entry' });
+  // kanri's own filer: forwards the marked ones (the subject-only mark too), files its own, refuses the rest
+  const p = ingest(k.index);
+  assert.equal(p.lines.at(-1), 'ingest: 1 filed, 2 refused, 0 waiting, 7 forwarded to the global list', lines(p));
+  assert.ok(p.lines.includes(`ingest: refused vm/todo-${kfo.key}: ${MSG}`) && p.lines.includes(`ingest: refused vm/todo-${kbig.key}: commit over 4096 bytes`), lines(p));
+  // the global run only reads there (triage 1 item 10, a guard for later edits): refs, status, the list and its ledger
+  const snap = () => [k, s].map((x) => [G(x.repo, ['for-each-ref']), G(x.repo, ['status', '--porcelain']), ...x.files().map((n) => (n === 'detail' ? n : readFileSync(join(x.dir, n), 'utf8')))]);
+  const before = snap();
+  const r = run();
+  assert.deepEqual(snap(), before);
+  const want = [[kn, /^ingest: filed I3 /], [kno, /^ingest: filed W\d+ /], [ss, /^ingest: filed I4 /], [own, /^ingest: filed W\d+ /],
+    [ksub, new RegExp(`: ${MSG.replace(/[()]/g, '\\$&')}$`)], [kk, /: prefix K is not in use in this list$/], [kempty, /: an empty note$/],
+    [kw, /: its kind is not a section of this list$/], [kmiss, /: no item W404 in this list$/]];
+  for (const [e, re] of want) assert.ok(r.lines.some((l) => l.includes(`vm/todo-${e.key}`) && re.test(l)), `${e.key} ${re}: ${lines(r)}`);
+  assert.equal(r.lines.at(-1), 'ingest: 4 filed, 5 refused, 0 waiting', lines(r));
+  assert.equal(r.lines.filter((l) => l.startsWith('ingest: notice ')).length, 5);
+  for (const e of [ku, kfo, kbig]) { assert.ok(!lines(r).includes(e.key), e.key); assert.ok(!g.ledger().includes(e.key), e.key); }
+  assert.match(g.item('I3'), /^From Claude's VM \(kanri, .*\n\n {2}```\n {2}line one\n\n {2}line three\n {2}```\n$/m);
+  assert.match(g.item('I4'), /^From Claude's VM \(saku, /m);
+  assert.ok(g.files().every((x) => !/\.md$/.test(x) || !g.item(x.slice(0, -3)).includes('Kanri own')));
+  assert.deepEqual(run().lines, ['ingest: nothing new']); // no "key reused": the ledger holds bare shas (R1)
+  assert.ok(!g.ledger().includes('\0'));
+  writeFileSync(join(g.dir, LEDGER), g.ledger().split('\n').filter((l) => !l.startsWith(kn.key)).join('\n'));
+  assert.deepEqual(run().lines.slice(0, 2), [`ingest: filed I3 recovered (vm/todo-${kn.key})`, 'ingest: 1 filed, 0 refused, 0 waiting']);
+});
+
+test('W159: vmGlobalRepos is checked against todo.conf and the pc-box-sync conf on every run; the config keys; global-check (F1, F1b, F2, F16)', () => {
+  const { root, g, k, s, conf, run } = globalFixture();
+  const e1 = k.entry(1, { global: true, kind: 'idea', prefix: 'I', title: 'One' });
+  s.entry(2, { global: true, kind: 'idea', prefix: 'I', title: 'Two' });
+  const pub = fixture({ root, name: 'pub' });
+  const pe = pub.entry(3, { global: true, prefix: 'W', title: 'Unapproved' });
+  writeFileSync(conf, `${readFileSync(conf, 'utf8')}pub ${pub.repo} ${pub.repo}/.git\n`);
+  const cfg = (o) => writeFileSync(join(g.dir, '_config.json'), JSON.stringify({ ...DEFAULT_CONFIG, vmIngest: true, vmGlobal: true, ...o }));
+  cfg({ vmGlobalRepos: ['../saku', '../pub'] });
+  let r = run();
+  assert.deepEqual(r.lines.slice(0, 2), ['ingest: global: ../pub is not a private list repo of todo.conf: not read',
+    `ingest: global: kanri (${realpathSync(k.repo)}) has a list in todo.conf but is not in vmGlobalRepos: its marked entries are not read`]);
+  assert.equal(r.filed, 1);
+  assert.ok(!g.ledger().includes(pe.key) && !g.ledger().includes(e1.key));
+  assert.equal(run().lines[1].startsWith('ingest: global: kanri'), true); // every run, not once
+  cfg({ vmGlobalRepos: ['../kanri', '../saku'] });
+  assert.deepEqual(run().lines, [`ingest: filed I4 (vm/todo-${e1.key})`, 'ingest: 1 filed, 0 refused, 0 waiting']);
+  // the conf missing: no other repo read, the own repo still filed
+  const own = g.entry(4, { title: 'Own' });
+  r = run({ conf: join(root, 'none.conf') });
+  assert.deepEqual(r.lines.slice(0, 2), [`ingest: global: cannot read ${join(root, 'none.conf')}: no other repo read`, `ingest: filed W7 (vm/todo-${own.key})`]); // W6: kanri's notice (W160)
+  // a mapped folder that is not its repository's top
+  const sub = join(root, 'sub.conf');
+  writeFileSync(sub, readFileSync(conf, 'utf8').replace(`kanri ${k.repo} `, `kanri ${k.repo}/actions `));
+  cfg({ vmGlobalRepos: ['../kanri/actions', '../saku'] });
+  k.entry(5, { global: true, kind: 'idea', prefix: 'I', title: 'Five' });
+  assert.deepEqual(run({ conf: sub }).lines, ['ingest: global: ../kanri/actions is not a repository\'s top folder: its entries are not read', 'ingest: notice W8 for kanri not read', 'ingest: nothing new']);
+  // the keys: vmGlobal only on global-actions.md; vmGlobalRepos relative, with vmGlobal; vmIngest still the switch
+  const fail = (path) => ['ingest: failed: _config.json "vmGlobal" is for the global list (global-actions.md) only: nothing filed',
+    'ingest: failed: _config.json "vmGlobalRepos" must be a list of relative paths, with "vmGlobal": true: nothing filed'][path];
+  const p = fixture({ config: { vmGlobal: true } });
+  p.entry(1, { global: true });
+  assert.deepEqual(ingest(p.index).lines, [fail(0)]);
+  assert.equal(p.ledger(), '');
+  for (const o of [{ vmGlobal: false, vmGlobalRepos: ['../kanri'] }, { vmGlobalRepos: [] }, { vmGlobalRepos: [join(root, 'kanri')] }, { vmGlobalRepos: '../kanri' }]) {
+    cfg(o);
+    assert.deepEqual(run().lines, [fail(1)], JSON.stringify(o));
+  }
+  cfg({ vmIngest: false, vmGlobalRepos: ['../kanri'] });
+  assert.deepEqual(run().lines, ['ingest: off']);
+  // global-check, against the shipped todo.conf
+  const cc = join(root, 'cli.conf');
+  writeFileSync(cc, `kanri ${k.repo} x\nsaku-private ${s.repo} x\ntora-collectors ${pub.repo} x\n`);
+  const cli = () => spawnSync(process.execPath, [ING_CLI, 'global-check', g.index, '--conf', cc], { encoding: 'utf8' });
+  cfg({ vmGlobalRepos: ['../kanri', '../saku', '../pub'] });
+  // the build's per-repo checks too (fix round 2, cr-N2): the shipped paths hold no list switched on yet
+  const off = ['kanri', 'saku-private', 'tora-collectors'].map((r) => `ingest: global: ${r}: its list's vmIngest is off: not read\n`).join('');
+  assert.deepEqual([cli().status, cli().stdout], [1, off]);
+  for (const [repo, rel] of [[k.repo, 'private/ops/actions'], [s.repo, 'ops/actions'], [pub.repo, 'ops/actions']]) {
+    mkdirSync(join(repo, rel), { recursive: true });
+    writeFileSync(join(repo, rel, '_config.json'), JSON.stringify({ ...DEFAULT_CONFIG, vmIngest: true }));
+    G(repo, ['add', rel]);
+    G(repo, ['commit', '-qm', 'switch on']);
+  }
+  assert.deepEqual([cli().status, cli().stdout], [0, 'global-check: ok, 3 repos\n']);
+  writeFileSync(join(g.dir, '_config.json'), JSON.stringify({ ...DEFAULT_CONFIG, vmIngest: true, vmGlobalRepos: ['../kanri', '../saku', '../pub'] })); // no vmGlobal (triage 1 fix 8)
+  assert.deepEqual([cli().status, cli().stdout], [1, `${fail(1)}\n`]);
+  cfg({ vmGlobalRepos: ['../kanri', '../saku'] });
+  assert.deepEqual([cli().status, cli().stdout], [1, `ingest: global: tora-collectors (${realpathSync(pub.repo)}) has a list in todo.conf but is not in vmGlobalRepos: its marked entries are not read\n`]);
+});
+
+test('W159: the marked entry form: "for: global" exactly, after from; its body after the close line; the subject carries the mark (F8, F9)', () => {
+  const t = (h, body = 'body\n') => `vm-todo 1\nkey: ${KEY(1)}\nkind: step\nprefix: W\ntitle: T\nfrom: kanri\n${h}---\n${body}`;
+  const e = parseEntry(t('for: global\n'), KEY(1));
+  assert.deepEqual([e.for, e.body, subjectOf(e)], ['global', 'body', `${MARK}step W: T\n`]);
+  assert.deepEqual([parseEntry(t(''), KEY(1)).for, subjectOf(parseEntry(t(''), KEY(1)))], [undefined, 'vm-todo: step W: T\n']);
+  for (const h of ['for: kanri\n', 'for: global \n', 'for: global\nfor: global\n', 'x: y\n']) assert.throws(() => parseEntry(t(h), KEY(1)), /bad entry header/, h);
+  const note = `vm-todo 1\nkey: ${KEY(1)}\nkind: comment\nprefix: W\nnote: W1\nfrom: kanri\nfor: global\n---\n`;
+  assert.throws(() => parseEntry(note, KEY(1)), /an empty note/);
+});
+
+test('W159 triage 1 fix 5: a project list forwards a key with two commits when both are marked (no notice); a mixed key is refused with one', () => {
+  const f = fixture();
+  const a = f.entry(1, { global: true, remotes: ['box'] });
+  const a2 = f.entry(1, { global: true, body: 'Other text.', remotes: ['origin'] });
+  const m = f.entry(2, { global: true, remotes: ['box'] });
+  f.entry(2, { body: 'Unmarked.', remotes: ['origin'] });
+  const r = ingest(f.index);
+  assert.ok(a.commit !== a2.commit);
+  assert.ok(r.lines.includes(`ingest: forwarded vm/todo-${a.key} to the global list`), lines(r));
+  for (const c of [a.commit, a2.commit]) assert.match(f.ledger(), new RegExp(`^${a.key} - ${c} forwarded global `, 'm'));
+  assert.ok(r.lines.includes(`ingest: refused vm/todo-${m.key}: one key, two commits`) && r.lines.includes(`ingest: notice W6 for vm/todo-${m.key}`), lines(r));
+  assert.equal(r.lines.at(-1), 'ingest: 0 filed, 1 refused, 0 waiting, 1 forwarded to the global list');
+});
+
+test('W159 triage 1 fix 2: global-actions.md files its own marked entry before vmGlobal is on, never forwards it', () => {
+  const g = fixture({ name: 'private', index: 'global-actions.md' });
+  const e = g.entry(1, { global: true, title: 'Marked own' });
+  const r = ingest(g.index);
+  assert.deepEqual(r.lines, [`ingest: filed W6 (vm/todo-${e.key})`, 'ingest: 1 filed, 0 refused, 0 waiting']);
+  assert.ok(!g.ledger().includes('forwarded'), g.ledger());
+});
+
+test('W159 triage 1 fixes 1, 3, 4, 7: a repo whose list is off, whose refs cannot be listed or the conf cannot map is skipped alone; the repo named by todo.conf', () => {
+  const { root, g, k, s, conf, todoConf, run } = globalFixture();
+  const own = g.entry(1, { title: 'Own' });
+  const ke = k.entry(2, { global: true, kind: 'idea', prefix: 'I', title: 'From kanri' });
+  const se = s.entry(3, { global: true, kind: 'idea', prefix: 'I', title: 'From saku' });
+  // fix 1: saku's list off (its kill switch): nothing of it read here either
+  writeFileSync(join(s.dir, '_config.json'), JSON.stringify(DEFAULT_CONFIG));
+  let r = run();
+  assert.deepEqual(r.lines, ['ingest: global: saku: its list\'s vmIngest is off: not read', `ingest: filed W6 (vm/todo-${own.key})`,
+    `ingest: filed I3 (vm/todo-${ke.key})`, 'ingest: notice W7 for saku not read', 'ingest: 2 filed, 0 refused, 0 waiting']); // W160: its notice
+  assert.ok(!g.ledger().includes(se.key));
+  writeFileSync(join(s.dir, '_config.json'), JSON.stringify({ ...DEFAULT_CONFIG, vmIngest: true }));
+  // fix 4: kanri missing from the pc-box-sync conf: named, saku still read
+  writeFileSync(conf, readFileSync(conf, 'utf8').replace(/^kanri .*\n/m, ''));
+  const se2 = s.entry(4, { global: true, kind: 'idea', prefix: 'I', title: 'Saku again' });
+  r = run();
+  assert.deepEqual(r.lines.slice(0, 2), [`ingest: global: cannot map kanri through ${conf}: not read`, 'ingest: global: ../kanri is not a private list repo of todo.conf: not read']);
+  assert.ok(r.lines.includes(`ingest: filed I4 (vm/todo-${se.key})`) && r.lines.includes(`ingest: filed I5 (vm/todo-${se2.key})`), lines(r));
+  // fix 3: saku's refs unreadable: the global list's own entry still filed
+  writeFileSync(join(s.repo, '.git', 'packed-refs'), 'garbage\n');
+  const own2 = g.entry(5, { title: 'Own again' });
+  r = run();
+  assert.ok(r.lines.includes('ingest: global: ../saku: cannot list its refs: not read') && r.lines.includes(`ingest: filed W9 (vm/todo-${own2.key})`), lines(r)); // W8: kanri's notice
+  // fix 7: a repo in a folder named private with no box remote URL: provenance and notice name todo.conf's row
+  const q = fixture({ root: join(root, 'q'), name: 'private' });
+  writeFileSync(todoConf, `${readFileSync(todoConf, 'utf8').replace(/^saku .*\n/m, '')}proj-private actions.md actions\n`);
+  writeFileSync(conf, `${readFileSync(conf, 'utf8')}proj-private ${q.repo} ${q.repo}/.git\n`);
+  writeFileSync(join(g.dir, '_config.json'), JSON.stringify({ ...DEFAULT_CONFIG, vmIngest: true, vmGlobal: true, vmGlobalRepos: ['../q/private'] }));
+  const qe = q.entry(6, { global: true, kind: 'idea', prefix: 'I', title: 'From q' });
+  const qk = q.entry(7, { global: true, prefix: 'K' });
+  r = run();
+  assert.ok(r.lines.includes(`ingest: filed I6 (vm/todo-${qe.key})`), lines(r));
+  assert.match(g.item('I6'), /^From Claude's VM \(proj-private, /m);
+  const n = /^ingest: notice (\w+) for /m.exec(lines(r))[1];
+  assert.match(g.item(n), new RegExp(`^Claude's VM pushed the entry ${qk.key} in proj-private \\(branch vm/todo-${qk.key}, `, 'm'));
+});
+
+test('W159 fix round 2: the switch on in the worktree and on main, no link (adv-N1); a mixed key (adv-N2) and a key with an unreadable ref (adv-N3) skipped whole', () => {
+  const { g, k, s, run } = globalFixture();
+  const gl = () => g.ledger();
+  // adv-N1: saku on in its worktree only (main off); kanri's _config.json a link to a file that says on
+  writeFileSync(join(s.dir, '_config.json'), JSON.stringify(DEFAULT_CONFIG));
+  G(s.repo, ['commit', '-qam', 'switch off']);
+  writeFileSync(join(s.dir, '_config.json'), JSON.stringify({ ...DEFAULT_CONFIG, vmIngest: true }));
+  writeFileSync(join(k.root, 'on.json'), JSON.stringify({ ...DEFAULT_CONFIG, vmIngest: true }));
+  rmSync(join(k.dir, '_config.json'));
+  symlinkSync(join(k.root, 'on.json'), join(k.dir, '_config.json'));
+  const se = s.entry(1, { global: true, kind: 'idea', prefix: 'I', title: 'Saku' });
+  const ke = k.entry(2, { global: true, kind: 'idea', prefix: 'I', title: 'Kanri' });
+  let r = run();
+  assert.deepEqual(r.lines, ['ingest: global: kanri: its list\'s actions folder or _config.json is a link: not read',
+    'ingest: global: saku: its list\'s vmIngest is off on main: not read', 'ingest: notice W6 for kanri not read', 'ingest: notice W7 for saku not read', 'ingest: nothing new']);
+  G(s.repo, ['commit', '-qam', 'switch on']);
+  rmSync(join(k.dir, '_config.json'));
+  G(k.repo, ['checkout', '-q', '--', 'actions/_config.json']);
+  renameSync(s.dir, `${s.dir}-real`); // now saku's actions folder a link to its own files
+  symlinkSync(`${s.dir}-real`, s.dir);
+  r = run();
+  assert.deepEqual(r.lines.slice(0, 2), ['ingest: global: saku: its list\'s actions folder or _config.json is a link: not read', `ingest: filed I3 (vm/todo-${ke.key})`]);
+  rmSync(s.dir);
+  renameSync(`${s.dir}-real`, s.dir);
+  r = run();
+  assert.deepEqual(r.lines, [`ingest: filed I4 (vm/todo-${se.key})`, 'ingest: 1 filed, 0 refused, 0 waiting']);
+  // adv-N2: box unmarked, origin marked: kanri refuses the key with its notice; the global list leaves it whole
+  const mx = k.entry(3, { remotes: ['box'] });
+  k.entry(3, { global: true, remotes: ['origin'] });
+  // adv-N3: box marked and readable, origin's object missing: held whole, one waiting, no ledger line
+  const hd = k.entry(4, { global: true, kind: 'idea', prefix: 'I', title: 'Held', remotes: ['box'] });
+  writeFileSync(join(k.repo, '.git', 'refs', 'remotes', 'origin', 'vm', `todo-${hd.key}`), `${'1'.repeat(40)}\n`);
+  r = run();
+  assert.equal(r.lines.at(-1), 'ingest: 0 filed, 0 refused, 1 waiting', lines(r));
+  assert.ok(r.lines.some((l) => l.startsWith(`ingest: waiting vm/todo-${hd.key}: error: `)), lines(r));
+  assert.ok(!lines(r).includes(mx.key) && !gl().includes(mx.key) && !gl().includes(hd.key), lines(r));
+  rmSync(join(k.repo, '.git', 'refs', 'remotes', 'origin', 'vm', `todo-${hd.key}`));
+  assert.deepEqual(run().lines, [`ingest: filed I5 (vm/todo-${hd.key})`, 'ingest: 1 filed, 0 refused, 0 waiting']);
+});
+
+// --- W160 (W159's review leftovers) ---
+test('W160 item 1: a key skipped in one repo (mixed or held) is still read from another; one key in two repos is one key, two commits, with its notice', () => {
+  const { g, k, s, run } = globalFixture();
+  // key 1: kanri mixed (box unmarked, origin marked), saku clean: filed from saku
+  k.entry(1, { remotes: ['box'] });
+  k.entry(1, { global: true, remotes: ['origin'] });
+  s.entry(1, { global: true, kind: 'idea', prefix: 'I', title: 'Saku one' });
+  // key 2: marked in both repos: refused, one notice naming both
+  k.entry(2, { global: true, title: 'Kanri two' });
+  s.entry(2, { global: true, title: 'Saku two' });
+  // key 3: kanri held (origin's object missing), saku clean: the whole key waits (review 1), filed once kanri reads
+  k.entry(3, { global: true, remotes: ['box'] });
+  writeFileSync(join(k.repo, '.git', 'refs', 'remotes', 'origin', 'vm', `todo-${KEY(3)}`), `${'1'.repeat(40)}\n`);
+  s.entry(3, { global: true, kind: 'idea', prefix: 'I', title: 'Saku three' });
+  // key 4: the global list's own entry, kanri unmarked there
+  g.entry(4, { title: 'Own four' });
+  k.entry(4, { title: 'Kanri own four' });
+  const r = run();
+  assert.ok(r.lines.includes(`ingest: filed I3 (vm/todo-${KEY(1)})`), lines(r));
+  assert.match(g.item('I3'), /^From Claude's VM \(saku, /m);
+  assert.ok(r.lines.includes(`ingest: refused vm/todo-${KEY(2)}: one key, two commits`), lines(r));
+  const n = new RegExp(`^ingest: notice (\\w+) for vm/todo-${KEY(2)}$`, 'm').exec(lines(r))[1];
+  assert.match(g.item(n), new RegExp(`^Claude's VM pushed the entry ${KEY(2)} in kanri, saku \\(branch `, 'm'));
+  assert.ok(r.lines.some((l) => l.startsWith(`ingest: waiting vm/todo-${KEY(3)}: error: `)), lines(r));
+  assert.ok(!r.lines.some((l) => l.startsWith(`ingest: filed I4 `)), lines(r)); // the held key is not filed from saku
+  assert.ok(r.lines.some((l) => new RegExp(`^ingest: filed W\\d+ \\(vm/todo-${KEY(4)}\\)$`).test(l)), lines(r));
+  assert.equal(r.lines.at(-1), 'ingest: 2 filed, 1 refused, 1 waiting', lines(r));
+});
+
+test('W160 item 1: a key filed long ago that later gets one broken ref prints no waiting line, run after run', () => {
+  const { g, k, run } = globalFixture();
+  const e = k.entry(1, { global: true, kind: 'idea', prefix: 'I', title: 'Old' });
+  assert.deepEqual(run().lines, [`ingest: filed I3 (vm/todo-${e.key})`, 'ingest: 1 filed, 0 refused, 0 waiting']);
+  mkdirSync(join(k.repo, '.git', 'refs', 'remotes', 'origin', 'vm'), { recursive: true });
+  writeFileSync(join(k.repo, '.git', 'refs', 'remotes', 'origin', 'vm', `todo-${e.key}`), `${'1'.repeat(40)}\n`);
+  for (let i = 0; i < 2; i += 1) assert.deepEqual(run().lines, ['ingest: nothing new']);
+  assert.equal(g.ledger().split('\n').filter(Boolean).length, 1);
+});
+
+test('W160 item 2: the marks of another repo in two git calls whatever its refs (the same as marked()); main\'s switch read with cat-file blob', () => {
+  const { k, s, run } = globalFixture();
+  for (let n = 1; n <= 6; n += 1) k.entry(n, { global: true, kind: 'idea', prefix: 'I', title: `Idea ${n}` });
+  const big = k.entry(7, { msg: `${MARK}${'m'.repeat(5000)}` });
+  const own = k.entry(8, { title: 'Kanri own' });
+  assert.equal(run().filed, 6);
+  const calls = [];
+  ING.testHooks.git = (cwd, args) => calls.push([cwd, args]);
+  try { assert.deepEqual(run().lines, ['ingest: nothing new']); } finally { delete ING.testHooks.git; }
+  const at = realpathSync(k.repo);
+  assert.deepEqual(calls.filter(([c, a]) => c === at && a[0] === 'cat-file').map(([, a]) => a), [['cat-file', 'blob', 'refs/heads/main:actions/_config.json'], ['cat-file', '--batch-check'], ['cat-file', '--batch']]);
+  assert.ok(calls.every(([, a]) => a[0] !== 'show') && calls.some(([c, a]) => c === realpathSync(s.repo) && a[1] === 'blob'));
+  const shas = [KEY(1), KEY(2)].map((x) => G(k.repo, ['rev-parse', `refs/remotes/box/vm/todo-${x}`]));
+  const blob = G(k.repo, ['rev-parse', 'main:actions/_config.json']);
+  const missing = '1'.repeat(40);
+  const m = ING.markedAll(k.repo, [...shas, big.commit, own.commit, blob, k.main, missing]);
+  assert.deepEqual([...m.keys()].sort(), [...shas, big.commit, own.commit, blob, k.main].sort());
+  for (const [sha, v] of m) assert.equal(v, ING.marked(k.repo, sha), sha);
+  assert.deepEqual([m.get(shas[0]), m.get(big.commit), m.get(own.commit), m.get(blob)], [true, false, false, false]);
+});
+
+test('W160 review 7: a failed batch falls back to reading each ref alone, with the same result', () => {
+  const { k, run } = globalFixture();
+  k.entry(1, { global: true, kind: 'idea', prefix: 'I', title: 'One' });
+  k.entry(2, { global: true, kind: 'idea', prefix: 'I', title: 'Two' });
+  k.entry(3, { title: 'Kanri own' }); // unmarked: skipped, as with the batch
+  const calls = [];
+  ING.testHooks.git = (cwd, args) => { calls.push(args); if (args[0] === 'cat-file' && String(args[1]).startsWith('--batch')) throw new Error('batch down'); };
+  let r;
+  try {
+    assert.equal(ING.markedAll(k.repo, [G(k.repo, ['rev-parse', 'main'])]).size, 0);
+    r = run();
+  } finally { delete ING.testHooks.git; }
+  assert.equal(r.lines.at(-1), 'ingest: 2 filed, 0 refused, 0 waiting', r.lines.join('\n'));
+  assert.ok(calls.some((a) => a[0] === 'cat-file' && a[1] === '-t'), 'the per-ref path ran');
+});
+
+test('W160 item 3: a repo the global list does not read gets one notice item in the VM group per repo and cause, never filed twice', () => {
+  const { root, g, k, s, conf, todoConf, run } = globalFixture();
+  const notice = (r) => /^ingest: notice (\w+) for (\S+) not read$/.exec(r.lines.find((l) => / not read$/.test(l) && l.startsWith('ingest: notice ')) ?? '')?.slice(1);
+  writeFileSync(join(s.dir, '_config.json'), JSON.stringify(DEFAULT_CONFIG)); // saku's switch off
+  let r = run();
+  assert.deepEqual(notice(r), ['W6', 'saku']);
+  const it = parseItem(g.item('W6'));
+  assert.deepEqual([it.header.kind, it.header.group], ['comment', VM_GROUP]);
+  assert.match(g.item('W6'), /^The global list does not read saku: its list's vmIngest is off\. Its entries for the global list/m);
+  assert.deepEqual(run().lines, ['ingest: global: saku: its list\'s vmIngest is off: not read', 'ingest: nothing new']); // its line, no second item
+  renameSync(join(g.dir, 'W6.md'), join(g.dir, 'detail', 'W6.md')); // closed: done keeps its text in detail/
+  build(g.index);
+  assert.deepEqual(run().lines, ['ingest: global: saku: its list\'s vmIngest is off: not read', 'ingest: nothing new']); // closed: not filed again
+  // a new cause for the same repo, and the other causes
+  G(s.repo, ['commit', '-qam', 'switch off']);
+  writeFileSync(join(s.dir, '_config.json'), JSON.stringify({ ...DEFAULT_CONFIG, vmIngest: true }));
+  assert.deepEqual(notice(run()), ['W7', 'saku']); // off on main
+  writeFileSync(join(s.repo, '.git', 'packed-refs'), 'garbage\n');
+  assert.deepEqual(notice(run()), ['W8', 'saku']); // refs unreadable
+  writeFileSync(join(g.dir, '_config.json'), JSON.stringify({ ...DEFAULT_CONFIG, vmIngest: true, vmGlobal: true, vmGlobalRepos: ['../saku'] }));
+  assert.deepEqual(notice(run()), ['W9', 'kanri']); // not in vmGlobalRepos
+  assert.match(g.item('W9'), /^The global list does not read kanri: it is not in the global list's vmGlobalRepos\./m);
+  writeFileSync(todoConf, `${readFileSync(todoConf, 'utf8')}other actions.md actions\n`);
+  assert.deepEqual(notice(run()), ['W10', 'other']); // no row in the pc-box-sync conf
+  assert.match(g.item('W10'), /^The global list does not read other: the pc-box-sync conf has no row for it\./m);
+  r = run();
+  assert.ok(!r.lines.some((l) => l.startsWith('ingest: notice ')) && r.lines.at(-1) === 'ingest: nothing new', lines(r));
+  assert.equal(readdirSync(g.dir).filter((x) => /^W\d+\.md$/.test(x)).length, 6); // W1, W5, W7-W10
+  assert.ok(root && k && conf);
 });
