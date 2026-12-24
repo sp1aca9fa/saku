@@ -1,7 +1,7 @@
 // Massive, formerly Polygon (official API): unadjusted daily aggregates with dividends and splits
 // from the corporate actions endpoints. Free plan: 2 years, 5 calls per minute.
 // https://massive.com/docs
-import { tradingDateOf } from '@saku/core';
+import { tradingDateOf, zonedInstant } from '@saku/core';
 import type { BarSource, PluginContext, RawBar } from '@saku/plugin-sdk';
 import { z } from 'zod';
 
@@ -34,6 +34,27 @@ const Splits = z.object({
   ),
   next_url: z.string().optional(),
 });
+
+const NEW_YORK = 'America/New_York';
+
+/** The first date whose bar is stamped on the evening before it. */
+const EVENING_STAMPS_FROM = '2026-12-07';
+
+const addDays = (date: string, days: number): string =>
+  new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * The trading date of a daily bar's `t`. Up to 2026-12-04 a bar is stamped at midnight New York on
+ * its date; from 2026-12-07 (23-hour trading) at 21:00 New York on the evening before it
+ * (https://massive.com/docs/rest/stocks/aggregates/custom-bars). Any other time is a convention
+ * this code does not know: refused, since a guess would store every bar under a wrong date.
+ */
+export function massiveBarDate(t: number): string {
+  const day = tradingDateOf(t);
+  if (t === Date.parse(zonedInstant(day, '00:00', NEW_YORK))) return day;
+  if (t === Date.parse(zonedInstant(day, '21:00', NEW_YORK))) return addDays(day, 1);
+  throw new Error(`Massive: a daily bar has an unknown time stamp (${t})`);
+}
 
 const auth = (ctx: PluginContext) => ({ Authorization: `Bearer ${ctx.apiKey}` });
 
@@ -71,13 +92,18 @@ export const massive: BarSource = {
   async fetchBars(ticker, from, to, ctx) {
     const t = encodeURIComponent(ticker);
     const bars = new Map<string, RawBar>();
+    // Asked from a day earlier: a range read by `t` would leave out the first bar, stamped on the
+    // evening before `from`. What falls outside the range asked for is dropped below.
+    const start = from >= EVENING_STAMPS_FROM ? addDays(from, -1) : from;
     const aggs = await pages(
-      `${BASE}/v2/aggs/ticker/${t}/range/1/day/${from}/${to}?adjusted=false&sort=asc&limit=50000`,
+      `${BASE}/v2/aggs/ticker/${t}/range/1/day/${start}/${to}?adjusted=false&sort=asc&limit=50000`,
       Aggs,
       ctx,
     );
     for (const a of aggs.flatMap((p) => p.results ?? [])) {
-      const date = tradingDateOf(a.t);
+      const date = massiveBarDate(a.t);
+      if (date < from || date > to) continue;
+      if (bars.has(date)) throw new Error(`Massive: two bars for ${ticker} on ${date}`);
       bars.set(date, {
         date,
         open: a.o,
